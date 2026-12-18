@@ -9,7 +9,9 @@ use kheru_ooxml::opc::{Package, ROOT};
 use kheru_ooxml::table as dml_table;
 use kheru_ooxml::text as dml;
 use kheru_ooxml::units::{Emu, angle};
-use kheru_ooxml::xml::XmlWriter;
+use std::sync::Arc;
+
+use kheru_ooxml::xml::{Attr, Element, Node, XmlWriter};
 use kheru_ooxml::{Error, ns};
 
 use crate::design::{Design, LayoutDef, PhDef};
@@ -52,6 +54,51 @@ pub struct Scene<'a> {
     pub info: &'a Info,
     /// The language.
     pub lang: Option<&'a str>,
+    /// The file the design was read from, if any: the slides are written
+    /// into it.
+    pub template: Option<&'a crate::template::Template>,
+    /// How large the parts of the file may get.
+    pub limits: &'a kheru_ooxml::Limits,
+    /// When the work has to be done, if there is a limit.
+    pub deadline: Option<std::time::Instant>,
+}
+
+/// Refuses to go on when the time is up.
+fn in_time(scene: &Scene) -> Result<(), Error> {
+    match scene.deadline {
+        Some(end) if std::time::Instant::now() > end => {
+            Err(Error::Invalid("the work took longer than allowed".into()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Packs the file, unless a part of it has grown beyond the limits: a file
+/// that large is a burden for whoever opens it.
+fn pack(scene: &Scene, pkg: &Package) -> Result<Vec<u8>, Error> {
+    in_time(scene)?;
+    let mut total = 0u64;
+    let names: Vec<&str> = pkg.names().collect();
+    if names.len() > scene.limits.max_entries {
+        return Err(Error::Limit {
+            what: "parts in the file",
+            limit: scene.limits.max_entries as u64,
+        });
+    }
+    for name in names {
+        let size = pkg.get(name).map_or(0, |p| p.data.len() as u64);
+        total = total.saturating_add(size);
+        if size > scene.limits.max_part_bytes || total > scene.limits.max_total_bytes {
+            return Err(Error::Limit {
+                what: "bytes in the file",
+                limit: scene
+                    .limits
+                    .max_part_bytes
+                    .min(scene.limits.max_total_bytes),
+            });
+        }
+    }
+    pkg.write()
 }
 
 fn slide_name(index: usize) -> String {
@@ -119,6 +166,13 @@ fn tree_start(w: &mut XmlWriter) {
 
 fn write_ph(w: &mut XmlWriter, ph: Ph) {
     w.start("p:ph");
+    if ph.bare {
+        if ph.idx != 0 {
+            w.attr("idx", ph.idx);
+        }
+        w.end();
+        return;
+    }
     match ph.kind {
         PhKind::Title | PhKind::CenterTitle => {
             w.attr("type", ph.kind.type_name());
@@ -152,6 +206,10 @@ struct Writer<'a> {
     pkg: Package,
     /// The part of each picture, once it is used.
     media_parts: Vec<Option<String>>,
+    /// The part of each layout of the design.
+    layout_parts: Vec<String>,
+    /// The part of the notes master.
+    notes_master: String,
 }
 
 impl Writer<'_> {
@@ -642,8 +700,11 @@ impl Writer<'_> {
     ) -> Result<(), Error> {
         let part = slide_name(index);
         // The layout comes first, so that it is the slide's first relationship.
-        self.pkg
-            .relate(&part, ns::rel::SLIDE_LAYOUT, &layout_name(slide.layout));
+        self.pkg.relate(
+            &part,
+            ns::rel::SLIDE_LAYOUT,
+            &self.layout_parts[slide.layout].clone(),
+        );
         let mut w = open_root("p:sld");
         if slide.hidden {
             w.attr("show", 0);
@@ -745,8 +806,11 @@ impl Writer<'_> {
             w.start("p:clrMapOvr");
             w.start("a:masterClrMapping").end();
             w.end();
-            self.pkg
-                .relate(&notes_part, ns::rel::NOTES_MASTER, NOTES_MASTER);
+            self.pkg.relate(
+                &notes_part,
+                ns::rel::NOTES_MASTER,
+                &self.notes_master.clone(),
+            );
             self.pkg.relate(&notes_part, ns::rel::SLIDE, &part);
             self.pkg.put_xml(&notes_part, CT_NOTES, w.finish())?;
             self.pkg.relate(&part, ns::rel::NOTES_SLIDE, &notes_part);
@@ -755,6 +819,8 @@ impl Writer<'_> {
     }
 
     fn notes_master(&mut self) -> Result<(), Error> {
+        let name = self.notes_master.clone();
+        let theme_name = self.pkg.free_name("/ppt/theme/theme", ".xml");
         let mut w = open_root("p:notesMaster");
         w.start("p:cSld");
         write_background(&mut w, &Fill::Solid(Color::scheme(SchemeColor::Bg1)));
@@ -863,10 +929,9 @@ impl Writer<'_> {
             std::mem::swap(&mut theme.colors.dk2, &mut theme.colors.lt2);
         }
         self.pkg
-            .put_xml("/ppt/theme/theme2.xml", ns::ct::THEME, theme.to_xml())?;
-        self.pkg
-            .relate(NOTES_MASTER, ns::rel::THEME, "/ppt/theme/theme2.xml");
-        self.pkg.put_xml(NOTES_MASTER, CT_NOTES_MASTER, w.finish())
+            .put_xml(&theme_name, ns::ct::THEME, theme.to_xml())?;
+        self.pkg.relate(&name, ns::rel::THEME, &theme_name);
+        self.pkg.put_xml(&name, CT_NOTES_MASTER, w.finish())
     }
 
     fn presentation(&mut self, has_notes: bool) -> Result<(), Error> {
@@ -885,6 +950,7 @@ impl Writer<'_> {
             let rel = self
                 .pkg
                 .relate(PRESENTATION, ns::rel::NOTES_MASTER, NOTES_MASTER);
+            self.notes_master = NOTES_MASTER.to_owned();
             w.start("p:notesMasterIdLst");
             w.start("p:notesMasterId").attr("r:id", rel).end();
             w.end();
@@ -912,35 +978,9 @@ impl Writer<'_> {
         dml::write_levels(&mut w, &vec![level_props(&design.other); 9]);
         w.end();
 
-        // Sections: every slide belongs to one, so slides before the first
-        // named section get a section of their own.
-        if scene.slides.iter().any(|s| s.section.is_some()) {
-            let mut sections: Vec<(String, Vec<usize>)> = Vec::new();
-            for (i, slide) in scene.slides.iter().enumerate() {
-                match (&slide.section, sections.last_mut()) {
-                    (Some(name), _) => sections.push((name.clone(), vec![i])),
-                    (None, Some(last)) => last.1.push(i),
-                    (None, None) => sections.push(("Start".into(), vec![i])),
-                }
-            }
+        if let Some(sections) = sections_xml(scene) {
             w.start("p:extLst");
-            w.start("p:ext")
-                .attr("uri", "{521415D9-36F7-43E2-AB2F-B90AF26B5E84}");
-            w.start("p14:sectionLst").attr("xmlns:p14", NS_P14);
-            for (n, (name, slides)) in sections.iter().enumerate() {
-                w.start("p14:section").attr("name", name).attr(
-                    "id",
-                    format_args!("{{6B1F3A52-0C4D-4E8A-9A77-{:012X}}}", n + 1),
-                );
-                w.start("p14:sldIdLst");
-                for i in slides {
-                    w.start("p14:sldId").attr("id", 256 + i).end();
-                }
-                w.end();
-                w.end();
-            }
-            w.end();
-            w.end();
+            w.raw(&sections);
             w.end();
         }
 
@@ -976,6 +1016,43 @@ impl Writer<'_> {
     }
 }
 
+/// The list of sections as an extension of the presentation, if any slide
+/// starts one. Every slide belongs to a section, so slides before the first
+/// named one get a section of their own.
+fn sections_xml(scene: &Scene) -> Option<String> {
+    if !scene.slides.iter().any(|s| s.section.is_some()) {
+        return None;
+    }
+    let mut sections: Vec<(String, Vec<usize>)> = Vec::new();
+    for (i, slide) in scene.slides.iter().enumerate() {
+        match (&slide.section, sections.last_mut()) {
+            (Some(name), _) => sections.push((name.clone(), vec![i])),
+            (None, Some(last)) => last.1.push(i),
+            (None, None) => sections.push(("Start".into(), vec![i])),
+        }
+    }
+    let mut w = XmlWriter::new();
+    w.start("p:ext")
+        .attr("xmlns:p", ns::P)
+        .attr("uri", "{521415D9-36F7-43E2-AB2F-B90AF26B5E84}");
+    w.start("p14:sectionLst").attr("xmlns:p14", NS_P14);
+    for (n, (name, slides)) in sections.iter().enumerate() {
+        w.start("p14:section").attr("name", name).attr(
+            "id",
+            format_args!("{{6B1F3A52-0C4D-4E8A-9A77-{:012X}}}", n + 1),
+        );
+        w.start("p14:sldIdLst");
+        for i in slides {
+            w.start("p14:sldId").attr("id", 256 + i).end();
+        }
+        w.end();
+        w.end();
+    }
+    w.end();
+    w.end();
+    Some(w.finish())
+}
+
 /// A date as core properties store it. `2026-01-31` becomes midnight UTC.
 fn full_date(date: &str) -> Option<String> {
     let d = date.trim();
@@ -989,10 +1066,15 @@ fn full_date(date: &str) -> Option<String> {
 
 /// Writes the file.
 pub fn write(scene: &Scene) -> Result<Vec<u8>, Error> {
+    if let Some(template) = scene.template {
+        return write_into(scene, template);
+    }
     let mut wr = Writer {
         scene,
         pkg: Package::new(),
         media_parts: vec![None; scene.media.len()],
+        layout_parts: (0..scene.design.layouts.len()).map(layout_name).collect(),
+        notes_master: NOTES_MASTER.to_owned(),
     };
     let has_notes = scene.slides.iter().any(|s| s.notes.is_some());
     wr.pkg.relate(ROOT, ns::rel::OFFICE_DOCUMENT, PRESENTATION);
@@ -1010,9 +1092,17 @@ pub fn write(scene: &Scene) -> Result<Vec<u8>, Error> {
         wr.notes_master()?;
     }
     for (i, slide) in scene.slides.iter().enumerate() {
+        in_time(scene)?;
         wr.slide(i, slide, has_notes)?;
     }
 
+    properties(scene, &mut wr.pkg)?;
+    pack(scene, &wr.pkg)
+}
+
+/// Writes the document properties, in the parts a package already has for
+/// them or in new ones.
+fn properties(scene: &Scene, pkg: &mut Package) -> Result<(), Error> {
     let info = scene.info;
     let date = info.date.as_deref().and_then(full_date);
     let join = |v: &[String], sep: &str| (!v.is_empty()).then(|| v.join(sep));
@@ -1032,13 +1122,206 @@ pub fn write(scene: &Scene) -> Result<Vec<u8>, Error> {
         modified: date,
         ..CoreProps::default()
     };
+    for (kind, default, content_type, xml) in [
+        (
+            ns::rel::CORE_PROPERTIES,
+            "/docProps/core.xml",
+            ns::ct::CORE,
+            core.to_xml(),
+        ),
+        (
+            ns::rel::EXTENDED_PROPERTIES,
+            "/docProps/app.xml",
+            ns::ct::APP,
+            app_xml("Kheru"),
+        ),
+    ] {
+        match pkg.targets_by_type(ROOT, kind).into_iter().next() {
+            Some(name) => pkg.put_xml(&name, content_type, xml)?,
+            None => {
+                pkg.put_xml(default, content_type, xml)?;
+                pkg.relate(ROOT, kind, default);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The prefix a document uses for a namespace, declared on its root.
+fn prefix_of(root: &Element, namespace: &str) -> Option<String> {
+    root.attrs
+        .iter()
+        .find(|a| a.value == namespace && a.name.starts_with("xmlns:"))
+        .map(|a| a.name["xmlns:".len()..].to_owned())
+}
+
+/// Removes every part nothing leads to any more.
+fn sweep(pkg: &mut Package) {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut todo = vec![ROOT.to_owned()];
+    while let Some(source) = todo.pop() {
+        let Some(rels) = pkg.rels(&source) else {
+            continue;
+        };
+        let ids: Vec<String> = rels
+            .iter()
+            .filter(|r| !r.external)
+            .map(|r| r.id.clone())
+            .collect();
+        for id in ids {
+            if let Some(target) = pkg.target(&source, &id)
+                && seen.insert(target.clone())
+            {
+                todo.push(target);
+            }
+        }
+    }
+    let lost: Vec<String> = pkg
+        .names()
+        .filter(|n| !seen.contains(*n))
+        .map(str::to_owned)
+        .collect();
+    for name in lost {
+        pkg.remove(&name);
+    }
+}
+
+/// Writes the slides into the file the design was read from: its slides go,
+/// its master, layouts, theme and everything they use stay.
+fn write_into(scene: &Scene, template: &crate::template::Template) -> Result<Vec<u8>, Error> {
+    let limits = kheru_ooxml::Limits::default();
+    let mut pkg = template.package.clone();
+    let pres_name = template.presentation.as_str();
+    let mut pres = pkg.xml(pres_name, &limits)?;
+
+    // The old slides go, with their notes.
+    for slide in &template.slides {
+        for notes in pkg.targets_by_type(slide, ns::rel::NOTES_SLIDE) {
+            pkg.remove(&notes);
+        }
+        pkg.remove(slide);
+    }
+    // So do macros and the preview picture of the old content.
+    pkg.rels_mut(pres_name)
+        .retain(|r| r.rel_type != ns::rel::SLIDE && r.rel_type != ns::rel::VBA_PROJECT);
+    pkg.rels_mut(ROOT)
+        .retain(|r| r.rel_type != ns::rel::THUMBNAIL);
+
+    let layout_parts: Vec<String> = scene
+        .design
+        .layouts
+        .iter()
+        .enumerate()
+        .map(|(i, l)| l.part.clone().unwrap_or_else(|| layout_name(i)))
+        .collect();
+    let has_notes = scene.slides.iter().any(|s| s.notes.is_some());
+    let known_master = pkg
+        .targets_by_type(pres_name, ns::rel::NOTES_MASTER)
+        .into_iter()
+        .next();
+    let mut wr = Writer {
+        scene,
+        notes_master: known_master
+            .clone()
+            .unwrap_or_else(|| pkg.free_name("/ppt/notesMasters/notesMaster", ".xml")),
+        pkg,
+        media_parts: vec![None; scene.media.len()],
+        layout_parts,
+    };
+
+    let p = pres
+        .name
+        .rsplit_once(':')
+        .map_or(String::new(), |(p, _)| format!("{p}:"));
+    let r = match prefix_of(&pres, ns::R) {
+        Some(r) => r,
+        None => {
+            pres.attrs.push(Attr {
+                name: "xmlns:r".into(),
+                ns: None,
+                value: ns::R.into(),
+            });
+            "r".into()
+        }
+    };
+    let rel_attr = |id: String| Attr {
+        name: format!("{r}:id"),
+        ns: Some(Arc::from(ns::R)),
+        value: id,
+    };
+
+    let mut new_notes_master = None;
+    if has_notes && known_master.is_none() {
+        wr.notes_master()?;
+        let name = wr.notes_master.clone();
+        let id = wr.pkg.relate(pres_name, ns::rel::NOTES_MASTER, &name);
+        let mut list = Element::new(&format!("{p}notesMasterIdLst"), ns::P);
+        let mut item = Element::new(&format!("{p}notesMasterId"), ns::P);
+        item.attrs.push(rel_attr(id));
+        list.children.push(Node::Element(item));
+        new_notes_master = Some(list);
+    }
+
+    let mut ids = Element::new(&format!("{p}sldIdLst"), ns::P);
+    for i in 0..scene.slides.len() {
+        let id = wr.pkg.relate(pres_name, ns::rel::SLIDE, &slide_name(i));
+        let mut item = Element::new(&format!("{p}sldId"), ns::P);
+        item.set_attr("id", (256 + i).to_string());
+        item.attrs.push(rel_attr(id));
+        ids.children.push(Node::Element(item));
+    }
+
+    // The lists stand at the start of the presentation in a fixed order:
+    // masters, notes masters, handout masters, slides.
+    pres.children.retain(|n| match n {
+        Node::Element(e) => !(e.is(ns::P, "sldIdLst") || e.is(ns::P, "custShowLst")),
+        Node::Text(_) => true,
+    });
+    let place = |pres: &Element, before: &[&str]| {
+        pres.children
+            .iter()
+            .position(|n| matches!(n, Node::Element(e) if !before.iter().any(|b| e.is(ns::P, b))))
+            .unwrap_or(pres.children.len())
+    };
+    if let Some(list) = new_notes_master {
+        let at = place(&pres, &["sldMasterIdLst"]);
+        pres.children.insert(at, Node::Element(list));
+    }
+    let at = place(
+        &pres,
+        &["sldMasterIdLst", "notesMasterIdLst", "handoutMasterIdLst"],
+    );
+    pres.children.insert(at, Node::Element(ids));
+
+    // Sections name slides by their ids; the old ones are gone.
+    if let Some(ext_list) = pres.child_mut(ns::P, "extLst") {
+        ext_list.children.retain(|n| match n {
+            Node::Element(e) => !e.elements().any(|c| c.local() == "sectionLst"),
+            Node::Text(_) => true,
+        });
+    }
+    if let Some(sections) = sections_xml(scene) {
+        let ext = kheru_ooxml::xml::parse(sections.as_bytes(), &limits)?;
+        if pres.child(ns::P, "extLst").is_none() {
+            pres.children
+                .push(Node::Element(Element::new(&format!("{p}extLst"), ns::P)));
+        }
+        if let Some(list) = pres.child_mut(ns::P, "extLst") {
+            list.children.push(Node::Element(ext));
+        }
+    }
+    pres.children.retain(|n| match n {
+        Node::Element(e) => !(e.is(ns::P, "extLst") && e.elements().next().is_none()),
+        Node::Text(_) => true,
+    });
+
+    for (i, slide) in scene.slides.iter().enumerate() {
+        in_time(scene)?;
+        wr.slide(i, slide, has_notes)?;
+    }
     wr.pkg
-        .put_xml("/docProps/core.xml", ns::ct::CORE, core.to_xml())?;
-    wr.pkg
-        .relate(ROOT, ns::rel::CORE_PROPERTIES, "/docProps/core.xml");
-    wr.pkg
-        .put_xml("/docProps/app.xml", ns::ct::APP, app_xml("Kheru"))?;
-    wr.pkg
-        .relate(ROOT, ns::rel::EXTENDED_PROPERTIES, "/docProps/app.xml");
-    wr.pkg.write()
+        .put_xml(pres_name, CT_PRESENTATION, pres.to_document())?;
+    properties(scene, &mut wr.pkg)?;
+    sweep(&mut wr.pkg);
+    pack(scene, &wr.pkg)
 }

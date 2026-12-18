@@ -540,7 +540,7 @@ object! {
     /// A picture. The file is handed over by the caller under a name.
     pub struct Picture {
         /// The name of the picture among the files handed over, or a
-        /// `data:` address holding a PNG, JPEG, GIF or SVG.
+        /// `data:` address holding a PNG, JPEG, GIF or BMP.
         pub src: String,
         /// A description for people who cannot see the picture. Give "" for
         /// a picture that is only decoration.
@@ -1375,6 +1375,9 @@ object! {
         pub footer: Option<bool>,
         /// How the slide appears when presenting.
         pub transition: Option<TransitionKind>,
+        /// The name of a layout of the template to use for this slide,
+        /// instead of the one Kheru would pick. Only with a template.
+        pub layout_name: Option<String>,
     }
 }
 

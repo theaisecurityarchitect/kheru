@@ -20,6 +20,7 @@ pub mod model;
 mod parts;
 pub mod pptx;
 pub mod scene;
+pub mod template;
 pub mod text;
 pub mod values;
 
@@ -48,10 +49,20 @@ pub struct Limits {
     pub max_depth: usize,
     /// The most slides.
     pub max_slides: usize,
+    /// The most values (numbers, texts, lists, objects) in the JSON.
+    pub max_values: usize,
     /// The most elements in the whole presentation.
     pub max_elements: usize,
-    /// The longest single run of text in bytes.
+    /// The most shapes on one slide.
+    pub max_shapes_per_slide: usize,
+    /// The longest single line of text in bytes.
     pub max_text_bytes: usize,
+    /// The most paragraphs in the whole presentation.
+    pub max_paragraphs: usize,
+    /// The most pieces of differently formatted text in the whole presentation.
+    pub max_runs: usize,
+    /// The most pictures, counting each file once.
+    pub max_pictures: usize,
     /// The largest single picture in bytes.
     pub max_picture_bytes: u64,
     /// The most bytes of all pictures together.
@@ -64,6 +75,13 @@ pub struct Limits {
     pub max_table_rows: usize,
     /// The most data points of a chart, over all series.
     pub max_chart_points: usize,
+    /// The most data points of all charts together.
+    pub max_total_chart_points: usize,
+    /// The longest name of a category or a series in characters.
+    pub max_chart_label_chars: usize,
+    /// How long the work may take; `None` for no limit. The time is looked
+    /// at between steps, so a little more can pass.
+    pub max_time: Option<std::time::Duration>,
     /// The most series of a chart.
     pub max_chart_series: usize,
     /// The limits of the file that is written or read.
@@ -76,14 +94,22 @@ impl Default for Limits {
             max_input_bytes: 16 << 20,
             max_depth: 32,
             max_slides: 500,
+            max_values: 500_000,
             max_elements: 20_000,
+            max_shapes_per_slide: 2_000,
             max_text_bytes: 20_000,
+            max_paragraphs: 100_000,
+            max_runs: 300_000,
+            max_pictures: 2_000,
             max_picture_bytes: 32 << 20,
             max_media_bytes: 256 << 20,
             max_picture_side: 16_384,
             max_table_columns: 40,
             max_table_rows: 200,
             max_chart_points: 4000,
+            max_total_chart_points: 200_000,
+            max_chart_label_chars: 255,
+            max_time: Some(std::time::Duration::from_secs(60)),
             max_chart_series: 60,
             package: kheru_ooxml::Limits::default(),
         }
@@ -142,6 +168,8 @@ pub struct Laid {
     pub media: Vec<Media>,
     /// Things worth a look.
     pub warnings: Vec<Problem>,
+    /// The template the design was read from, if any.
+    pub template: Option<template::Template>,
 }
 
 /// Reads the JSON into a presentation, or says everything that is wrong with it.
@@ -158,6 +186,30 @@ fn read(json: &[u8], limits: &Limits) -> Result<(Document, serde_json::Value), F
         )));
     }
     let json = json.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(json);
+    // Every value costs far more memory once it is read than its text takes
+    // up, so they are counted first. Two values are parted by a comma.
+    let (mut values, mut in_text, mut skip) = (1usize, false, false);
+    for &b in json {
+        if skip {
+            skip = false;
+        } else if in_text {
+            match b {
+                b'\\' => skip = true,
+                b'"' => in_text = false,
+                _ => {}
+            }
+        } else if b == b'"' {
+            in_text = true;
+        } else if b == b',' {
+            values += 1;
+        }
+    }
+    if values > limits.max_values {
+        return Err(Failure::one(format!(
+            "the input has more than {} values",
+            limits.max_values
+        )));
+    }
     // serde_json refuses nesting beyond 128 levels by itself.
     let value: serde_json::Value = serde_json::from_slice(json)
         .map_err(|e| Failure::one(format!("the input is not JSON: {e}")))?;
@@ -242,36 +294,132 @@ fn settle(path: &str, root: &serde_json::Value) -> String {
     out
 }
 
+/// Makes a problem safe and short enough to show: its texts quote the
+/// JSON, which may hold very long names, line ends and characters that
+/// steer a terminal.
+fn tidy(mut p: Problem) -> Problem {
+    fn clean(text: &str, most: usize) -> String {
+        let mut out: String = text
+            .chars()
+            .take(most)
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        if text.chars().nth(most).is_some() {
+            out.push_str("...");
+        }
+        out
+    }
+    p.path = clean(&p.path, 300);
+    p.message = clean(&p.message, 400);
+    p.hint = p.hint.map(|h| clean(&h, 400));
+    p
+}
+
+fn tidy_all(problems: Vec<Problem>) -> Vec<Problem> {
+    problems.into_iter().map(tidy).collect()
+}
+
 /// Reads the JSON and places everything on slides.
 pub fn lay_out(json: &[u8], assets: &Assets, limits: &Limits) -> Result<Laid, Failure> {
-    let (document, value) = read(json, limits)?;
+    match lay_out_raw(json, assets, limits) {
+        Ok(mut laid) => {
+            laid.warnings = tidy_all(laid.warnings);
+            Ok(laid)
+        }
+        Err(f) => Err(Failure {
+            problems: tidy_all(f.problems),
+        }),
+    }
+}
+
+fn lay_out_raw(json: &[u8], assets: &Assets, limits: &Limits) -> Result<Laid, Failure> {
+    let started = std::time::Instant::now();
+    let late = || limits.max_time.is_some_and(|t| started.elapsed() > t);
+    let too_late = || {
+        Failure::one(format!(
+            "the work took longer than {} seconds",
+            limits.max_time.unwrap_or_default().as_secs_f64()
+        ))
+    };
+    let (mut document, value) = read(json, limits)?;
     let mut problems = Vec::new();
+    if let Some(lang) = &document.lang
+        && !kheru_ooxml::text::is_lang(lang)
+    {
+        let short: String = lang.chars().take(40).collect();
+        problems.push(
+            Problem::new("/lang", format!("\"{short}\" is not a language code"))
+                .hint("use a code such as \"en-US\" or \"de\""),
+        );
+        document.lang = None;
+    }
     if document.slides.is_empty() {
         problems.push(Problem::new(
             "/slides",
             "a presentation needs at least one slide",
         ));
     }
-    if document.template.is_some() {
-        problems.push(
-            Problem::new("/template", "templates are not supported yet")
-                .hint("leave it out and choose a \"theme\""),
-        );
-    }
-    let design = Design::builtin(&document.theme.0, document.size, &mut problems);
+    let mut early = Vec::new();
+    let template = match &document.template {
+        Some(name) => match assets.get(name) {
+            Some(bytes) => match template::read(bytes, &limits.package) {
+                Ok(t) => Some(t),
+                Err(p) => {
+                    problems.push(p);
+                    None
+                }
+            },
+            None => {
+                let short: String = name.chars().take(80).collect();
+                problems.push(
+                    Problem::new(
+                        "/template",
+                        format!("no file named \"{short}\" was handed over"),
+                    )
+                    .hint("pass the .pptx or .potx file with the request"),
+                );
+                None
+            }
+        },
+        None => None,
+    };
+    let design = match &template {
+        Some(t) => {
+            // Colours, fonts and the size of the slides are the template's.
+            if document.theme.0 != model::ThemeParts::default() {
+                early.push(Problem::new(
+                    "/theme",
+                    "\"theme\" is not used: the template brings its own colours and fonts",
+                ));
+            }
+            if value.get("size").is_some() {
+                early.push(Problem::new(
+                    "/size",
+                    "\"size\" is not used: the slides have the size of the template",
+                ));
+            }
+            t.design.clone()
+        }
+        None => Design::builtin(&document.theme.0, document.size, &mut problems),
+    };
     if !problems.is_empty() {
         return Err(Failure { problems });
     }
     let (slides, media, errors, mut warnings) = {
         let mut builder = layout::Builder::new(&design, &document, assets, limits);
-        let slides: Vec<SceneSlide> = document
-            .slides
-            .iter()
-            .enumerate()
-            .map(|(i, s)| builder.slide(s, i, &document.footer))
-            .collect();
+        builder.deadline = limits.max_time.map(|t| started + t);
+        let mut slides: Vec<SceneSlide> = Vec::new();
+        for (i, s) in document.slides.iter().enumerate() {
+            if builder.spent() {
+                break;
+            }
+            slides.push(builder.slide(s, i, &document.footer));
+        }
+        builder.close();
         (slides, builder.media, builder.errors, builder.warnings)
     };
+    early.append(&mut warnings);
+    let mut warnings = early;
     if !errors.is_empty() {
         let problems = errors
             .into_iter()
@@ -283,8 +431,12 @@ pub fn lay_out(json: &[u8], assets: &Assets, limits: &Limits) -> Result<Laid, Fa
         return Err(Failure { problems });
     }
     for slide in &slides {
+        if late() {
+            return Err(too_late());
+        }
         check::slide(&design, slide, &mut warnings);
     }
+    check::close(&mut warnings);
     for w in &mut warnings {
         w.path = settle(&w.path, &value);
     }
@@ -294,6 +446,7 @@ pub fn lay_out(json: &[u8], assets: &Assets, limits: &Limits) -> Result<Laid, Fa
         slides,
         media,
         warnings,
+        template,
     })
 }
 
@@ -302,6 +455,7 @@ pub fn lay_out(json: &[u8], assets: &Assets, limits: &Limits) -> Result<Laid, Fa
 /// `assets` holds the files the JSON refers to by name. Nothing is read from
 /// disk or from the network.
 pub fn render(json: &[u8], assets: &Assets, limits: &Limits) -> Result<Output, Failure> {
+    let started = std::time::Instant::now();
     let laid = lay_out(json, assets, limits)?;
     let scene = pptx::Scene {
         design: &laid.design,
@@ -309,6 +463,9 @@ pub fn render(json: &[u8], assets: &Assets, limits: &Limits) -> Result<Output, F
         media: &laid.media,
         info: &laid.document.info,
         lang: laid.document.lang.as_deref(),
+        template: laid.template.as_ref(),
+        limits: &limits.package,
+        deadline: limits.max_time.map(|t| started + t),
     };
     let pptx = pptx::write(&scene)
         .map_err(|e| Failure::one(format!("the file could not be written: {e}")))?;

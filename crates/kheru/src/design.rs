@@ -96,11 +96,17 @@ impl LayoutDef {
                 )
             })
             .collect();
-        out.sort_by(|a, b| {
-            (a.frame.y, a.frame.x)
-                .partial_cmp(&(b.frame.y, b.frame.x))
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
+        // Row by row, and from left to right within a row. Boxes that
+        // stand side by side in a template rarely have exactly the same
+        // top edge, so a row is whatever starts within a few points.
+        out.sort_by(|a, b| a.frame.y.total_cmp(&b.frame.y));
+        let mut start = 0;
+        for i in 1..=out.len() {
+            if i == out.len() || out[i].frame.y - out[start].frame.y > 6.0 {
+                out[start..i].sort_by(|a, b| a.frame.x.total_cmp(&b.frame.x));
+                start = i;
+            }
+        }
         out
     }
 }
@@ -145,6 +151,9 @@ pub struct Design {
     pub panel: Color,
     /// The colour of text on such areas.
     pub on_panel: Color,
+    /// Which theme colours the master uses for text and backgrounds, where
+    /// that differs from the usual: pairs of a slot and what it stands for.
+    pub color_map: Vec<(SchemeColor, SchemeColor)>,
 }
 
 fn hex(v: u32) -> Rgb {
@@ -332,7 +341,11 @@ fn ph(
     anchor: VAlign,
 ) -> PhDef {
     PhDef {
-        ph: Ph { kind, idx },
+        ph: Ph {
+            kind,
+            idx,
+            bare: false,
+        },
         name: name.to_owned(),
         frame,
         levels,
@@ -350,9 +363,14 @@ impl Design {
         }
     }
 
-    /// The value of a theme slot.
+    /// The value of a theme slot, with the colour map of the master applied.
     pub fn slot(&self, slot: SchemeColor) -> Rgb {
         let c = &self.theme.colors;
+        let slot = self
+            .color_map
+            .iter()
+            .find(|(from, _)| *from == slot)
+            .map_or(slot, |(_, to)| *to);
         c.get(slot)
     }
 
@@ -932,6 +950,7 @@ impl Design {
             },
             panel: accent,
             on_panel,
+            color_map: Vec::new(),
         }
     }
 }
@@ -952,6 +971,28 @@ pub fn other_level(scale: f64) -> LevelStyle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn boxes_side_by_side_are_read_from_the_left() {
+        // In templates two boxes of one row seldom start at exactly the
+        // same height; the left one still comes first.
+        let mut problems = Vec::new();
+        let d = Design::builtin(&ThemeParts::default(), SlideSize::default(), &mut problems);
+        let mut layout = d.layouts[d.layout(Layout::TwoColumns)].clone();
+        let xs = |l: &LayoutDef| -> Vec<f64> { l.bodies().iter().map(|b| b.frame.x).collect() };
+        let before = xs(&layout);
+        assert!(before.len() >= 2 && before[0] < before[1], "{before:?}");
+        let left = layout
+            .placeholders
+            .iter_mut()
+            .find(|p| p.frame.x == before[0] && p.ph.kind == PhKind::Body)
+            .unwrap();
+        left.frame.y += 0.01;
+        assert_eq!(xs(&layout), before);
+        // Rows that are really below each other stay rows.
+        let rows = d.layouts[d.layout(Layout::Comparison)].bodies();
+        assert!(rows[0].frame.y < rows[2].frame.y && rows[0].frame.x < rows[1].frame.x);
+    }
 
     #[test]
     fn every_theme_builds_and_reads_well() {

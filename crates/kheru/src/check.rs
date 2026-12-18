@@ -16,8 +16,21 @@ pub const MIN_CONTRAST: f64 = 4.5;
 pub const MIN_CONTRAST_LARGE: f64 = 3.0;
 
 fn push(out: &mut Vec<Problem>, path: &str, message: String, hint: &str) {
-    if out.len() < MAX_PROBLEMS {
+    // The same finding on every slide, such as a small footer, is said once.
+    if out.iter().any(|p| p.path == path && p.message == message) {
+        return;
+    }
+    // One more than is shown, so that `close` knows something was left out.
+    if out.len() <= MAX_PROBLEMS {
         out.push(Problem::new(path, message).hint(hint));
+    }
+}
+
+/// Ends the checks: says so if there was more to report than is shown.
+pub fn close(out: &mut Vec<Problem>) {
+    if out.len() > MAX_PROBLEMS {
+        out.truncate(MAX_PROBLEMS);
+        out.push(Problem::new("", "more findings are not shown"));
     }
 }
 
@@ -85,6 +98,12 @@ fn backdrop(
 /// Checks one slide and adds what it finds to `out`.
 pub fn slide(design: &Design, slide: &SceneSlide, out: &mut Vec<Problem>) {
     let (width, height) = (design.size.width, design.size.height);
+    // Looked at once per shape, not once per pair of shapes.
+    let solid: Vec<bool> = slide
+        .shapes
+        .iter()
+        .map(|s| has_content(s) && !s.decorative)
+        .collect();
     for (i, shape) in slide.shapes.iter().enumerate() {
         let path = if shape.path.is_empty() {
             slide.path.as_str()
@@ -109,11 +128,8 @@ pub fn slide(design: &Design, slide: &SceneSlide, out: &mut Vec<Problem>) {
             );
         }
 
-        if has_content(shape) && !shape.decorative {
-            for other in &slide.shapes[..i] {
-                if !has_content(other) || other.decorative {
-                    continue;
-                }
+        if solid[i] {
+            for (other, _) in slide.shapes[..i].iter().zip(&solid).filter(|(_, s)| **s) {
                 if shape.part_of.is_some() && shape.part_of == other.part_of {
                     continue;
                 }
@@ -146,7 +162,11 @@ pub fn slide(design: &Design, slide: &SceneSlide, out: &mut Vec<Problem>) {
                 format!(
                     "text of {size:.1} points is hard to read; {MIN_READABLE_PT:.0} points is the least"
                 ),
-                "shorten the text or split the slide",
+                if path == "/footer" {
+                    "the design sets this size; a template can be changed to use larger text"
+                } else {
+                    "shorten the text or split the slide"
+                },
             );
         }
         let Some(back) = backdrop(design, slide, &slide.shapes[..i], t.fill.as_ref(), f) else {

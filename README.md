@@ -14,7 +14,8 @@ go on editing in PowerPoint.
   JavaScript, no external program.
 - **Few dependencies.**
 - **Safe with hostile input.** Nothing in the input is executed. No network, no
-  files beyond those handed over, and limits everywhere.
+  files beyond those handed over, and limits on size, counts and time
+  ([details](SECURITY.md)).
 
 Kheru is young. What works is ticked in the [roadmap](docs/ROADMAP.md).
 
@@ -59,7 +60,7 @@ Problems name the place in the JSON, the reason, and where Kheru can tell,
 the fix:
 
 ```
-error: /slides/0/titel: unknown field "titel" (did you mean "title"?)
+error: /slides/0/titel: "titel" is not a property of a slide (did you mean "title"?)
 warning: /slides/3/content: the text "Our customers tell us that ..." needs 412 points of height but has 354
 ```
 
@@ -70,6 +71,25 @@ small text and pictures without a description.
 Larger examples are in [`examples`](examples): a pitch, a project status,
 business figures, and a gallery of everything a slide can hold. Themes: `kheru`, `midnight`, `paper`, `slate`, `forest`
 and `ember`; colours and fonts of each can be replaced.
+
+## A company template
+
+```json
+{"kheru": 1, "template": "company.potx", "slides": [
+  {"title": "Quarterly review", "subtitle": "December 2026"},
+  {"title": "What changed", "bullets": ["Revenue grew by 12 %", "Costs stayed flat"]},
+  {"title": "Our offices", "layout_name": "Picture with Caption", "picture": {"src": "office.jpg", "alt": "The Berlin office"}}
+]}
+```
+
+`template` names a .pptx or .potx file among the files handed over. Its
+master, layouts, colours and fonts are kept as they are; its slides are
+replaced by the new ones. Kheru picks the layout of the template that fits
+each slide; `layout_name` picks one by the name PowerPoint shows. `theme`
+and `size` have no effect with a template and are reported if given.
+
+A template that links to pictures or media outside itself is refused, and
+macros in it are not carried over.
 
 ## As a library
 

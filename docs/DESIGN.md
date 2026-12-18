@@ -14,4 +14,6 @@ Decisions that hold until there is a good reason to change them.
    It comes first.
 5. **Real PowerPoint features**: layouts and placeholders, editable charts and
    tables, no slides made of one picture.
-6. **Never execute or write macros or external links.**
+6. **Never execute or write macros, and never write anything a program
+   fetches by itself when the file is opened.** Hyperlinks a reader has to
+   click are fine.

@@ -50,6 +50,16 @@ pub struct Builder<'a> {
     pub slide_count: usize,
     pub(crate) groups: usize,
     pub(crate) elements: usize,
+    pub(crate) paragraphs: usize,
+    pub(crate) run_count: usize,
+    pub(crate) chart_points: usize,
+    /// Problems that found no room in the lists.
+    dropped: usize,
+    /// Set when a limit over the whole presentation is reached: the work
+    /// stops there.
+    stopped: bool,
+    /// When the work has to be done, if there is a limit.
+    pub deadline: Option<std::time::Instant>,
     /// The slide being laid out, counted from zero.
     pub(crate) current: usize,
 }
@@ -180,8 +190,90 @@ impl<'a> Builder<'a> {
             slide_count: doc.slides.len(),
             groups: 0,
             elements: 0,
+            paragraphs: 0,
+            run_count: 0,
+            chart_points: 0,
+            dropped: 0,
+            stopped: false,
+            deadline: None,
             current: 0,
         }
+    }
+
+    /// Whether the work has to stop: a limit over the whole presentation is
+    /// reached, or the time is up.
+    pub fn spent(&mut self) -> bool {
+        if !self.stopped
+            && let Some(end) = self.deadline
+            && std::time::Instant::now() > end
+        {
+            let seconds = self.limits.max_time.unwrap_or_default().as_secs_f64();
+            self.stop("", format!("the work took longer than {seconds} seconds"));
+        }
+        self.stopped
+    }
+
+    /// Reports a reached limit and ends the work.
+    pub(crate) fn stop(&mut self, path: &str, message: String) {
+        if self.stopped {
+            return;
+        }
+        self.stopped = true;
+        // This one has to be seen, however many came before it.
+        self.errors.truncate(crate::decode::MAX_PROBLEMS - 1);
+        self.errors.push(Problem {
+            path: path.to_owned(),
+            message,
+            hint: Some("split the presentation into several files".into()),
+        });
+    }
+
+    /// Ends the work: says so if there were more problems than are shown.
+    pub fn close(&mut self) {
+        if self.dropped > 0 {
+            let note = Problem {
+                path: String::new(),
+                message: format!("{} more problems are not shown", self.dropped),
+                hint: None,
+            };
+            if self.errors.is_empty() {
+                self.warnings.push(note);
+            } else {
+                self.errors.push(note);
+            }
+        }
+    }
+
+    /// Runs a layout only to measure it: what it reports is forgotten, and
+    /// so are the pictures it failed to load, so that the real layout
+    /// reports them.
+    pub(crate) fn trial<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
+        let (errors, warnings, dropped) = (self.errors.len(), self.warnings.len(), self.dropped);
+        let failed: Vec<String> = self
+            .media_index
+            .iter()
+            .filter(|(_, i)| **i == crate::parts::FAILED)
+            .map(|(k, _)| k.clone())
+            .collect();
+        let (elements, paragraphs, runs, points) = (
+            self.elements,
+            self.paragraphs,
+            self.run_count,
+            self.chart_points,
+        );
+        let out = run(self);
+        if !self.stopped {
+            self.errors.truncate(errors);
+            self.warnings.truncate(warnings);
+            self.dropped = dropped;
+            self.media_index
+                .retain(|k, i| *i != crate::parts::FAILED || failed.contains(k));
+            self.elements = elements;
+            self.paragraphs = paragraphs;
+            self.run_count = runs;
+            self.chart_points = points;
+        }
+        out
     }
 
     pub(crate) fn error(&mut self, path: &str, message: impl Into<String>, hint: Option<&str>) {
@@ -191,6 +283,8 @@ impl<'a> Builder<'a> {
                 message: message.into(),
                 hint: hint.map(str::to_owned),
             });
+        } else {
+            self.dropped += 1;
         }
     }
 
@@ -325,13 +419,49 @@ impl<'a> Builder<'a> {
             );
             return None;
         }
-        Some(LinkTarget::Url(t.to_owned()))
+        // Addresses are written in plain ASCII: everything else, and the
+        // few characters an address may not hold, is percent-encoded.
+        let mut url = String::with_capacity(t.len());
+        for c in t.chars() {
+            if c.is_ascii() && !"\"<>\\^`{|}".contains(c) {
+                url.push(c);
+            } else {
+                let mut bytes = [0u8; 4];
+                for b in c.encode_utf8(&mut bytes).bytes() {
+                    url.push_str(&format!("%{b:02X}"));
+                }
+            }
+        }
+        Some(LinkTarget::Url(url))
     }
 
     /// Turns a line of text into runs.
     pub(crate) fn runs(&mut self, inline: &Inline, base: &CharStyle, path: &str) -> Vec<Run> {
         let mut out = Vec::new();
+        if self.spent() {
+            return out;
+        }
         self.runs_into(inline, base, None, path, &mut out);
+        self.count_text(&out, path);
+        self.paragraphs += 1;
+        self.run_count += out.len();
+        if self.paragraphs > self.limits.max_paragraphs {
+            self.stop(
+                path,
+                format!(
+                    "the presentation has more than {} paragraphs",
+                    self.limits.max_paragraphs
+                ),
+            );
+        } else if self.run_count > self.limits.max_runs {
+            self.stop(
+                path,
+                format!(
+                    "the presentation has more than {} pieces of formatted text",
+                    self.limits.max_runs
+                ),
+            );
+        }
         out
     }
 
@@ -409,7 +539,6 @@ impl<'a> Builder<'a> {
                 }
             }
         }
-        self.count_text(out, path);
     }
 
     fn count_text(&mut self, runs: &[Run], path: &str) {
@@ -500,6 +629,9 @@ impl<'a> Builder<'a> {
         path: &str,
         out: &mut Vec<Para>,
     ) {
+        if self.spent() {
+            return;
+        }
         let first = &levels[0];
         let marked = first.para.marker != Marker::None;
         let level_at = |b: &Self, d: u8| -> LevelStyle {
@@ -565,7 +697,11 @@ impl<'a> Builder<'a> {
                 let (items, own_style, marker) = match block {
                     Block::List(l) => {
                         let marker = match l.marker.as_deref().map(str::trim) {
-                            Some(m) if m.chars().count() == 1 => Some(Marker::Char(m.to_owned())),
+                            Some(m)
+                                if m.chars().count() == 1 && !m.chars().any(char::is_control) =>
+                            {
+                                Some(Marker::Char(m.to_owned()))
+                            }
                             Some(_) => {
                                 self.error(
                                     &format!("{path}/marker"),
@@ -867,18 +1003,20 @@ impl<'a> Builder<'a> {
     }
 
     fn count_element(&mut self, path: &str) -> bool {
+        if self.spent() {
+            return false;
+        }
         self.elements += 1;
-        if self.elements == self.limits.max_elements + 1 {
-            self.error(
+        if self.elements > self.limits.max_elements {
+            self.stop(
                 path,
                 format!(
                     "the presentation has more than {} elements",
                     self.limits.max_elements
                 ),
-                None,
             );
         }
-        self.elements <= self.limits.max_elements
+        !self.stopped
     }
 
     // ----- elements -----
@@ -1117,7 +1255,7 @@ impl<'a> Builder<'a> {
                 let h = e
                     .place
                     .height
-                    .map_or(90.0 * s, |d| d.resolve(self.design.size.height));
+                    .map_or(90.0 * s, |d| d.resolve(self.design.size.height).max(1.0));
                 Want {
                     min: h.min(40.0 * s),
                     pref: h,
@@ -1159,6 +1297,18 @@ impl<'a> Builder<'a> {
     ) {
         if !self.count_element(path) {
             return;
+        }
+        if let Some(place) = block.place() {
+            for (key, dim) in [("width", place.width), ("height", place.height)] {
+                if dim.is_some_and(|d| d.resolve(1.0) <= 0.0) {
+                    self.error(
+                        &format!("{path}/{key}"),
+                        format!("\"{key}\" must be more than zero"),
+                        None,
+                    );
+                    return;
+                }
+            }
         }
         match block {
             Block::Text(e) => {
@@ -1423,12 +1573,16 @@ impl<'a> Builder<'a> {
                     }
                 }
                 (Segment::Element(block, i), _) => {
+                    // A placeholder made for charts holds a chart and
+                    // nothing else; likewise for tables and pictures.
                     let ph = host
                         .filter(|h| {
                             segments.len() == 1
                                 && matches!(
-                                    h.ph.kind,
-                                    PhKind::Chart | PhKind::Table | PhKind::Picture
+                                    (h.ph.kind, block),
+                                    (PhKind::Chart, Block::Chart(_))
+                                        | (PhKind::Table, Block::Table(_))
+                                        | (PhKind::Picture, Block::Picture(_))
                                 )
                         })
                         .map(|h| h.ph);
@@ -1508,9 +1662,49 @@ impl<'a> Builder<'a> {
     ) -> SceneSlide {
         let path = format!("/slides/{index}");
         self.current = index;
-        let kind = Self::infer(slide, index);
+        let mut kind = Self::infer(slide, index);
         let design = self.design;
-        let layout = design.layout(kind);
+        let mut layout = design.layout(kind);
+        if let Some(name) = slide.layout_name.as_deref().map(str::trim) {
+            let wanted = name.to_lowercase();
+            match design
+                .layouts
+                .iter()
+                .position(|l| l.name.trim().to_lowercase() == wanted)
+            {
+                Some(found) => {
+                    layout = found;
+                    // The layout says what the slide is for, unless the
+                    // slide says so itself.
+                    if slide.layout == Layout::Auto {
+                        kind = design.layouts[found].kind;
+                    }
+                }
+                None => {
+                    let names: Vec<&str> = design.layouts.iter().map(|l| l.name.as_str()).collect();
+                    let hint = crate::decode::closest(name, names.iter().copied()).map_or_else(
+                        || {
+                            format!(
+                                "the layouts are: {}",
+                                names
+                                    .iter()
+                                    .take(30)
+                                    .copied()
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            )
+                        },
+                        |c| format!("did you mean \"{c}\"?"),
+                    );
+                    let short: String = name.chars().take(80).collect();
+                    self.error(
+                        &format!("{path}/layout_name"),
+                        format!("there is no layout named \"{short}\""),
+                        Some(&hint),
+                    );
+                }
+            }
+        }
         let def: &LayoutDef = &design.layouts[layout];
         let ink = def.ink;
         let mut shapes: Vec<Shape> = Vec::new();
@@ -2041,7 +2235,23 @@ impl<'a> Builder<'a> {
 
         // Footer, date and slide number.
         if def.footer && slide.footer != Some(false) {
-            for f in &design.footers {
+            // A template's layouts bring their own footer placeholders.
+            let own: Vec<&PhDef> = def
+                .placeholders
+                .iter()
+                .filter(|p| {
+                    matches!(
+                        p.ph.kind,
+                        PhKind::Date | PhKind::Footer | PhKind::SlideNumber
+                    )
+                })
+                .collect();
+            let footers: Vec<&PhDef> = if own.is_empty() {
+                design.footers.iter().collect()
+            } else {
+                own
+            };
+            for f in footers {
                 let text = match f.ph.kind {
                     PhKind::Footer => footer.text.clone().map(|t| Inline::plain(&t)),
                     PhKind::Date => footer.date.clone().map(|t| Inline::plain(&t)),
@@ -2151,6 +2361,19 @@ impl<'a> Builder<'a> {
         self.warnings[first_warning..]
             .iter_mut()
             .for_each(|p| rename(&mut p.path));
+
+        if shapes.len() > self.limits.max_shapes_per_slide {
+            self.error(
+                &path,
+                format!(
+                    "the slide has {} shapes; {} is the most",
+                    shapes.len(),
+                    self.limits.max_shapes_per_slide
+                ),
+                Some("spread the content over several slides"),
+            );
+            shapes.truncate(self.limits.max_shapes_per_slide);
+        }
 
         SceneSlide {
             layout,

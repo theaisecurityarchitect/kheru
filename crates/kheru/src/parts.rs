@@ -18,7 +18,7 @@ use crate::scene::{
 };
 use crate::text::{Para, Text, measure, natural_width};
 
-const FAILED: usize = usize::MAX;
+pub(crate) const FAILED: usize = usize::MAX;
 
 /// Decodes base64, ignoring white space. Returns `None` for anything else
 /// that is not base64.
@@ -123,7 +123,7 @@ impl Builder<'_> {
                 );
                 return None;
             }
-            if body.len() as u64 > self.limits.max_picture_bytes * 4 / 3 + 16 {
+            if body.len() as u64 / 4 * 3 > self.limits.max_picture_bytes.saturating_add(16) {
                 self.error(
                     path,
                     format!(
@@ -143,6 +143,17 @@ impl Builder<'_> {
             }
         } else {
             match self.assets.get(src) {
+                Some(d) if d.len() as u64 > self.limits.max_picture_bytes => {
+                    self.error(
+                        path,
+                        format!(
+                            "a picture is at most {} bytes",
+                            self.limits.max_picture_bytes
+                        ),
+                        None,
+                    );
+                    return None;
+                }
                 Some(d) => d.clone(),
                 None => {
                     let names: Vec<&str> =
@@ -176,13 +187,23 @@ impl Builder<'_> {
             );
             return None;
         }
-        self.media_bytes += data.len() as u64;
-        if self.media_bytes > self.limits.max_media_bytes {
+        if self.media_bytes.saturating_add(data.len() as u64) > self.limits.max_media_bytes {
             self.error(
                 path,
                 format!(
                     "all pictures together are at most {} bytes",
                     self.limits.max_media_bytes
+                ),
+                None,
+            );
+            return None;
+        }
+        if self.media.len() >= self.limits.max_pictures {
+            self.error(
+                path,
+                format!(
+                    "a presentation has at most {} different pictures",
+                    self.limits.max_pictures
                 ),
                 None,
             );
@@ -203,6 +224,8 @@ impl Builder<'_> {
             );
             return None;
         }
+        // Only pictures that are used count towards the sum.
+        self.media_bytes += data.len() as u64;
         self.media.push(Media { data, info });
         let index = self.media.len() - 1;
         self.media_index.insert(key, index);
@@ -212,16 +235,9 @@ impl Builder<'_> {
     /// Width divided by height of a picture, if it can be loaded. Problems
     /// are reported when the picture is placed.
     pub(crate) fn aspect(&mut self, src: &str) -> Option<f64> {
-        let (errors, known) = (self.errors.len(), self.media_index.contains_key(src));
-        let index = self.load(src, "");
-        if !known {
-            // Not yet placed: forget the attempt so that the problem is
-            // reported with the right path later.
-            self.errors.truncate(errors);
-            if index.is_none() {
-                self.media_index.remove(src);
-            }
-        }
+        // If the picture cannot be loaded, the attempt is forgotten, so that
+        // the problem is reported with the right path when it is placed.
+        let index = self.trial(|b| b.load(src, ""));
         let info = self.media.get(index?)?.info;
         Some(f64::from(info.width) / f64::from(info.height))
     }
@@ -482,6 +498,14 @@ impl Builder<'_> {
                 if cell.colspan as usize > ncols - col || cell.rowspan as usize > nrows - r {
                     self.error(&cell_path, "the cell spans beyond the table", None);
                 }
+                if taken[r][col..col + colspan].iter().any(|t| *t) {
+                    self.error(
+                        &cell_path,
+                        "the cell spans over a cell that a cell above it already covers",
+                        Some("make one of the two cells span less"),
+                    );
+                    break;
+                }
                 // Text.
                 let mut style = t.style.merged(&cell.style);
                 if style.align.is_none() {
@@ -670,11 +694,8 @@ impl Builder<'_> {
 
     /// The height a table needs at a width.
     pub(crate) fn table_height(&mut self, t: &TableEl, width: f64) -> f64 {
-        let (errors, warnings, elements) = (self.errors.len(), self.warnings.len(), self.elements);
-        let table = self.build_table(t, width, f64::INFINITY, Color::scheme(SchemeColor::Tx1), "");
-        self.errors.truncate(errors);
-        self.warnings.truncate(warnings);
-        self.elements = elements;
+        let table = self
+            .trial(|b| b.build_table(t, width, f64::INFINITY, Color::scheme(SchemeColor::Tx1), ""));
         table.map_or(60.0, |t| t.rows.iter().map(|r| r.0).sum())
     }
 
@@ -852,12 +873,37 @@ impl Builder<'_> {
             self.error(&format!("{path}/series"), "the series have no values", None);
             return;
         }
-        if points > self.limits.max_chart_points || e.series.len() > self.limits.max_chart_series {
+        // Every series is written out to the length of the longest one.
+        let all = points.saturating_mul(e.series.len());
+        if all > self.limits.max_chart_points || e.series.len() > self.limits.max_chart_series {
             self.error(
                 path,
                 format!(
-                    "a chart has up to {} series of up to {} values",
+                    "a chart has up to {} series and up to {} values in all",
                     self.limits.max_chart_series, self.limits.max_chart_points
+                ),
+                None,
+            );
+            return;
+        }
+        self.chart_points = self.chart_points.saturating_add(all);
+        if self.chart_points > self.limits.max_total_chart_points {
+            self.stop(
+                path,
+                format!(
+                    "all charts together have more than {} values",
+                    self.limits.max_total_chart_points
+                ),
+            );
+            return;
+        }
+        let long = |t: &str| t.chars().count() > self.limits.max_chart_label_chars;
+        if e.categories.iter().any(|c| long(c)) || e.series.iter().any(|s| long(&s.name)) {
+            self.error(
+                path,
+                format!(
+                    "the name of a category or a series has up to {} characters",
+                    self.limits.max_chart_label_chars
                 ),
                 None,
             );
@@ -869,11 +915,12 @@ impl Builder<'_> {
                 self.warn(
                     &format!("{path}/categories"),
                     format!(
-                        "there are {} categories but the longest series has {points} values",
+                        "there are {} categories but the longest series has {points} values; the rest is left out",
                         categories.len()
                     ),
                     None,
                 );
+                categories.truncate(points);
             }
             for i in categories.len()..points {
                 categories.push((i + 1).to_string());
@@ -1120,6 +1167,10 @@ impl Builder<'_> {
             secondary_axis: self.axis(&e.y2_axis, false, false, None, &format!("{path}/y2_axis")),
             style,
         };
+        if let Err(problem) = chart.check() {
+            self.error(path, format!("the chart cannot be drawn: {problem}"), None);
+            return;
+        }
         let alt = e.alt.clone().unwrap_or_else(|| {
             let names: Vec<&str> = chart
                 .plots
@@ -1623,11 +1674,8 @@ impl Builder<'_> {
         // Lay the cards out once to learn how tall the tallest one has to
         // be. Cards are no taller than that: a little text in a tall box
         // looks lost.
-        let (errors, warnings) = (self.errors.len(), self.warnings.len());
         let mut trial = Vec::new();
-        self.cards_in(e, frame, ink, path, &mut trial);
-        self.errors.truncate(errors);
-        self.warnings.truncate(warnings);
+        self.trial(|b| b.cards_in(e, frame, ink, path, &mut trial));
         let (mut need, mut top) = (0.0_f64, frame.y);
         for shape in &trial {
             match shape.text() {

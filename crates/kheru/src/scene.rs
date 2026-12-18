@@ -144,6 +144,9 @@ pub struct Ph {
     pub kind: PhKind,
     /// The index that ties the shape to the layout's placeholder.
     pub idx: u32,
+    /// Written without a type: a placeholder for any content, as templates
+    /// have them.
+    pub bare: bool,
 }
 
 /// A shape that holds text, with or without a visible outline.

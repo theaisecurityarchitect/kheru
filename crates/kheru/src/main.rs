@@ -15,9 +15,11 @@ Usage:
   kheru check  <in.json> [--assets <dir>] [--strict]
   kheru schema
 
-<in.json> may be - to read from standard input. Pictures named in the JSON
-are looked up in --assets, or next to the JSON file. --strict treats
-warnings as errors. Problems are printed one per line as
+<in.json> may be - to read from standard input. Pictures and the template
+named in the JSON are looked up in --assets, or next to the JSON file; with
+standard input only in --assets. Every file below that directory can end up
+in the presentation if the JSON names it, so hand over a directory that
+holds nothing else. --strict treats warnings as errors. Problems are printed one per line as
 \"/path/in/json: what is wrong (how to fix it)\".
 
 Exit codes: 0 fine, 1 the presentation has problems, 2 wrong usage or a
@@ -33,7 +35,15 @@ struct Args {
 }
 
 fn args() -> Result<Args, String> {
-    let mut it = std::env::args().skip(1);
+    // Arguments that are not text are an error, not a crash.
+    let mut all = Vec::new();
+    for arg in std::env::args_os().skip(1) {
+        all.push(
+            arg.into_string()
+                .map_err(|_| "an argument is not valid text")?,
+        );
+    }
+    let mut it = all.into_iter();
     let command = it.next().ok_or("no command given")?;
     let mut out = Args {
         command,
@@ -106,6 +116,12 @@ fn load_assets(json: &[u8], dir: &Path, limits: &Limits) -> Assets {
     };
     let mut names = Vec::new();
     wanted(&value, 0, &mut names);
+    let templates: Vec<String> = value
+        .get("template")
+        .and_then(|t| t.as_str())
+        .map(str::to_owned)
+        .into_iter()
+        .collect();
     names.sort();
     names.dedup();
     let mut total = 0u64;
@@ -124,13 +140,14 @@ fn load_assets(json: &[u8], dir: &Path, limits: &Limits) -> Assets {
         let Ok(file) = fs::File::open(&full) else {
             continue;
         };
-        let Ok(data) = read_bounded(
-            file,
-            limits
-                .max_picture_bytes
-                .max(limits.package.max_archive_bytes),
-            &name,
-        ) else {
+        // A template may be as large as an archive may be; anything else
+        // is a picture.
+        let most = if templates.contains(&name) {
+            limits.package.max_archive_bytes
+        } else {
+            limits.max_picture_bytes
+        };
+        let Ok(data) = read_bounded(file, most, &name) else {
             continue;
         };
         total += data.len() as u64;
@@ -142,10 +159,24 @@ fn load_assets(json: &[u8], dir: &Path, limits: &Limits) -> Assets {
     assets
 }
 
+/// A problem as one line that is safe to show: text from the JSON may
+/// carry line ends and characters that steer a terminal.
+fn one_line(text: &str) -> String {
+    let mut out: String = text
+        .chars()
+        .take(600)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if text.chars().nth(600).is_some() {
+        out.push_str("...");
+    }
+    out
+}
+
 fn print(kind: &str, problems: &[Problem]) {
     let mut err = std::io::stderr().lock();
     for p in problems {
-        let _ = writeln!(err, "{kind}: {p}");
+        let _ = writeln!(err, "{kind}: {}", one_line(&p.to_string()));
     }
 }
 
@@ -155,7 +186,8 @@ fn run() -> Result<bool, String> {
     match args.command.as_str() {
         "schema" => {
             let text = serde_json::to_string_pretty(&kheru::schema()).map_err(|e| e.to_string())?;
-            println!("{text}");
+            // A closed pipe, as in "kheru schema | head", is not a failure.
+            let _ = writeln!(std::io::stdout().lock(), "{text}");
             Ok(true)
         }
         "render" | "check" => {
@@ -164,7 +196,7 @@ fn run() -> Result<bool, String> {
             let (json, base) = if input == "-" {
                 (
                     read_bounded(std::io::stdin().lock(), max, "standard input")?,
-                    PathBuf::from("."),
+                    None,
                 )
             } else {
                 let file = fs::File::open(&input).map_err(|e| format!("{input}: {e}"))?;
@@ -173,10 +205,15 @@ fn run() -> Result<bool, String> {
                     .filter(|p| !p.as_os_str().is_empty());
                 (
                     read_bounded(file, max, &input)?,
-                    dir.map_or_else(|| PathBuf::from("."), Path::to_path_buf),
+                    Some(dir.map_or_else(|| PathBuf::from("."), Path::to_path_buf)),
                 )
             };
-            let assets = load_assets(&json, args.assets.as_deref().unwrap_or(&base), &limits);
+            // JSON from standard input has no place of its own: files are
+            // only read from a directory that was named.
+            let assets = match args.assets.as_deref().or(base.as_deref()) {
+                Some(dir) => load_assets(&json, dir, &limits),
+                None => Assets::new(),
+            };
             if args.command == "check" {
                 return match kheru::check(&json, &assets, &limits) {
                     Ok(warnings) => {
@@ -213,7 +250,7 @@ fn run() -> Result<bool, String> {
             }
         }
         "help" | "--help" | "-h" => {
-            print!("{USAGE}");
+            let _ = write!(std::io::stdout().lock(), "{USAGE}");
             Ok(true)
         }
         other => Err(format!("unknown command {other}")),
@@ -225,7 +262,11 @@ fn main() -> ExitCode {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(1),
         Err(message) => {
-            eprintln!("kheru: {message}\n\n{USAGE}");
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "kheru: {}\n\n{USAGE}",
+                one_line(&message)
+            );
             ExitCode::from(2)
         }
     }

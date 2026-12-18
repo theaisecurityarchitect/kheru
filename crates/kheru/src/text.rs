@@ -271,7 +271,7 @@ struct Measure {
 /// Families whose widths are known, and those estimated from Arial's by a
 /// factor. Everything else is measured as Arial.
 fn measure_of(family: &str) -> Measure {
-    let name = family.trim().to_lowercase();
+    let name = family.trim();
     let exact = |factor: f64| Measure {
         table: &SANS,
         factor,
@@ -290,18 +290,48 @@ fn measure_of(family: &str) -> Measure {
         mono: Some(width),
         exact: true,
     };
-    match name.as_str() {
-        "arial" | "helvetica" | "liberation sans" | "arimo" | "helvetica neue" => exact(1.0),
-        "calibri" | "carlito" => near(0.90),
-        "aptos" | "segoe ui" | "inter" | "roboto" | "open sans" | "source sans pro" => near(0.98),
-        "georgia" | "gelasio" => near(1.04),
-        "times new roman" | "times" | "liberation serif" | "tinos" => near(0.90),
-        "cambria" | "caladea" | "garamond" | "palatino" => near(0.95),
-        "verdana" => near(1.16),
-        "tahoma" | "trebuchet ms" => near(1.0),
-        "courier new" | "courier" | "consolas" | "menlo" | "monaco" | "cousine"
-        | "liberation mono" => mono(0.6),
-        _ => near(1.0),
+    // Compared without making a lower-case copy: this runs for every
+    // character that is measured.
+    let is = |names: &[&str]| names.iter().any(|n| name.eq_ignore_ascii_case(n));
+    if is(&[
+        "arial",
+        "helvetica",
+        "liberation sans",
+        "arimo",
+        "helvetica neue",
+    ]) {
+        exact(1.0)
+    } else if is(&["calibri", "carlito"]) {
+        near(0.90)
+    } else if is(&[
+        "aptos",
+        "segoe ui",
+        "inter",
+        "roboto",
+        "open sans",
+        "source sans pro",
+    ]) {
+        near(0.98)
+    } else if is(&["georgia", "gelasio"]) {
+        near(1.04)
+    } else if is(&["times new roman", "times", "liberation serif", "tinos"]) {
+        near(0.90)
+    } else if is(&["cambria", "caladea", "garamond", "palatino"]) {
+        near(0.95)
+    } else if is(&["verdana"]) {
+        near(1.16)
+    } else if is(&[
+        "courier new",
+        "courier",
+        "consolas",
+        "menlo",
+        "monaco",
+        "cousine",
+        "liberation mono",
+    ]) {
+        mono(0.6)
+    } else {
+        near(1.0)
     }
 }
 
@@ -339,11 +369,13 @@ pub fn char_width(family: &str, bold: bool, c: char) -> f64 {
     }
     let w = table_width(m.table, bold, c).unwrap_or(if bold { 0.61 } else { 0.56 });
     // Bold Georgia is a good deal wider than its regular, unlike Arial's.
-    let heavy = if bold && matches!(family.trim().to_lowercase().as_str(), "georgia" | "gelasio") {
-        1.18
-    } else {
-        1.0
-    };
+    let name = family.trim();
+    let heavy =
+        if bold && (name.eq_ignore_ascii_case("georgia") || name.eq_ignore_ascii_case("gelasio")) {
+            1.18
+        } else {
+            1.0
+        };
     w * m.factor * heavy
 }
 
