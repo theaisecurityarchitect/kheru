@@ -10,10 +10,13 @@
 //! reads the JSON, [`design`] holds the theme and its layouts, [`layout`]
 //! places everything on slides as a [`scene`], and [`pptx`] writes the file.
 //! [`check`] looks at the scene for things a reader would stumble over.
+//! [`template`] reads the design of a PPTX or POTX that is handed over, and
+//! [`edit`] changes a presentation that exists.
 
 pub mod check;
 pub mod decode;
 pub mod design;
+pub mod edit;
 pub mod layout;
 mod metrics;
 pub mod model;
@@ -168,8 +171,10 @@ pub struct Laid {
     pub media: Vec<Media>,
     /// Things worth a look.
     pub warnings: Vec<Problem>,
-    /// The template the design was read from, if any.
+    /// The template the design was read from, or the file that is changed.
     pub template: Option<template::Template>,
+    /// With a file that is changed: what is left to do when it is written.
+    pub plan: Option<pptx::Plan>,
 }
 
 /// Reads the JSON into a presentation, or says everything that is wrong with it.
@@ -353,27 +358,71 @@ fn lay_out_raw(json: &[u8], assets: &Assets, limits: &Limits) -> Result<Laid, Fa
         );
         document.lang = None;
     }
-    if document.slides.is_empty() {
-        problems.push(Problem::new(
-            "/slides",
-            "a presentation needs at least one slide",
-        ));
+    let editing = document.edit.is_some();
+    if editing {
+        if document.template.is_some() {
+            problems.push(
+                Problem::new(
+                    "/template",
+                    "\"template\" and \"edit\" cannot be used together",
+                )
+                .hint("a file that is changed keeps its own design"),
+            );
+        }
+        if !document.slides.is_empty() {
+            problems.push(
+                Problem::new(
+                    "/slides",
+                    "\"slides\" makes a new presentation; with \"edit\" a file is changed",
+                )
+                .hint("add slides to the file with {\"add\": {...}} in \"changes\""),
+            );
+        }
+    } else {
+        if !document.changes.is_empty() {
+            problems.push(Problem::new(
+                "/changes",
+                "\"changes\" needs \"edit\" with the name of the file to change",
+            ));
+        }
+        if document.slides.is_empty() {
+            problems.push(Problem::new(
+                "/slides",
+                "a presentation needs at least one slide",
+            ));
+        }
     }
     let mut early = Vec::new();
-    let template = match &document.template {
+    let mut template = match document.edit.as_ref().or(document.template.as_ref()) {
         Some(name) => match assets.get(name) {
-            Some(bytes) => match template::read(bytes, &limits.package) {
-                Ok(t) => Some(t),
-                Err(p) => {
-                    problems.push(p);
-                    None
+            Some(bytes) => {
+                // What the reader says about "the template" is said about
+                // "the file" when it is one that is changed.
+                let renamed = |mut p: Problem| {
+                    if editing {
+                        p.path = "/edit".into();
+                        p.message = p.message.replace("the template", "the file");
+                        p.hint = p.hint.map(|h| h.replace("the template", "the file"));
+                    }
+                    p
+                };
+                let deadline = limits.max_time.map(|t| started + t);
+                match template::read(bytes, &limits.package, editing, deadline) {
+                    Ok(mut t) => {
+                        early.extend(std::mem::take(&mut t.warnings).into_iter().map(renamed));
+                        Some(t)
+                    }
+                    Err(p) => {
+                        problems.push(renamed(p));
+                        None
+                    }
                 }
-            },
+            }
             None => {
                 let short: String = name.chars().take(80).collect();
                 problems.push(
                     Problem::new(
-                        "/template",
+                        if editing { "/edit" } else { "/template" },
                         format!("no file named \"{short}\" was handed over"),
                     )
                     .hint("pass the .pptx or .potx file with the request"),
@@ -386,16 +435,23 @@ fn lay_out_raw(json: &[u8], assets: &Assets, limits: &Limits) -> Result<Laid, Fa
     let design = match &template {
         Some(t) => {
             // Colours, fonts and the size of the slides are the template's.
+            let whose = if editing { "file" } else { "template" };
             if document.theme.0 != model::ThemeParts::default() {
                 early.push(Problem::new(
                     "/theme",
-                    "\"theme\" is not used: the template brings its own colours and fonts",
+                    format!("\"theme\" is not used: the {whose} brings its own colours and fonts"),
                 ));
             }
             if value.get("size").is_some() {
                 early.push(Problem::new(
                     "/size",
-                    "\"size\" is not used: the slides have the size of the template",
+                    format!("\"size\" is not used: the slides have the size of the {whose}"),
+                ));
+            }
+            if editing && document.info != model::Info::default() {
+                early.push(Problem::new(
+                    "/info",
+                    "\"info\" is not used: the file keeps its title, author and other properties",
                 ));
             }
             t.design.clone()
@@ -405,18 +461,33 @@ fn lay_out_raw(json: &[u8], assets: &Assets, limits: &Limits) -> Result<Laid, Fa
     if !problems.is_empty() {
         return Err(Failure { problems });
     }
-    let (slides, media, errors, mut warnings) = {
+    let (slides, plan, media, errors, mut warnings) = {
         let mut builder = layout::Builder::new(&design, &document, assets, limits);
         builder.deadline = limits.max_time.map(|t| started + t);
         let mut slides: Vec<SceneSlide> = Vec::new();
-        for (i, s) in document.slides.iter().enumerate() {
-            if builder.spent() {
-                break;
+        let mut plan = None;
+        match template.as_mut().filter(|_| editing) {
+            Some(file) => {
+                let (p, s) = edit::apply(file, &document, &mut builder);
+                (plan, slides) = (Some(p), s);
             }
-            slides.push(builder.slide(s, i, &document.footer));
+            None => {
+                for (i, s) in document.slides.iter().enumerate() {
+                    if builder.spent() {
+                        break;
+                    }
+                    slides.push(builder.slide(s, i, &document.footer));
+                }
+            }
         }
         builder.close();
-        (slides, builder.media, builder.errors, builder.warnings)
+        (
+            slides,
+            plan,
+            builder.media,
+            builder.errors,
+            builder.warnings,
+        )
     };
     early.append(&mut warnings);
     let mut warnings = early;
@@ -447,6 +518,7 @@ fn lay_out_raw(json: &[u8], assets: &Assets, limits: &Limits) -> Result<Laid, Fa
         media,
         warnings,
         template,
+        plan,
     })
 }
 
@@ -456,7 +528,12 @@ fn lay_out_raw(json: &[u8], assets: &Assets, limits: &Limits) -> Result<Laid, Fa
 /// disk or from the network.
 pub fn render(json: &[u8], assets: &Assets, limits: &Limits) -> Result<Output, Failure> {
     let started = std::time::Instant::now();
-    let laid = lay_out(json, assets, limits)?;
+    let mut laid = lay_out(json, assets, limits)?;
+    // The file of a template is written into, not copied.
+    let package = laid
+        .template
+        .as_mut()
+        .map(|t| std::mem::take(&mut t.package));
     let scene = pptx::Scene {
         design: &laid.design,
         slides: &laid.slides,
@@ -464,14 +541,18 @@ pub fn render(json: &[u8], assets: &Assets, limits: &Limits) -> Result<Output, F
         info: &laid.document.info,
         lang: laid.document.lang.as_deref(),
         template: laid.template.as_ref(),
+        plan: laid.plan.as_ref(),
         limits: &limits.package,
         deadline: limits.max_time.map(|t| started + t),
     };
-    let pptx = pptx::write(&scene)
+    let pptx = pptx::write(&scene, package)
         .map_err(|e| Failure::one(format!("the file could not be written: {e}")))?;
     Ok(Output {
         pptx,
-        slides: laid.slides.len(),
+        slides: laid
+            .plan
+            .as_ref()
+            .map_or(laid.slides.len(), |p| p.order.len()),
         warnings: laid.warnings,
     })
 }

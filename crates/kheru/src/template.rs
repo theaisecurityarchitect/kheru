@@ -9,7 +9,7 @@
 use kheru_ooxml::color::{Color, SchemeColor, contrast, luminance};
 use kheru_ooxml::opc::{Package, ROOT};
 use kheru_ooxml::theme::Theme;
-use kheru_ooxml::xml::Element;
+use kheru_ooxml::xml::{Element, Node};
 use kheru_ooxml::{Limits as PackageLimits, ns};
 
 use crate::decode::Problem;
@@ -20,6 +20,15 @@ use crate::text::{CharStyle, FontRef, LevelStyle, Marker, ParaStyle};
 
 /// The most layouts read from a template.
 pub const MAX_LAYOUTS: usize = 200;
+/// The most placeholders one master or layout may hold.
+pub const MAX_PLACEHOLDERS: usize = 100;
+/// The most slides a file that is read may hold.
+pub const MAX_FILE_SLIDES: usize = 10_000;
+/// The most elements of formatting that are copied from the file for one
+/// placeholder or one text.
+pub const MAX_COPIED_NODES: usize = 2_000;
+
+const CT_SLIDE: &str = "application/vnd.openxmlformats-officedocument.presentationml.slide+xml";
 
 const EMU_PER_PT: f64 = 12_700.0;
 
@@ -27,9 +36,26 @@ fn problem(message: impl Into<String>) -> Problem {
     Problem::new("/template", message)
 }
 
+/// A number as a file writes it. What is not a real number is none.
+fn number(v: &str) -> Option<f64> {
+    v.trim().parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
 fn pt(el: &Element, name: &str) -> Option<f64> {
-    let v: f64 = el.attr(name)?.trim().parse().ok()?;
-    v.is_finite().then_some(v / EMU_PER_PT)
+    number(el.attr(name)?).map(|v| v / EMU_PER_PT)
+}
+
+/// Whether an element and all below it are at most `most` elements.
+pub(crate) fn is_small(el: &Element, most: usize) -> bool {
+    fn count(el: &Element, left: &mut usize) -> bool {
+        if *left == 0 {
+            return false;
+        }
+        *left -= 1;
+        el.elements().all(|c| count(c, left))
+    }
+    let mut left = most;
+    count(el, &mut left)
 }
 
 /// The styles of the nine list levels, as far as an element sets them.
@@ -77,7 +103,7 @@ fn apply_level(el: &Element, level: &mut LevelStyle) {
     // The run properties come first: spacing in percent refers to the size.
     if let Some(run) = el.child(ns::A, "defRPr") {
         let chars = &mut level.chars;
-        if let Some(sz) = run.attr("sz").and_then(|v| v.parse::<f64>().ok()) {
+        if let Some(sz) = run.attr("sz").and_then(number) {
             chars.size = (sz / 100.0).clamp(1.0, 4000.0);
         }
         if let Some(b) = run.attr("b") {
@@ -90,7 +116,7 @@ fn apply_level(el: &Element, level: &mut LevelStyle) {
             chars.upper = cap == "all";
             chars.smallcaps = cap == "small";
         }
-        if let Some(spc) = run.attr("spc").and_then(|v| v.parse::<f64>().ok()) {
+        if let Some(spc) = run.attr("spc").and_then(number) {
             chars.tracking = (spc / 100.0).clamp(-100.0, 100.0);
         }
         if let Some(color) = run.child(ns::A, "solidFill").and_then(Color::parse_child) {
@@ -108,11 +134,11 @@ fn apply_level(el: &Element, level: &mut LevelStyle) {
     let size = level.chars.size;
     let space = |el: &Element| -> Option<f64> {
         if let Some(p) = el.child(ns::A, "spcPts") {
-            let v: f64 = p.attr("val")?.parse().ok()?;
+            let v = number(p.attr("val")?)?;
             return Some((v / 100.0).clamp(0.0, 1000.0));
         }
         let p = el.child(ns::A, "spcPct")?;
-        let v: f64 = p.attr("val")?.trim_end_matches('%').parse().ok()?;
+        let v = number(p.attr("val")?.trim_end_matches('%'))?;
         Some((v / 100_000.0 * size * 1.2).clamp(0.0, 1000.0))
     };
     for child in el.elements() {
@@ -123,7 +149,7 @@ fn apply_level(el: &Element, level: &mut LevelStyle) {
                 if let Some(v) = child
                     .child(ns::A, "spcPct")
                     .and_then(|p| p.attr("val"))
-                    .and_then(|v| v.trim_end_matches('%').parse::<f64>().ok())
+                    .and_then(|v| number(v.trim_end_matches('%')))
                 {
                     para.leading = (v / 100_000.0).clamp(0.5, 5.0);
                 }
@@ -191,10 +217,10 @@ struct RawPh {
     list: Option<Element>,
 }
 
-fn raw_placeholders(root: &Element) -> Vec<RawPh> {
+fn raw_placeholders(root: &Element) -> Result<Vec<RawPh>, Problem> {
     let mut out = Vec::new();
     let Some(tree) = root.path(ns::P, &["cSld", "spTree"]) else {
-        return out;
+        return Ok(out);
     };
     for sp in tree
         .elements()
@@ -254,6 +280,11 @@ fn raw_placeholders(root: &Element) -> Vec<RawPh> {
                 "b" => Some(VAlign::Bottom),
                 _ => None,
             });
+        if out.len() >= MAX_PLACEHOLDERS {
+            return Err(problem(format!(
+                "a master or layout of the template has more than {MAX_PLACEHOLDERS} placeholders"
+            )));
+        }
         out.push(RawPh {
             kind,
             bare,
@@ -262,10 +293,14 @@ fn raw_placeholders(root: &Element) -> Vec<RawPh> {
             frame,
             insets: [inset("lIns"), inset("tIns"), inset("rIns"), inset("bIns")],
             anchor,
-            list: body.and_then(|b| b.child(ns::A, "lstStyle")).cloned(),
+            // A list style beyond any real one is not copied.
+            list: body
+                .and_then(|b| b.child(ns::A, "lstStyle"))
+                .filter(|l| is_small(l, MAX_COPIED_NODES))
+                .cloned(),
         });
     }
-    out
+    Ok(out)
 }
 
 /// The kinds of master placeholder a layout placeholder inherits from.
@@ -419,11 +454,201 @@ pub struct Template {
     pub presentation: String,
     /// The slides the file came with, in order.
     pub slides: Vec<String>,
+    /// What was taken out of the file while it was read, to be told.
+    pub warnings: Vec<Problem>,
 }
 
-/// Reads a template. Problems are reported under `/template`.
-pub fn read(bytes: &[u8], limits: &PackageLimits) -> Result<Template, Problem> {
-    let package = Package::read(bytes, limits).map_err(|e| {
+/// What happens to a relationship of a file that is kept.
+enum Policy {
+    /// The target stays.
+    Keep,
+    /// The relationship is taken out; what it led to goes with it.
+    Drop,
+    /// The file is refused, with what it holds.
+    Refuse(&'static str),
+    /// A kind Kheru does not know.
+    Unknown,
+}
+
+/// What is known to be plain content, by the type of the relationship.
+/// Everything else could be something that runs or loads by itself when the
+/// file is opened, so it is not carried into a file Kheru writes.
+fn policy(rel_type: &str) -> Policy {
+    const OFFICE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
+    const PACKAGE: &str = "http://schemas.openxmlformats.org/package/2006/relationships/";
+    const MICROSOFT: &str = "http://schemas.microsoft.com/office/";
+    if let Some(kind) = rel_type.strip_prefix(OFFICE) {
+        return match kind {
+            "officeDocument"
+            | "extended-properties"
+            | "custom-properties"
+            | "slideMaster"
+            | "slideLayout"
+            | "slide"
+            | "notesMaster"
+            | "notesSlide"
+            | "handoutMaster"
+            | "theme"
+            | "themeOverride"
+            | "presProps"
+            | "viewProps"
+            | "tableStyles"
+            | "commentAuthors"
+            | "comments"
+            | "image"
+            | "audio"
+            | "video"
+            | "chart"
+            | "chartUserShapes"
+            | "package"
+            | "oleObject"
+            | "font"
+            | "tags"
+            | "customXml"
+            | "customXmlProps"
+            | "diagramData"
+            | "diagramLayout"
+            | "diagramQuickStyle"
+            | "diagramColors"
+            | "vmlDrawing"
+            | "legacyDiagramText"
+            | "slideUpdateInfo"
+            | "customData"
+            | "customProperty"
+            | "hyperlink" => Policy::Keep,
+            "control" => Policy::Refuse("a control that runs when the file is opened"),
+            _ => Policy::Unknown,
+        };
+    }
+    if let Some(kind) = rel_type.strip_prefix(PACKAGE) {
+        return match kind {
+            "metadata/core-properties" | "metadata/thumbnail" => Policy::Keep,
+            // A signature does not hold for a file that was changed.
+            "digital-signature/origin"
+            | "digital-signature/signature"
+            | "digital-signature/certificate" => Policy::Drop,
+            _ => Policy::Unknown,
+        };
+    }
+    if let Some(kind) = rel_type.strip_prefix(MICROSOFT) {
+        return match kind {
+            "2007/relationships/media"
+            | "2007/relationships/hdphoto"
+            | "2007/relationships/diagramDrawing"
+            | "2011/relationships/chartStyle"
+            | "2011/relationships/chartColorStyle"
+            | "2014/relationships/chartEx"
+            | "2015/10/relationships/revisionInfo"
+            | "2016/11/relationships/changesInfo"
+            | "2017/06/relationships/model3d"
+            | "2018/10/relationships/comments"
+            | "2018/10/relationships/authors"
+            | "2020/02/relationships/classificationlabels"
+            | "2011/relationships/inkXml" => Policy::Keep,
+            // Macros, changes to the ribbon and panes of add-ins.
+            "2006/relationships/vbaProject"
+            | "2006/relationships/ui/extensibility"
+            | "2007/relationships/ui/extensibility"
+            | "2006/relationships/ui/userCustomization"
+            | "2011/relationships/webextensiontaskpanes" => Policy::Drop,
+            "2011/relationships/webextension" => {
+                Policy::Refuse("an add-in that loads when the file is opened")
+            }
+            "2006/relationships/activeXControlBinary" => {
+                Policy::Refuse("a control that runs when the file is opened")
+            }
+            _ => Policy::Unknown,
+        };
+    }
+    Policy::Unknown
+}
+
+/// Whether a link leads to an address a presentation may link to.
+fn safe_address(target: &str) -> bool {
+    let lower = target.trim_start().to_ascii_lowercase();
+    ["https://", "http://", "mailto:", "tel:"]
+        .iter()
+        .any(|s| lower.starts_with(s))
+}
+
+/// Whether what a click does stays inside the presentation.
+fn safe_action(action: &str) -> bool {
+    let lower = action.to_ascii_lowercase();
+    lower.is_empty()
+        || [
+            "ppaction://hlinksldjump",
+            "ppaction://hlinkshowjump",
+            "ppaction://noaction",
+            "ppaction://customshow",
+            "ppaction://media",
+        ]
+        .iter()
+        .any(|a| lower.starts_with(a))
+}
+
+fn is_link(el: &Element) -> bool {
+    matches!(el.local(), "hlinkClick" | "hlinkHover" | "hlinkMouseOver")
+}
+
+/// The first use of an outside address by something that is not a link, as
+/// a picture that is loaded from there would be.
+fn loads_from_outside<'e>(
+    el: &'e Element,
+    external: &std::collections::HashSet<&str>,
+    depth: usize,
+) -> Option<&'e str> {
+    let link = is_link(el);
+    if let Some(a) = el.attrs.iter().find(|a| {
+        a.ns.as_deref() == Some(ns::R)
+            && external.contains(a.value.as_str())
+            && !(link && a.name.rsplit(':').next() == Some("id"))
+    }) {
+        return Some(&a.value);
+    }
+    if depth > 512 {
+        return None;
+    }
+    el.elements()
+        .find_map(|c| loads_from_outside(c, external, depth + 1))
+}
+
+/// Takes out the links that lead to an address that is not allowed or that
+/// start something. Returns how many.
+fn strip_unsafe_links(
+    el: &mut Element,
+    bad: &std::collections::HashSet<&str>,
+    depth: usize,
+) -> usize {
+    let mut count = 0;
+    el.children.retain(|n| match n {
+        Node::Element(c) if is_link(c) => {
+            let leads_out = c.attr_ns(ns::R, "id").is_some_and(|id| bad.contains(id));
+            let starts = !safe_action(c.attr("action").unwrap_or(""));
+            count += usize::from(leads_out || starts);
+            !(leads_out || starts)
+        }
+        _ => true,
+    });
+    if depth < 512 {
+        for child in el.elements_mut() {
+            count += strip_unsafe_links(child, bad, depth + 1);
+        }
+    }
+    count
+}
+
+/// Reads a template, or a file that is to be changed: then `keep_slides`
+/// says that its slides stay, and they are looked at as closely as the
+/// rest. Problems are reported under `/template`.
+pub fn read(
+    bytes: &[u8],
+    limits: &PackageLimits,
+    keep_slides: bool,
+    deadline: Option<std::time::Instant>,
+) -> Result<Template, Problem> {
+    let late = || deadline.is_some_and(|d| std::time::Instant::now() >= d);
+    let too_late = || problem("reading the template took too long");
+    let mut package = Package::read(bytes, limits).map_err(|e| {
         problem(format!(
             "the template is not a presentation that can be read: {e}"
         ))
@@ -435,12 +660,13 @@ pub fn read(bytes: &[u8], limits: &PackageLimits) -> Result<Template, Problem> {
         .into_iter()
         .next()
         .ok_or_else(|| fail("presentation part"))?;
-    let xml = |name: &str| {
-        package
-            .xml(name, limits)
-            .map_err(|e| problem(format!("{name} cannot be read: {e}")))
-    };
-    let pres = xml(&presentation)?;
+    fn xml(package: &Package, name: &str, limits: &PackageLimits) -> Result<Element, Problem> {
+        package.xml(name, limits).map_err(|e| {
+            let name: String = name.chars().take(120).collect();
+            problem(format!("{name} cannot be read: {e}"))
+        })
+    }
+    let pres = xml(&package, &presentation, limits)?;
     if !pres.is(ns::P, "presentation") {
         return Err(
             problem("the template is not a PowerPoint file").hint("use a .pptx or .potx file")
@@ -478,7 +704,7 @@ pub fn read(bytes: &[u8], limits: &PackageLimits) -> Result<Template, Problem> {
     let master_name = package
         .target(&presentation, master_id)
         .ok_or_else(|| fail("slide master"))?;
-    let master_xml = xml(&master_name)?;
+    let master_xml = xml(&package, &master_name, limits)?;
     let theme_name = package
         .targets_by_type(&master_name, ns::rel::THEME)
         .into_iter()
@@ -527,7 +753,7 @@ pub fn read(bytes: &[u8], limits: &PackageLimits) -> Result<Template, Problem> {
         title: title_levels,
         body: levels_of("bodyStyle"),
         other: levels_of("otherStyle"),
-        placeholders: raw_placeholders(&master_xml),
+        placeholders: raw_placeholders(&master_xml)?,
     };
     let master_bg = background(&master_xml).unwrap_or(Color::scheme(SchemeColor::Bg1));
 
@@ -615,9 +841,7 @@ pub fn read(bytes: &[u8], limits: &PackageLimits) -> Result<Template, Problem> {
         design.on_panel = Color::scheme(SchemeColor::Tx1);
     }
     // Measures follow the template: its margins and the size of its slides.
-    let scale = (size.height / 540.0)
-        .min(size.width / 960.0 * 1.25)
-        .clamp(0.4, 3.0);
+    let scale = crate::design::scale_of(size.width / 960.0, size.height / 540.0);
     design.tokens = Tokens {
         margin: design
             .body
@@ -633,11 +857,14 @@ pub fn read(bytes: &[u8], limits: &PackageLimits) -> Result<Template, Problem> {
         let Some(name) = package.target(&master_name, id) else {
             continue;
         };
-        let root = xml(&name)?;
+        if late() {
+            return Err(too_late());
+        }
+        let root = xml(&package, &name, limits)?;
         if !root.is(ns::P, "sldLayout") {
             continue;
         }
-        let raw = raw_placeholders(&root);
+        let raw = raw_placeholders(&root)?;
         let placeholders: Vec<PhDef> = raw.iter().map(|p| master.resolve(p, size)).collect();
         let title = root
             .child(ns::P, "cSld")
@@ -683,70 +910,213 @@ pub fn read(bytes: &[u8], limits: &PackageLimits) -> Result<Template, Problem> {
         return Err(fail("layouts"));
     }
 
-    let slides = pres
+    // The slides: each entry of the list has to be a slide of its own.
+    let damaged = |what: String| {
+        problem(format!("the template is damaged: {what}"))
+            .hint("open the template in PowerPoint and save it again")
+    };
+    let mut slides: Vec<String> = Vec::new();
+    let mut slide_set: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for entry in pres
         .child(ns::P, "sldIdLst")
-        .map(|l| {
-            l.elements()
-                .filter_map(|e| e.attr_ns(ns::R, "id"))
-                .filter_map(|id| package.target(&presentation, id))
-                .collect()
-        })
-        .unwrap_or_default();
-    // What stays in the file has to hold together: a part that points to
-    // one that is missing makes PowerPoint offer a repair. The slides go, so
-    // they are not looked at.
-    let slides: Vec<String> = slides;
-    let mut seen = std::collections::BTreeSet::new();
+        .into_iter()
+        .flat_map(|l| l.elements())
+    {
+        if slides.len() >= MAX_FILE_SLIDES {
+            return Err(problem(format!(
+                "the template has more than {MAX_FILE_SLIDES} slides"
+            )));
+        }
+        let rel = entry
+            .attr_ns(ns::R, "id")
+            .and_then(|id| package.rels(&presentation)?.get(id))
+            .filter(|r| r.rel_type == ns::rel::SLIDE && !r.external);
+        let target = rel.and_then(|r| package.target(&presentation, &r.id));
+        let is_slide = target.as_ref().is_some_and(|t| {
+            package
+                .get(t)
+                .is_some_and(|p| p.content_type.eq_ignore_ascii_case(CT_SLIDE))
+        });
+        let Some(target) = target.filter(|_| is_slide) else {
+            return Err(damaged(
+                "its list of slides names something that is not a slide".into(),
+            ));
+        };
+        if !slide_set.insert(target.clone()) {
+            return Err(damaged("its list of slides names a slide twice".into()));
+        }
+        slides.push(target);
+    }
+
+    // What stays in the file has to hold together, and has to be plain
+    // content: a part that points to one that is missing makes PowerPoint
+    // offer a repair, and what runs or loads by itself is not carried into
+    // a file Kheru writes. Slides that go are not looked at.
+    let mut warnings = Vec::new();
+    let mut links_out = 0usize;
+    let mut dropped: std::collections::BTreeSet<&'static str> = std::collections::BTreeSet::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut todo = vec![ROOT.to_owned()];
     while let Some(source) = todo.pop() {
-        let Some(rels) = package.rels(&source) else {
-            continue;
-        };
-        for rel in rels.iter().filter(|r| !r.external) {
-            if rel.rel_type == ns::rel::SLIDE || rel.rel_type == ns::rel::NOTES_SLIDE {
+        if late() {
+            return Err(too_late());
+        }
+        let rels: Vec<kheru_ooxml::opc::Relationship> = package
+            .rels(&source)
+            .map(|r| r.iter().cloned().collect())
+            .unwrap_or_default();
+        let mut drop_ids: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        let mut external: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        let mut bad: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        for rel in &rels {
+            if rel.external {
+                // Only links are left; the rest was refused above.
+                external.insert(&rel.id);
+                if !safe_address(&rel.target) {
+                    bad.insert(&rel.id);
+                }
                 continue;
             }
-            match package.target(&source, &rel.id) {
-                Some(target) if package.contains(&target) => {
-                    if !slides.contains(&target) && seen.insert(target.clone()) {
-                        // Parts in XML are carried over as they are, so
-                        // they have to be well-formed at least.
-                        let is_xml = package
-                            .get(&target)
-                            .is_some_and(|p| p.content_type.ends_with("xml"));
-                        if is_xml {
-                            let root = xml(&target)?;
-                            let ids: std::collections::HashSet<&str> = package
-                                .rels(&target)
-                                .into_iter()
-                                .flat_map(|r| r.iter())
-                                .map(|r| r.id.as_str())
-                                .collect();
-                            if let Some(id) = unknown_ref(&root, &ids, 0) {
-                                let id: String = id.chars().take(40).collect();
-                                return Err(problem(format!(
-                                    "the template is damaged: {target} uses the relationship \"{id}\", which it does not have"
-                                ))
-                                .hint("open the template in PowerPoint and save it again"));
-                            }
-                        }
-                        todo.push(target);
-                    }
+            let kind = || -> String {
+                let tail = rel.rel_type.rsplit('/').next().unwrap_or("");
+                tail.chars().take(60).collect()
+            };
+            match policy(&rel.rel_type) {
+                Policy::Keep => {}
+                Policy::Drop => {
+                    drop_ids.insert(&rel.id);
+                    dropped.insert(if rel.rel_type.contains("vbaProject") {
+                        "macros"
+                    } else if rel.rel_type.contains("digital-signature") {
+                        "its signature"
+                    } else {
+                        "changes to the ribbon and panes of add-ins"
+                    });
+                    continue;
                 }
-                _ => {
-                    let target: String = rel.target.chars().take(60).collect();
+                Policy::Refuse(what) => {
+                    return Err(problem(format!("the template holds {what}"))
+                        .hint("remove it in PowerPoint and save the template again"));
+                }
+                Policy::Unknown => {
                     return Err(problem(format!(
-                        "the template is damaged: a part points to \"{target}\", which is missing"
+                        "the template holds a part of a kind Kheru does not know (\"{}\")",
+                        kind()
                     ))
-                    .hint("open the template in PowerPoint and save it again"));
+                    .hint("only what is known to be plain content is carried over; remove the part in PowerPoint and save the template again"));
                 }
             }
+            let slide_part = rel.rel_type == ns::rel::SLIDE || rel.rel_type == ns::rel::NOTES_SLIDE;
+            if slide_part && !keep_slides {
+                continue;
+            }
+            let Some(target) = package
+                .target(&source, &rel.id)
+                .filter(|t| package.contains(t))
+            else {
+                let target: String = rel.target.chars().take(60).collect();
+                return Err(damaged(format!(
+                    "a part points to \"{target}\", which is missing"
+                )));
+            };
+            // Whatever the relationship is called: the part says what it is.
+            let content = package
+                .get(&target)
+                .map(|p| p.content_type.to_ascii_lowercase())
+                .unwrap_or_default();
+            if content.contains("vbaproject") || content.contains("vbadata") {
+                drop_ids.insert(&rel.id);
+                dropped.insert("macros");
+                continue;
+            }
+            if content.contains("activex") || content.contains("webextension") {
+                return Err(problem(
+                    "the template holds a control or an add-in that loads when the file is opened",
+                )
+                .hint("remove it in PowerPoint and save the template again"));
+            }
+            if seen.insert(target.clone()) {
+                todo.push(target);
+            }
         }
+        if !drop_ids.is_empty() {
+            package
+                .rels_mut(&source)
+                .retain(|r| !drop_ids.contains(r.id.as_str()));
+        }
+        if source == ROOT {
+            continue;
+        }
+        // Parts in XML are carried over as they are, so they have to be
+        // well-formed at least, and may only use what they have.
+        let is_xml = package.get(&source).is_some_and(|p| {
+            let kind = p.content_type.to_ascii_lowercase();
+            kind.ends_with("xml")
+        });
+        if !is_xml {
+            continue;
+        }
+        let mut root = xml(&package, &source, limits)?;
+        let ids: std::collections::HashSet<&str> = rels
+            .iter()
+            .map(|r| r.id.as_str())
+            .filter(|id| !drop_ids.contains(id))
+            .collect();
+        if let Some(id) = unknown_ref(&root, &ids, 0) {
+            let id: String = id.chars().take(40).collect();
+            let source: String = source.chars().take(120).collect();
+            return Err(damaged(format!(
+                "{source} uses the relationship \"{id}\", which it does not have"
+            )));
+        }
+        if let Some(id) = loads_from_outside(&root, &external, 0) {
+            let target: String = rels
+                .iter()
+                .find(|r| r.id == id)
+                .map(|r| r.target.chars().take(60).collect())
+                .unwrap_or_default();
+            return Err(problem(format!(
+                "the template refers to a file outside itself (\"{target}\")"
+            ))
+            .hint("embed linked pictures and media in the template, then save it again"));
+        }
+        let taken = strip_unsafe_links(&mut root, &bad, 0);
+        if taken > 0 || !bad.is_empty() {
+            links_out += taken;
+            package
+                .rels_mut(&source)
+                .retain(|r| !bad.contains(r.id.as_str()));
+            if taken > 0 {
+                let kind = package
+                    .get(&source)
+                    .map(|p| p.content_type.clone())
+                    .unwrap_or_default();
+                package
+                    .put_xml(&source, &kind, root.to_document())
+                    .map_err(|e| problem(format!("the template cannot be read: {e}")))?;
+            }
+        }
+    }
+    if links_out > 0 {
+        warnings.push(
+            problem(format!(
+                "{links_out} link(s) of the template were taken out: they led to a file or started a program"
+            ))
+            .hint("links to https, http, mailto and tel addresses and to slides stay"),
+        );
+    }
+    if !dropped.is_empty() {
+        let what: Vec<&str> = dropped.into_iter().collect();
+        warnings.push(problem(format!(
+            "left out of the template: {}",
+            what.join(", ")
+        )));
     }
     Ok(Template {
         design,
         package,
         presentation,
         slides,
+        warnings,
     })
 }

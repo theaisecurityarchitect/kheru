@@ -291,6 +291,29 @@ pub fn hairline() -> Color {
     ink().with_alpha(0.15)
 }
 
+/// How much sizes grow or shrink on a slide that is `sx` times as wide and
+/// `sy` times as high as the one the design was drawn for.
+///
+/// A slide of the same area keeps the sizes, so that a portrait slide is not
+/// set in small print; a slide that is very narrow or very low still shrinks
+/// them.
+pub(crate) fn scale_of(sx: f64, sy: f64) -> f64 {
+    let by_area = (sx * sy).sqrt();
+    let by_sides = sy.min(sx * 1.25);
+    by_area
+        .max(by_sides)
+        .min(sx * 1.6)
+        .min(sy * 1.25)
+        .clamp(0.4, 3.0)
+}
+
+/// A font size of the design at a scale, in half points. Text the design
+/// made readable is not scaled below what is readable.
+pub fn scaled(size: f64, scale: f64) -> f64 {
+    let least = size.min(crate::check::MIN_READABLE_PT);
+    ((size * scale * 2.0).round() / 2.0).max(least)
+}
+
 /// The nine list levels of body text.
 fn body_levels(scale: f64, color: Color) -> Vec<LevelStyle> {
     let sizes = [20.0, 18.0, 16.0, 14.0, 14.0, 14.0, 14.0, 14.0, 14.0];
@@ -299,7 +322,7 @@ fn body_levels(scale: f64, color: Color) -> Vec<LevelStyle> {
         .iter()
         .enumerate()
         .map(|(i, size)| {
-            let size = (size * scale * 2.0_f64).round() / 2.0;
+            let size = scaled(*size, scale);
             let hang = size * 1.1;
             margin += hang;
             LevelStyle {
@@ -560,9 +583,9 @@ impl Design {
 
         // Sizes are designed for a slide of 960 by 540 points and scaled.
         let (sx, sy) = (size.width / 960.0, size.height / 540.0);
-        let scale = sy.min(sx * 1.25).clamp(0.4, 3.0);
+        let scale = scale_of(sx, sy);
         let r = |x: f64, y: f64, w: f64, h: f64| Rect::new(x * sx, y * sy, w * sx, h * sy);
-        let pt = |v: f64| (v * scale * 2.0).round() / 2.0;
+        let pt = |v: f64| scaled(v, scale);
         let accent = Color::scheme(SchemeColor::Accent(1));
 
         // Large coloured areas carry white or dark text, whichever reads better.
@@ -958,12 +981,7 @@ impl Design {
 /// The style of text outside placeholders.
 pub fn other_level(scale: f64) -> LevelStyle {
     LevelStyle {
-        chars: chars(
-            FontRef::Body,
-            (18.0 * scale * 2.0).round() / 2.0,
-            false,
-            ink(),
-        ),
+        chars: chars(FontRef::Body, scaled(18.0, scale), false, ink()),
         para: plain_para(Align::Left),
     }
 }
@@ -1049,6 +1067,25 @@ mod tests {
         // Yellow needs dark text.
         assert_ne!(d.on_panel, Color::rgb(255, 255, 255));
         assert_eq!(problems.len(), 1);
+    }
+
+    #[test]
+    fn sizes_follow_the_slide_but_stay_readable() {
+        // The slide the design was drawn for.
+        assert!((scale_of(1.0, 1.0) - 1.0).abs() < 1e-9);
+        // 4:3 and A4 landscape.
+        assert!((scale_of(0.75, 1.0) - 0.9375).abs() < 1e-9);
+        assert!(scale_of(841.89 / 960.0, 595.28 / 540.0) > 1.0);
+        // Portrait: nearly the sizes of landscape, not half of them.
+        let portrait = scale_of(540.0 / 960.0, 960.0 / 540.0);
+        assert!((0.85..=1.0).contains(&portrait), "{portrait}");
+        // A low banner shrinks with its height.
+        assert!(scale_of(1.5, 0.5) <= 0.625 + 1e-9);
+        // Small text does not fall below what can be read.
+        assert_eq!(scaled(10.0, 0.7), 10.0);
+        assert_eq!(scaled(8.0, 0.7), 8.0);
+        assert_eq!(scaled(20.0, 0.7), 14.0);
+        assert_eq!(scaled(20.0, 1.5), 30.0);
     }
 
     #[test]

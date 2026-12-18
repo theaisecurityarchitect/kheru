@@ -15,8 +15,8 @@ Usage:
   kheru check  <in.json> [--assets <dir>] [--strict]
   kheru schema
 
-<in.json> may be - to read from standard input. Pictures and the template
-named in the JSON are looked up in --assets, or next to the JSON file; with
+<in.json> may be - to read from standard input. Pictures, the template and
+the file to change that are named in the JSON are looked up in --assets, or next to the JSON file; with
 standard input only in --assets. Every file below that directory can end up
 in the presentation if the JSON names it, so hand over a directory that
 holds nothing else. --strict treats warnings as errors. Problems are printed one per line as
@@ -88,8 +88,22 @@ fn wanted(value: &serde_json::Value, depth: usize, out: &mut Vec<String>) {
         serde_json::Value::Object(map) => {
             for (key, v) in map {
                 match v {
+                    // New pictures for shapes of a file: shape name to file name.
+                    serde_json::Value::Object(pictures) if key == "pictures" => {
+                        for picture in pictures.values() {
+                            match picture.as_str() {
+                                Some(src) if !src.starts_with("data:") => out.push(src.to_owned()),
+                                Some(_) => {}
+                                // An object with "src" and "alt".
+                                None => wanted(picture, depth + 1, out),
+                            }
+                        }
+                    }
                     serde_json::Value::String(s)
-                        if matches!(key.as_str(), "src" | "background_picture" | "template") =>
+                        if matches!(
+                            key.as_str(),
+                            "src" | "background_picture" | "template" | "edit"
+                        ) =>
                     {
                         if !s.starts_with("data:") {
                             out.push(s.clone());
@@ -116,11 +130,10 @@ fn load_assets(json: &[u8], dir: &Path, limits: &Limits) -> Assets {
     };
     let mut names = Vec::new();
     wanted(&value, 0, &mut names);
-    let templates: Vec<String> = value
-        .get("template")
-        .and_then(|t| t.as_str())
+    let templates: Vec<String> = ["template", "edit"]
+        .iter()
+        .filter_map(|key| value.get(key).and_then(|t| t.as_str()))
         .map(str::to_owned)
-        .into_iter()
         .collect();
     names.sort();
     names.dedup();
@@ -142,7 +155,8 @@ fn load_assets(json: &[u8], dir: &Path, limits: &Limits) -> Assets {
         };
         // A template may be as large as an archive may be; anything else
         // is a picture.
-        let most = if templates.contains(&name) {
+        let is_template = templates.contains(&name);
+        let most = if is_template {
             limits.package.max_archive_bytes
         } else {
             limits.max_picture_bytes
@@ -150,9 +164,17 @@ fn load_assets(json: &[u8], dir: &Path, limits: &Limits) -> Assets {
         let Ok(data) = read_bounded(file, most, &name) else {
             continue;
         };
-        total += data.len() as u64;
-        if total > limits.max_media_bytes {
-            break;
+        // Pictures are counted together; a template has its own limit.
+        if !is_template {
+            total += data.len() as u64;
+            if total > limits.max_media_bytes {
+                eprintln!(
+                    "kheru: the pictures are larger together than {} bytes; \"{}\" and what follows were not read",
+                    limits.max_media_bytes,
+                    one_line(&name)
+                );
+                break;
+            }
         }
         assets.insert(name, data);
     }

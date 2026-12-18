@@ -6,6 +6,7 @@
 //! `enum`, `strong`, `emph`, `link` with `to`, and so on.
 
 use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
 
 use crate::decode::{Cx, Decode, Defs, Object, decode_map, object, object_body, suggest, words};
 use crate::values::{Dim, Factor, FillSpec, Length, OneOrMany, Paint, StrokeSpec, Weight};
@@ -1561,6 +1562,136 @@ impl Decode for SlideSize {
 }
 
 object! {
+    /// A paragraph that is put into a text box of an existing slide.
+    pub struct Line {
+        /// The text. A line end in it starts a new line in the same paragraph.
+        pub text: String,
+        /// The list level, from 0 for the outermost to 8.
+        pub level: u8,
+    }
+    required(text)
+}
+
+/// One or more paragraphs for a text box of an existing slide: a text, or a
+/// list whose entries are texts or objects with `text` and `level`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Lines(pub Vec<Line>);
+
+impl Decode for Lines {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        let one = |v: &Value, cx: &mut Cx| match v {
+            Value::String(_) | Value::Number(_) => Some(Line {
+                text: String::decode(v, cx)?,
+                level: 0,
+            }),
+            Value::Object(_) => Line::decode(v, cx),
+            other => {
+                cx.expected("a text, or an object with \"text\" and \"level\"", other);
+                None
+            }
+        };
+        match v {
+            Value::Array(items) => Some(Self(
+                items
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, v)| cx.index(i, |cx| one(v, cx)))
+                    .collect(),
+            )),
+            other => one(other, cx).map(|l| Self(vec![l])),
+        }
+    }
+    fn schema(defs: &mut Defs) -> Value {
+        let line = json!({ "anyOf": [{ "type": "string" }, Line::schema(defs)] });
+        json!({ "anyOf": [line.clone(), { "type": "array", "items": line }] })
+    }
+}
+
+object! {
+    /// A picture that takes the place of another, with its description.
+    pub struct PictureParts {
+        /// The name of a file handed over, or a `data:` address.
+        pub src: String,
+        /// What the picture shows, for people who cannot see it.
+        pub alt: Option<String>,
+    }
+    required(src)
+}
+
+/// A picture that takes the place of the picture of a shape: its source, or
+/// an object with `src` and `alt`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct NewPicture {
+    /// The name of a file handed over, or a `data:` address.
+    pub src: String,
+    /// What the picture shows. The description of the old picture does not
+    /// stay: it would describe what is no longer there.
+    pub alt: Option<String>,
+}
+
+impl Decode for NewPicture {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        match v {
+            Value::String(_) => Some(Self {
+                src: String::decode(v, cx)?,
+                alt: None,
+            }),
+            Value::Object(_) => PictureParts::decode(v, cx).map(|p| Self {
+                src: p.src,
+                alt: p.alt,
+            }),
+            other => {
+                cx.expected("a file name, or an object with \"src\" and \"alt\"", other);
+                None
+            }
+        }
+    }
+    fn schema(defs: &mut Defs) -> Value {
+        json!({ "anyOf": [{ "type": "string" }, PictureParts::schema(defs)] })
+    }
+}
+
+object! {
+    /// One change to a presentation that exists. Slides are always named by
+    /// the number they have in the file as it was handed over, counted from
+    /// 1, whatever other changes remove, move or add.
+    pub struct Change {
+        /// The slide the change is for. Left out, `replace` is done on every slide.
+        pub slide: Option<u32>,
+        /// Texts to replace: every name is replaced by its value wherever
+        /// it stands in the text of the slide, also in tables.
+        pub replace: BTreeMap<String, String>,
+        /// A new title for the slide.
+        pub title: Option<Lines>,
+        /// A new subtitle for the slide.
+        pub subtitle: Option<Lines>,
+        /// New text for the body of the slide: one paragraph per entry.
+        pub body: Option<Lines>,
+        /// New text for shapes, by the name PowerPoint shows for them in
+        /// its selection pane.
+        pub texts: BTreeMap<String, Lines>,
+        /// New pictures for picture shapes, by the name of the shape: the
+        /// name of a file handed over or a `data:` address, or an object
+        /// with `src` and `alt`. Place and size of the shape stay.
+        pub pictures: BTreeMap<String, NewPicture>,
+        /// New speaker notes for the slide; they take the place of the old ones.
+        pub notes: Option<Content>,
+        /// Whether the slide is skipped when presenting.
+        pub hidden: Option<bool>,
+        /// Takes the slide out of the presentation.
+        pub remove: bool,
+        /// Moves the slide behind this slide; 0 moves it to the start.
+        pub move_after: Option<u32>,
+        /// A new slide. It is laid out with the layouts, colours and fonts
+        /// of the file.
+        pub add: Option<Box<Slide>>,
+        /// The slide behind which a new slide is added; 0 for the start.
+        /// Left out, it is added at the end.
+        pub after: Option<u32>,
+    }
+}
+
+object! {
     /// A presentation.
     pub struct Document {
         /// The version of the format. Must be 1.
@@ -1580,10 +1711,16 @@ object! {
         pub footer: Footer,
         /// What happens when text does not fit its box, unless a box says otherwise.
         pub fit: Fit,
-        /// The slides.
+        /// The slides. Required unless a file is changed with `edit`.
         pub slides: Vec<Slide>,
+        /// The name of a PPTX among the files handed over that is changed
+        /// instead of making a new presentation. Everything in it stays as
+        /// it is, except for what `changes` says.
+        pub edit: Option<String>,
+        /// The changes to the file named by `edit`, done in their order.
+        pub changes: Vec<Change>,
     }
-    required(kheru, slides)
+    required(kheru)
 }
 
 /// The JSON Schema of a presentation.

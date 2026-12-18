@@ -1,0 +1,354 @@
+# The format
+
+A presentation is one JSON object. This page says what it may hold; the
+JSON Schema (`kheru schema`) says the same for machines, field by field.
+
+Words that mean the same as in Medu, the sibling project for typeset
+documents, are spelled the same: `type`, `text`, `content`, `items`, `size`,
+`weight`, `italic`, `color`, `fill`, `stroke`, `align`, `list`, `enum`,
+`strong`, `emph`, `link` with `to`.
+
+## The presentation
+
+```json
+{
+  "kheru": 1,
+  "lang": "en-GB",
+  "theme": "kheru",
+  "size": "16:9",
+  "info": {"title": "Status December", "author": ["Project office"], "date": "2026-12-18"},
+  "footer": {"text": "Project Atlas", "date": "December 2026", "number": true},
+  "fit": "shrink",
+  "slides": []
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `kheru` | The version of the format: 1. Required. |
+| `slides` | The slides. Required, unless a file is changed with `edit`. |
+| `lang` | The language of the text, such as `en-US` or `de-DE`. PowerPoint checks the spelling by it. |
+| `theme` | A built-in theme: `kheru`, `midnight`, `paper`, `slate`, `forest`, `ember`; or an object with `base`, `colors` and `fonts` to change one. |
+| `size` | `16:9` (the default, 960 by 540 points), `4:3`, `16:10`, `a4`, `letter`, or an object with `width` and `height`. |
+| `info` | `title`, `subject`, `author`, `keywords`, `date`: stored in the file. Without `date` no date is stored, so that the same input gives the same file. |
+| `footer` | `text`, `date` (shown as given) and `number` (slide numbers) at the bottom of the slides. |
+| `fit` | What happens to text that does not fit its box: `shrink` makes it smaller down to a readable size, `report` leaves it and warns, `grow` lets the box grow. |
+| `template` | A .pptx or .potx whose design is used, see [Templates](#templates). |
+| `edit`, `changes` | A .pptx that is changed, see [Changing a file](#changing-a-file). |
+
+A theme changed in places:
+
+```json
+"theme": {"base": "paper",
+          "colors": {"accent1": "#0b6e4f", "background2": "#f3efe6"},
+          "fonts": {"heading": "Georgia", "body": "Calibri"}}
+```
+
+The colours of a theme are `background`, `text`, `background2`, `text2`,
+`accent1` to `accent6` and `link`. Fonts are named, not shipped: the file
+asks for the font, and the computer that shows it has to have it.
+
+## Slides
+
+A slide says what it is for and what it holds. Where things go follows from
+that.
+
+```json
+{"title": "Where we stand", "bullets": ["Design is done", "Build is on track"],
+ "takeaway": "We keep the date.", "notes": "Mention the test run."}
+```
+
+| Field | Meaning |
+|---|---|
+| `layout` | What the slide is for: `title`, `section`, `text`, `two_columns`, `picture`, `comparison`, `quote`, `numbers`, `timeline`, `table`, `chart`, `team`, `closing`, `title_only`, `blank`. Left out, it follows from the content. |
+| `title`, `subtitle` | The title; the second line of a title, section or closing slide. |
+| `content` | The body: text and elements, one below the other. |
+| `bullets` | A shortcut for a bulleted list as the body. |
+| `left`, `right` | The columns of a `two_columns` or `comparison` slide; `left_title`, `right_title` are the headings of a comparison. |
+| `picture`, `chart`, `table`, `quote` | The one thing a slide of that kind shows. |
+| `numbers`, `timeline`, `team` | The items of such a slide. |
+| `takeaway` | One line under the content that sums the slide up. |
+| `elements` | Elements placed by hand, on top of what the layout holds. |
+| `notes` | Speaker notes. |
+| `background`, `background_picture` | A fill, or a picture behind everything. |
+| `section` | Starts a section of this name at this slide. |
+| `hidden` | The slide is skipped when presenting. |
+| `footer` | `false` leaves footer and slide number off this slide. |
+| `transition` | `fade`, `push`, `wipe`, `cut` or `none`. |
+| `layout_name` | With a template: the layout to use, by the name PowerPoint shows. |
+
+Without `layout`, a slide with a `chart` is a chart slide, one with `left`
+or `right` has two columns, and so on; the first slide with nothing but a
+title is the title slide.
+
+## Text
+
+Text is a string, or a list of pieces:
+
+```json
+["Planning takes ", {"type": "strong", "text": "nine months"}, ", see ",
+ {"type": "link", "to": "https://example.com", "text": "the study"}, "."]
+```
+
+| Piece | Meaning |
+|---|---|
+| `strong`, `emph`, `underline`, `strike` | Bold, italic, underlined, struck through. |
+| `sub`, `super` | Lowered and raised. |
+| `highlight` | A coloured background. |
+| `code` | A font with letters of one width. |
+| `span` | Text with settings of its own, see below. |
+| `link` | `to` is an https, http, mailto or tel address, or a slide: `#3`, `#next`, `#previous`, `#first`, `#last`. `tooltip` is shown while the pointer rests on it. |
+| `linebreak` | A new line in the same paragraph. |
+| `slide_number` | The number of the slide. |
+
+Every piece, paragraph, list, text box and table cell takes these settings:
+`font` (`heading` and `body` name the fonts of the theme), `size`, `weight`
+(600 and above is bold), `italic`, `underline`, `strike`, `color`,
+`highlight`, `smallcaps`, `case` (`upper`), `tracking` (space between
+letters), `leading` (line spacing as a factor), `align` (`left`, `center`,
+`right`, `justify`), `dir` (`ltr`, `rtl`) and `lang`.
+
+## Content
+
+`content`, `left`, `right`, `notes`, the cells of a table and the inside of
+a shape all take content: a string, one element, or a list. In a list, each
+entry is one block; a string is a paragraph, and a list inside the list is
+one paragraph made of pieces.
+
+```json
+"content": [
+  "A paragraph.",
+  ["A paragraph with ", {"type": "emph", "text": "pieces"}, "."],
+  {"type": "heading", "text": "A heading"},
+  {"type": "list", "items": ["One", "Two", {"type": "list", "items": ["Two a", "Two b"]}]},
+  {"type": "enum", "numbering": "a)", "start": 3, "items": ["Third", "Fourth"]}
+]
+```
+
+| Element | What it is |
+|---|---|
+| `paragraph` | Text with its own settings: `text`. |
+| `heading` | A heading inside the body: `text`, `level`. |
+| `list` | A bulleted list: `items`, `marker` (one character). An item may hold further lists, up to nine levels. |
+| `enum` | A numbered list: `items`, `numbering` (`1.`, `1)`, `a.`, `a)`, `A.`, `i.`, `I.`), `start`. |
+| `text` | A box of text: `content`, `fill`, `stroke`, `radius`, `inset`, `shadow`, `valign`, `columns` (text flows through up to four), `fit`. |
+| `picture` | See [Pictures](#pictures). |
+| `table` | See [Tables](#tables). |
+| `chart` | See [Charts](#charts). |
+| `shape` | A shape, optionally with text: `shape`, `content`, `fill`, `stroke`, `radius`, `shadow`, `alt`. Shapes: `rect`, `rounded`, `ellipse`, `triangle`, `diamond`, `arrow_right`, `arrow_left`, `arrow_up`, `arrow_down`, `chevron`, `pentagon`, `star`, `hexagon`, `cloud`, `callout`, `heart`, `plus`, `pill`, or a preset name of DrawingML such as `flowChartDecision`. |
+| `line` | A line or arrow: `from` and `to` as `[x, y]`, `stroke`, `start` and `end` (`arrow`, `triangle`, `circle`, `diamond`). |
+| `numbers` | Key figures, up to six: `items` with `value`, `label`, `detail`, `trend` (`up`, `down`, `flat`), `state`, `color`; `cards`. |
+| `timeline` | Steps along a line, up to eight: `items` with `when`, `title`, `text`, `state`. |
+| `status` | One line per topic with a coloured badge, up to ten: `items` with `label`, `state`, `text`, `badge`. |
+| `cards` | Boxes side by side, up to twelve: `items` with `kicker`, `title`, `text`, `picture`; `columns`. |
+| `team` | People, up to twelve: `items` with `name`, `role`, `text`, `picture`; `columns`. |
+| `quote` | A quotation: `text`, `by`, `role`. |
+| `columns` | Content side by side: `columns` (up to six, each takes content), `widths`, `gap`. |
+
+States are `good`, `warning`, `bad`, `done`, `active`, `planned` and
+`neutral`; each has its colour.
+
+## Placing elements
+
+Left alone, the elements of a body stand one below the other and share the
+room. An element is placed by hand with a place on the grid or with exact
+values; elements under `elements` are always placed by hand.
+
+```json
+{"type": "picture", "src": "plant.jpg", "alt": "The plant", "area": [7, 1, 6, 6]},
+{"type": "text", "content": "Confidential", "x": "75%", "y": 20, "width": 200, "height": 30, "rotate": 5}
+```
+
+- `area` is `[column, row, columns, rows]` on a grid of 12 columns and 6
+  rows that covers the content area of the slide, below the title. `[1, 1,
+  6, 6]` is the left half, `[7, 1, 6, 3]` the upper right quarter.
+- `x` and `y` are the left and top edge, measured from the left and top of
+  the slide; `width` and `height` the size. A number is points (a 16:9
+  slide has 960 by 540), a string may carry a unit (`2cm`, `10mm`, `1in`,
+  `16px`, `12pt`) or be a share of the slide (`50%`).
+- `rotate` turns the element clockwise, in degrees.
+- `name` is the name PowerPoint shows in its selection pane. It is written
+  as given, so that the shape can be found by it when the file is changed
+  later.
+
+Elements that reach beyond the slide or lie on top of each other are
+reported as warnings.
+
+## Colours, fills and lines
+
+A colour is `#rrggbb`; a colour of the theme (`text`, `background`,
+`text2`, `background2`, `accent1` to `accent6`, `link`, `muted`, `subtle`,
+`surface`); a signal colour (`good`, `warning`, `bad`); a plain name such
+as `black`; or an object that changes one: `{"base": "accent1", "lighter":
+0.4, "opacity": 0.8}` (also `darker`). Colours of the theme follow the
+theme and are the better choice.
+
+A fill is a colour, `"none"`, or a gradient: `{"kind": "linear", "angle":
+90, "stops": ["accent1", "accent2"]}` (`radial` too).
+
+A stroke is a colour, a width, `"none"`, or `{"paint": "text",
+"thickness": 2, "dash": "dashed"}` (`solid`, `dotted`, `dashed`,
+`dash_dotted`, `long_dashed`).
+
+## Pictures
+
+```json
+{"type": "picture", "src": "plant.jpg", "alt": "The plant in Ulm", "fit": "cover",
+ "mask": "rounded", "shadow": true, "caption": "Ulm, 2026"}
+```
+
+`src` is the name of a file handed over, or a `data:` address. PNG, JPEG,
+GIF and BMP are read; SVG not yet. `alt` describes the picture for people
+who cannot see it; `""` marks a picture that is only decoration. `fit` is
+`contain` (all of the picture, the default), `cover` (fills the frame, cut
+at the sides) or `stretch`. `mask` is `none`, `rounded` or `circle`;
+`opacity` goes from 0 to 1; `stroke` draws a border.
+
+## Tables
+
+```json
+{"type": "table", "look": "striped", "columns": [3, 1, 1],
+ "header": [["Region", "2025", "2026"]],
+ "rows": [["Germany", "18.2", "19.6"],
+          ["Asia", {"type": "cell", "content": "no data", "colspan": 2, "align": "center"}]],
+ "footer": [["Total", "43.4", "48.6"]],
+ "column_align": ["left", "right"], "first_column": true}
+```
+
+`header`, `rows` and `footer` are lists of rows; a row is a list of cells.
+A cell is its content, or `{"type": "cell", ...}` with `content`,
+`colspan`, `rowspan`, `fill`, `valign` and the text settings. `columns` is
+the number of columns or the relative width of each. `look` is `lines`,
+`striped`, `grid` or `plain`. The last entry of `column_align` applies to
+all further columns. Tables stay tables in PowerPoint.
+
+## Charts
+
+```json
+{"type": "chart", "kind": "column", "categories": ["Q1", "Q2", "Q3", "Q4"],
+ "series": [{"name": "Revenue", "values": [9.8, 11.2, 12.4, 15.2]},
+            {"name": "Margin", "values": [0.12, 0.14, 0.15, 0.17], "kind": "line", "axis": "secondary"}],
+ "y_axis": {"title": "Million €", "format": "0.0"}, "y2_axis": {"format": "0%"},
+ "labels": true, "legend": "bottom"}
+```
+
+Kinds: `column`, `bar`, `line`, `area`, `pie`, `doughnut`, `scatter`,
+`bubble`, `radar`. The data travels in the file as a workbook, so "Edit
+data" in PowerPoint works.
+
+| Field | Meaning |
+|---|---|
+| `categories` | The names along the axis, or the slices of a pie. |
+| `series` | Each with `name` and `values`; `null` leaves a gap. Scatter and bubble charts take `x` as well, bubble charts `sizes`. A series may have its own `kind` (column, line and area mix), `axis` (`secondary`), `color`, `colors` (per point), `dash`, `labels`, `trendline` (`linear`, `exponential`, `logarithmic`, `moving_average`). |
+| `stacking` | `none`, `stacked`, `percent`. |
+| `x_axis`, `y_axis`, `y2_axis` | The horizontal, the vertical and the second value axis, as they are seen: in a `bar` chart `x_axis` is the value axis. Each takes `title`, `format`, `min`, `max`, `step`, `log`, `reversed`, `gridlines`, `hidden`. |
+| `labels` | `true`, or `value`, `category`, `percent`, `format`, `position` (`outside`, `inside`, `center`, `above`, `below`). |
+| `legend` | `auto`, `bottom`, `top`, `left`, `right`, `none`. |
+| `format` | A number format for values, such as `#,##0`, `0.0` or `0%`. |
+| `title`, `colors`, `smooth`, `markers`, `gap`, `hole`, `filled`, `alt` | A title inside the chart; colours of the series; curved lines; markers on points; the gap between groups of bars; the hole of a doughnut; a filled radar; a description. |
+
+## Templates
+
+```json
+{"kheru": 1, "template": "company.potx", "slides": [
+  {"title": "Quarterly review", "subtitle": "December 2026"},
+  {"title": "Our offices", "layout_name": "Picture with Caption",
+   "picture": {"src": "office.jpg", "alt": "The Berlin office"}}
+]}
+```
+
+`template` names a .pptx or .potx among the files handed over. Its master,
+layouts, colours and fonts are kept as they are; its slides are replaced.
+Kheru picks the layout of the template that fits each slide, by the kind
+PowerPoint stores for it, its name and its placeholders; `layout_name`
+picks one by name. `theme` and `size` have no effect and are reported.
+
+A template with several masters is used with its first.
+
+A template is not trusted:
+
+- It is refused if it loads anything from outside itself, if it holds a
+  control or an add-in that runs when the file is opened or a part of a
+  kind Kheru does not know, or if it is damaged.
+- Macros, a signature, changes to the ribbon and links to files or programs
+  are left out; a warning under `/template` says so.
+- Nothing of its old slides stays: not their notes or comments, the names
+  of those who commented, custom properties, or buttons on the master that
+  jumped to a slide.
+- It may hold up to 200 layouts, 100 placeholders on each, and 10 000
+  slides.
+
+## Changing a file
+
+```json
+{"kheru": 1, "edit": "report.pptx", "changes": [
+  {"replace": {"2025": "2026"}},
+  {"slide": 1, "title": "Annual report", "notes": "Greet the board."},
+  {"slide": 3, "body": ["Revenue grew by 12 %", {"text": "mostly in Europe", "level": 1}]},
+  {"slide": 4, "texts": {"Caption 4": "The new plant"}, "pictures": {"Picture 3": "plant.jpg"}},
+  {"slide": 6, "remove": true},
+  {"slide": 9, "move_after": 1},
+  {"after": 2, "add": {"title": "What changed", "bullets": ["A new slide"]}}
+]}
+```
+
+Whatever the changes do not name stays as it is. Slides are named by the
+number they have in the file as it was handed over, counted from 1;
+removing, moving or adding slides does not shift the numbers that other
+changes use.
+
+| Field | Meaning |
+|---|---|
+| `slide` | The slide the change is for. |
+| `replace` | Texts to exchange, old to new, wherever they stand on the slide, also in tables. The format stays. Without `slide`, on every slide. Texts are found within one paragraph, with the same upper and lower case; one that is not found is reported. All texts of one change are exchanged side by side: `{"A": "B", "B": "C"}` swaps them through, it does not turn A into C. Where two start at the same place, the longer one is taken. The new text holds no line end. Speaker notes, the data of charts, diagrams and the master are not searched. |
+| `title`, `subtitle`, `body` | New text for the placeholders of the slide: a string, or a list of paragraphs. A paragraph is a string or `{"text": ..., "level": 1}`. The new text takes the format of what was there. |
+| `texts` | New text for any shape, by the name PowerPoint shows in its selection pane. A line end in a text starts a new line in the same paragraph. If several shapes have the name, all get the text, and that is reported. |
+| `pictures` | Another picture for a picture shape, by the name of the shape: a file name, or `{"src": ..., "alt": ...}` with a description for people who cannot see it. The description of the old picture does not stay. Place, size and frame of the shape stay; the picture is cut at the sides rather than distorted. |
+| `notes` | New speaker notes, in place of the old ones. |
+| `hidden` | Hides or shows the slide. |
+| `remove` | Takes the slide out. Links to it from other slides and from the master are taken out too. What else the same change says about the slide is not done, and that is reported. |
+| `move_after` | Moves the slide behind this slide; 0 moves it to the start. |
+| `add`, `after` | A new slide, written as in a new presentation and laid out with the layouts, colours and fonts of the file; `after` says behind which slide it goes (0 for the start), without it at the end. `after` names a place in the file as it was: a new slide behind slide 3 stands where slide 3 stood, also if slide 3 is moved or removed. |
+
+Not yet: changing the data of charts, the rows and columns of tables, and
+text in diagrams.
+
+The file is not trusted, as a template is not: the same things are refused
+and left out, with a warning under `/edit`. Besides, these do not stay as
+they were:
+
+- The result is a plain presentation (.pptx), also if the file was one
+  with macros or a show.
+- The preview picture and the list of slide titles in the properties go;
+  they would show the old content.
+- Sections follow the slides: a section starts where its first slide now
+  stands and runs to the next start.
+- A slide that is changed is written anew from what was read: remarks in
+  its XML are not kept. A slide nothing changes stays byte for byte.
+
+One request may hold 2000 changes, each naming up to 500 texts and
+pictures; a text box takes 500 paragraphs and 500 line breaks. Replacing
+may be done at 200 000 places and add up to 16 MB of text in one request.
+
+## Problems
+
+Problems name the place in the JSON as a JSON Pointer, say what is wrong
+and, where Kheru can tell, how to fix it:
+
+```
+error: /slides/0/titel: "titel" is not a property of a slide (did you mean "title"?)
+warning: /slides/3/content: the text "Our customers tell us that ..." needs 412 points of height but has 354
+```
+
+Errors stop the file from being written. Warnings do not: text that does
+not fit, elements that overlap or leave the slide, weak contrast, small
+text, pictures without a description, words that have no effect.
+
+## Limits
+
+Input is treated as hostile, so everything is limited: the size of the
+JSON (16 MB) and the number of values in it, slides (500), elements,
+shapes on a slide, paragraphs, pictures and their size, the rows and
+columns of tables, the values of charts, the size of the file written, and
+the time the work may take (60 seconds). Reaching a limit is an error that
+names the limit. A library caller can set each one (`Limits`).

@@ -37,6 +37,9 @@ pub struct Builder<'a> {
     /// Pictures used so far.
     pub media: Vec<Media>,
     pub(crate) media_index: BTreeMap<String, usize>,
+    /// The pictures that were looked for, in the order of the first try,
+    /// so that a trial can forget what it tried.
+    pub(crate) tried: Vec<String>,
     pub(crate) media_bytes: u64,
     /// Things that are wrong: no file is written.
     pub errors: Vec<Problem>,
@@ -62,6 +65,8 @@ pub struct Builder<'a> {
     pub deadline: Option<std::time::Instant>,
     /// The slide being laid out, counted from zero.
     pub(crate) current: usize,
+    /// Where the next slide stands in the JSON, if not under "slides".
+    pub(crate) slide_path: Option<String>,
 }
 
 /// A piece of content in a column: text that shares a box, or one element.
@@ -182,6 +187,7 @@ impl<'a> Builder<'a> {
             limits,
             media: Vec::new(),
             media_index: BTreeMap::new(),
+            tried: Vec::new(),
             media_bytes: 0,
             errors: Vec::new(),
             warnings: Vec::new(),
@@ -197,6 +203,7 @@ impl<'a> Builder<'a> {
             stopped: false,
             deadline: None,
             current: 0,
+            slide_path: None,
         }
     }
 
@@ -211,6 +218,31 @@ impl<'a> Builder<'a> {
             self.stop("", format!("the work took longer than {seconds} seconds"));
         }
         self.stopped
+    }
+
+    /// Counts text that is put into a file that exists against the limits
+    /// for the whole presentation. Says whether the work may go on.
+    pub(crate) fn count_added(&mut self, paragraphs: usize, runs: usize, path: &str) -> bool {
+        self.paragraphs = self.paragraphs.saturating_add(paragraphs);
+        self.run_count = self.run_count.saturating_add(runs);
+        if self.paragraphs > self.limits.max_paragraphs {
+            self.stop(
+                path,
+                format!(
+                    "the presentation has more than {} paragraphs",
+                    self.limits.max_paragraphs
+                ),
+            );
+        } else if self.run_count > self.limits.max_runs {
+            self.stop(
+                path,
+                format!(
+                    "the presentation has more than {} pieces of formatted text",
+                    self.limits.max_runs
+                ),
+            );
+        }
+        !self.stopped
     }
 
     /// Reports a reached limit and ends the work.
@@ -249,12 +281,7 @@ impl<'a> Builder<'a> {
     /// reports them.
     pub(crate) fn trial<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
         let (errors, warnings, dropped) = (self.errors.len(), self.warnings.len(), self.dropped);
-        let failed: Vec<String> = self
-            .media_index
-            .iter()
-            .filter(|(_, i)| **i == crate::parts::FAILED)
-            .map(|(k, _)| k.clone())
-            .collect();
+        let tried = self.tried.len();
         let (elements, paragraphs, runs, points) = (
             self.elements,
             self.paragraphs,
@@ -266,8 +293,13 @@ impl<'a> Builder<'a> {
             self.errors.truncate(errors);
             self.warnings.truncate(warnings);
             self.dropped = dropped;
-            self.media_index
-                .retain(|k, i| *i != crate::parts::FAILED || failed.contains(k));
+            // Only what this run tried is looked at, however many pictures
+            // failed before.
+            for key in self.tried.drain(tried..) {
+                if self.media_index.get(&key) == Some(&crate::parts::FAILED) {
+                    self.media_index.remove(&key);
+                }
+            }
             self.elements = elements;
             self.paragraphs = paragraphs;
             self.run_count = runs;
@@ -310,7 +342,7 @@ impl<'a> Builder<'a> {
 
     /// A font size of the design's scale, rounded to half points.
     pub(crate) fn pt(&self, size: f64) -> f64 {
-        (size * self.scale() * 2.0).round() / 2.0
+        crate::design::scaled(size, self.scale())
     }
 
     // ----- text -----
@@ -999,6 +1031,7 @@ impl<'a> Builder<'a> {
             .filter(|n| !n.is_empty())
         {
             shape.name = n.chars().take(120).collect();
+            shape.named = true;
         }
     }
 
@@ -1021,6 +1054,19 @@ impl<'a> Builder<'a> {
 
     // ----- elements -----
 
+    /// The height a text box needs at a width.
+    fn text_box_height(&mut self, e: &TextBox, width: f64) -> f64 {
+        let fonts_width = width.max(1.0);
+        self.trial(|b| {
+            let tall = Rect::new(0.0, 0.0, fonts_width, 1.0e6);
+            let shape = b.text_box(e, tall, Color::scheme(SchemeColor::Tx1), "");
+            shape.text().map_or(0.0, |t| {
+                let inner = (fonts_width - t.insets[0] - t.insets[2]).max(1.0);
+                measure(t, inner, &b.fonts).height + t.insets[1] + t.insets[3]
+            })
+        })
+    }
+
     fn text_box(&mut self, e: &TextBox, frame: Rect, ink: Color, path: &str) -> Shape {
         let inset = e.inset.map_or(
             if e.fill.is_some() || e.stroke.is_some() {
@@ -1037,6 +1083,13 @@ impl<'a> Builder<'a> {
         text.anchor = e.valign.unwrap_or(VAlign::Top);
         text.fit = e.fit.unwrap_or(self.fit);
         text.columns = e.columns.unwrap_or(1).clamp(1, 4);
+        // Paragraphs of a text box stand apart, unless the author set the
+        // space.
+        for p in text.paras.iter_mut().skip(1) {
+            if p.style.before == 0.0 && p.style.marker == Marker::None {
+                p.style.before = p.base.chars.size.max(size) * 0.45;
+            }
+        }
         let mut frame = frame;
         let need = self.fit_text(&mut text, frame.w, frame.h, path);
         if text.fit == Fit::Grow {
@@ -1190,6 +1243,7 @@ impl<'a> Builder<'a> {
         shape.alt = Some(String::new());
         if let Some(n) = e.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
             shape.name = n.chars().take(120).collect();
+            shape.named = true;
         }
         Some(shape)
     }
@@ -1221,7 +1275,11 @@ impl<'a> Builder<'a> {
                 }
             }
             Block::Numbers(n) => {
-                let rows = if n.items.len() > 4 { 2.0 } else { 1.0 };
+                let rows = if n.items.len() > 4 || n.items.len() == 4 && width < 600.0 * s {
+                    2.0
+                } else {
+                    1.0
+                };
                 Want {
                     min: 90.0 * s * rows,
                     pref: 150.0 * s * rows + (rows - 1.0) * self.design.tokens.gap,
@@ -1252,12 +1310,18 @@ impl<'a> Builder<'a> {
                 grows: false,
             },
             Block::Text(e) => {
-                let h = e
-                    .place
-                    .height
-                    .map_or(90.0 * s, |d| d.resolve(self.design.size.height).max(1.0));
+                // Without a height of its own a text box is as tall as its
+                // text at this width.
+                let h = match e.place.height {
+                    Some(d) => d.resolve(self.design.size.height).max(1.0),
+                    None => self.text_box_height(e, width).max(24.0 * s),
+                };
                 Want {
-                    min: h.min(40.0 * s),
+                    min: if e.place.height.is_some() {
+                        h.min(40.0 * s)
+                    } else {
+                        h * MIN_SCALE
+                    },
                     pref: h,
                     grows: false,
                 }
@@ -1417,9 +1481,13 @@ impl<'a> Builder<'a> {
         let frame = self.placed(place, default, path);
         let before = out.len();
         self.element(block, frame, ink, path, None, out);
-        for shape in &mut out[before..] {
+        for (i, shape) in out[before..].iter_mut().enumerate() {
             if place.rotate.is_some() || place.name.is_some() {
+                let named = shape.named;
                 Self::finish_place(shape, place);
+                // Only the first shape of an element carries the name as
+                // it is; a name stands for one shape.
+                shape.named = named || (i == 0 && shape.named);
             }
         }
     }
@@ -1536,7 +1604,9 @@ impl<'a> Builder<'a> {
 
         // A single element that does not fill the region sits in its middle.
         let used: f64 = heights.iter().sum::<f64>() + gaps;
-        let lone_element = segments.len() == 1 && matches!(segments[0], Segment::Element(..));
+        // Text starts at the top, as text does everywhere else.
+        let lone_element = segments.len() == 1
+            && matches!(segments[0], Segment::Element(b, _) if !matches!(b, Block::Text(_)));
         let mut y = region.y
             + if lone_element {
                 ((region.h - used) / 2.0).max(0.0)
@@ -1653,6 +1723,30 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// Speaker notes as text, if there are any.
+    pub(crate) fn notes_text(&mut self, notes: &Content, path: &str) -> Option<Text> {
+        if notes.is_empty() {
+            return None;
+        }
+        let blocks: Vec<(&Block, usize)> = notes.0.iter().zip(0..).collect();
+        let mut level = self.design.other.clone();
+        level.chars.size = 12.0;
+        let mut paras = Vec::new();
+        self.paragraphs(
+            &blocks,
+            std::slice::from_ref(&level),
+            &TextStyle::default(),
+            path,
+            &mut paras,
+        );
+        Some(Text {
+            paras,
+            insets: [0.0; 4],
+            fit: Fit::Report,
+            ..Text::empty()
+        })
+    }
+
     /// Lays out one slide.
     pub fn slide(
         &mut self,
@@ -1660,7 +1754,10 @@ impl<'a> Builder<'a> {
         index: usize,
         footer: &crate::model::Footer,
     ) -> SceneSlide {
-        let path = format!("/slides/{index}");
+        let path = self
+            .slide_path
+            .take()
+            .unwrap_or_else(|| format!("/slides/{index}"));
         self.current = index;
         let mut kind = Self::infer(slide, index);
         let design = self.design;
@@ -2284,27 +2381,7 @@ impl<'a> Builder<'a> {
         }
 
         // Speaker notes.
-        let notes = if slide.notes.is_empty() {
-            None
-        } else {
-            let blocks: Vec<(&Block, usize)> = slide.notes.0.iter().zip(0..).collect();
-            let mut level = design.other.clone();
-            level.chars.size = 12.0;
-            let mut paras = Vec::new();
-            self.paragraphs(
-                &blocks,
-                std::slice::from_ref(&level),
-                &style,
-                &format!("{path}/notes"),
-                &mut paras,
-            );
-            Some(Text {
-                paras,
-                insets: [0.0; 4],
-                fit: Fit::Report,
-                ..Text::empty()
-            })
-        };
+        let notes = self.notes_text(&slide.notes, &format!("{path}/notes"));
 
         let background = slide.background.as_ref().map(fill_of);
         let background_picture = slide
@@ -2355,12 +2432,12 @@ impl<'a> Builder<'a> {
             }
         };
         shapes.iter_mut().for_each(|sh| rename(&mut sh.path));
-        self.errors[first_error..]
-            .iter_mut()
-            .for_each(|p| rename(&mut p.path));
-        self.warnings[first_warning..]
-            .iter_mut()
-            .for_each(|p| rename(&mut p.path));
+        for list in [
+            self.errors.get_mut(first_error..),
+            self.warnings.get_mut(first_warning..),
+        ] {
+            list.into_iter().flatten().for_each(|p| rename(&mut p.path));
+        }
 
         if shapes.len() > self.limits.max_shapes_per_slide {
             self.error(

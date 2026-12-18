@@ -396,3 +396,52 @@ fn damaged_input_is_refused_or_rendered() {
         }
     }
 }
+
+#[test]
+fn every_slide_size_gives_a_sound_file_without_warnings() {
+    let (_, example, _) = EXAMPLES[1];
+    let sizes: &[(&str, i64, i64)] = &[
+        (r#""16:9""#, 12_192_000, 6_858_000),
+        (r#""4:3""#, 9_144_000, 6_858_000),
+        (r#""16:10""#, 9_144_000, 5_715_000),
+        (r#""a4""#, 10_692_003, 7_560_056),
+        (r#""letter""#, 10_058_400, 7_772_400),
+        (r#"{"width": 540, "height": 960}"#, 6_858_000, 12_192_000),
+        (
+            r#"{"width": "20cm", "height": "20cm"}"#,
+            7_200_000,
+            7_200_000,
+        ),
+    ];
+    for (size, cx, cy) in sizes {
+        let json = example.replacen("{", &format!("{{\"size\": {size},"), 1);
+        let out = make(&json);
+        assert_eq!(out.warnings, Vec::new(), "{size}");
+        let pkg = sound(&out.pptx);
+        let xml = common::text(&pkg, "/ppt/presentation.xml");
+        assert!(
+            xml.contains(&format!("<p:sldSz cx=\"{cx}\" cy=\"{cy}\"")),
+            "{size}: {xml}"
+        );
+        // Nothing is placed outside the slide.
+        for n in 1..=8 {
+            let slide = common::text(&pkg, &format!("/ppt/slides/slide{n}.xml"));
+            for part in slide.split("<a:off x=\"").skip(1) {
+                let num = |s: &str| -> i64 { s[..s.find('"').unwrap()].parse().unwrap() };
+                let x = num(part);
+                let y = num(&part[part.find("y=\"").unwrap() + 3..]);
+                let rest = &part[part.find("<a:ext cx=\"").unwrap() + 11..];
+                let w = num(rest);
+                let h = num(&rest[rest.find("cy=\"").unwrap() + 4..]);
+                assert!(
+                    x >= 0 && y >= 0 && x + w <= cx + 12_700 && y + h <= cy + 12_700,
+                    "{size}, slide {n}: {x},{y} {w}x{h}"
+                );
+            }
+        }
+    }
+    let wrong = problems(r#"{"kheru": 1, "size": {"width": 10, "height": 500}, "slides": []}"#);
+    assert!(wrong.iter().any(|p| p.path == "/size"), "{wrong:?}");
+    let wrong = problems(r#"{"kheru": 1, "size": "16:8", "slides": []}"#);
+    assert!(wrong.iter().any(|p| p.path == "/size"), "{wrong:?}");
+}

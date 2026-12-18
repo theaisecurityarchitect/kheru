@@ -68,6 +68,9 @@ Errors stop the file from being written. Warnings do not: they point at text
 that does not fit, elements that overlap or leave the slide, weak contrast,
 small text and pictures without a description.
 
+Everything the format knows is described in [the format
+reference](docs/FORMAT.md).
+
 Larger examples are in [`examples`](examples): a pitch, a project status,
 business figures, and a gallery of everything a slide can hold. Themes: `kheru`, `midnight`, `paper`, `slate`, `forest`
 and `ember`; colours and fonts of each can be replaced.
@@ -88,8 +91,55 @@ replaced by the new ones. Kheru picks the layout of the template that fits
 each slide; `layout_name` picks one by the name PowerPoint shows. `theme`
 and `size` have no effect with a template and are reported if given.
 
-A template that links to pictures or media outside itself is refused, and
-macros in it are not carried over.
+A template is not trusted. One that loads pictures or media from outside
+itself, or that holds a control, an add-in or a part of an unknown kind, is
+refused. Macros and links to files or programs are left out, and that is
+reported. Nothing of its old slides stays, nor the names of the people who
+commented on them. [SECURITY.md](SECURITY.md) has the details.
+
+## Changing a presentation that exists
+
+```json
+{"kheru": 1, "edit": "report.pptx", "changes": [
+  {"replace": {"2025": "2026"}},
+  {"slide": 1, "title": "Annual report", "subtitle": "For the board", "notes": "Greet the board."},
+  {"slide": 3, "body": ["Revenue grew by 12 %", {"text": "mostly in Europe", "level": 1}]},
+  {"slide": 4, "texts": {"Caption 4": "The new plant"}, "pictures": {"Picture 3": "plant.jpg"}},
+  {"slide": 6, "remove": true},
+  {"slide": 9, "move_after": 1},
+  {"after": 2, "add": {"title": "What changed", "bullets": ["A new slide in the design of the file"]}}
+]}
+```
+
+`edit` names a .pptx among the files handed over. Whatever the changes do
+not name stays as it is: the other slides, the design, animations, charts.
+A few things do not stay, because the file is not trusted or would be wrong
+afterwards: macros, a signature, links to files or programs, the preview
+picture and the list of slide titles in the properties. The result is a
+plain presentation (.pptx), whatever the file was. Sections follow the
+slides: a section starts where its first slide now stands.
+
+- Slides are named by the number they have in the file as it was handed
+  over, counted from 1. Removing, moving or adding a slide does not shift
+  the numbers the other changes use.
+- `replace` exchanges text wherever it stands on the slide, also in tables,
+  and keeps its format. Without `slide` it is done on every slide. A text
+  that is not found is reported. Speaker notes, the data of charts,
+  diagrams and the master are not searched.
+- `title`, `subtitle` and `body` fill the placeholders of the slide; `texts`
+  fills any shape by the name PowerPoint shows in its selection pane. The
+  new text takes the format of the text that was there.
+- `pictures` puts another picture into a picture shape. The shape keeps its
+  place, size and frame; the picture is cut at the sides rather than
+  distorted. Give `{"src": ..., "alt": ...}` to describe the new picture;
+  the description of the old one does not stay.
+- `notes` replaces the speaker notes, `hidden` hides or shows the slide.
+- `add` takes a slide as in a new presentation and lays it out with the
+  layouts, colours and fonts of the file. `after` says behind which slide
+  it goes (0 for the start); without it, it goes to the end.
+
+The data of charts and the rows and columns of tables in the file cannot be
+changed yet, only their text. Macros in the file are not carried over.
 
 ## As a library
 

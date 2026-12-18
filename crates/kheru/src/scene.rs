@@ -247,6 +247,9 @@ pub enum ShapeKind {
 pub struct Shape {
     /// The name shown in the selection pane.
     pub name: String,
+    /// Whether the author gave the name: it is then written as it is,
+    /// without a number, so that the shape can be found by it.
+    pub named: bool,
     /// The description for people who cannot see the shape. An empty
     /// description marks decoration.
     pub alt: Option<String>,
@@ -271,6 +274,7 @@ impl Shape {
     /// A shape with the usual settings.
     pub fn new(name: &str, frame: Rect, kind: ShapeKind) -> Self {
         Self {
+            named: false,
             name: name.to_owned(),
             alt: None,
             frame,

@@ -9,6 +9,7 @@ use kheru_ooxml::opc::{Package, ROOT};
 use kheru_ooxml::table as dml_table;
 use kheru_ooxml::text as dml;
 use kheru_ooxml::units::{Emu, angle};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use kheru_ooxml::xml::{Attr, Element, Node, XmlWriter};
@@ -57,10 +58,35 @@ pub struct Scene<'a> {
     /// The file the design was read from, if any: the slides are written
     /// into it.
     pub template: Option<&'a crate::template::Template>,
+    /// With a file that is changed: which of its slides stay, and where
+    /// the new ones go. Without it all slides of a template are replaced.
+    pub plan: Option<&'a Plan>,
     /// How large the parts of the file may get.
     pub limits: &'a kheru_ooxml::Limits,
     /// When the work has to be done, if there is a limit.
     pub deadline: Option<std::time::Instant>,
+}
+
+/// Where a slide of the finished file comes from.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Slot {
+    /// A slide of the file that is changed, by the name of its part.
+    Kept(String),
+    /// A new slide, by its place among the slides of the scene.
+    New(usize),
+}
+
+/// How an existing file is changed, beyond what was already changed inside
+/// its parts.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Plan {
+    /// The slides of the finished file in their order.
+    pub order: Vec<Slot>,
+    /// New speaker notes for slides that stay, by the name of the slide's part.
+    pub notes: Vec<(String, Text)>,
+    /// Pictures that are already in the file: their number among the
+    /// pictures of the scene, and the name of their part.
+    pub media: Vec<(usize, String)>,
 }
 
 /// Refuses to go on when the time is up.
@@ -210,6 +236,11 @@ struct Writer<'a> {
     layout_parts: Vec<String>,
     /// The part of the notes master.
     notes_master: String,
+    /// The part of every slide of the finished file, in order.
+    slide_parts: Vec<String>,
+    /// Whether the file is written from nothing, with names that follow
+    /// from the order of the slides.
+    fresh: bool,
 }
 
 impl Writer<'_> {
@@ -230,11 +261,12 @@ impl Writer<'_> {
 
     fn body(&mut self, text: &Text, part: &str) -> dml::TextBody {
         let pkg = &mut self.pkg;
+        let slide_parts = &self.slide_parts;
         let mut link = |target: &LinkTarget, tip: Option<&str>| -> Option<dml::Hyperlink> {
             let (rel_id, action) = match target {
                 LinkTarget::Url(url) => (pkg.relate_external(part, ns::rel::HYPERLINK, url), None),
                 LinkTarget::Slide(n) => (
-                    pkg.relate(part, ns::rel::SLIDE, &slide_name(*n)),
+                    pkg.relate(part, ns::rel::SLIDE, &slide_parts[*n]),
                     Some("ppaction://hlinksldjump".to_owned()),
                 ),
                 LinkTarget::Jump(j) => (
@@ -253,9 +285,12 @@ impl Writer<'_> {
 
     /// The non-visual properties every shape starts with.
     fn c_nv_pr(&mut self, w: &mut XmlWriter, shape: &Shape, id: u32, part: &str) {
-        w.start("p:cNvPr")
-            .attr("id", id)
-            .attr("name", format_args!("{} {id}", shape.name));
+        w.start("p:cNvPr").attr("id", id);
+        if shape.named {
+            w.attr("name", &shape.name);
+        } else {
+            w.attr("name", format_args!("{} {id}", shape.name));
+        }
         if let Some(alt) = shape.alt.as_deref().filter(|a| !a.is_empty()) {
             w.attr("descr", alt);
         }
@@ -266,7 +301,8 @@ impl Writer<'_> {
                     w.start("a:hlinkClick").attr("r:id", id).end();
                 }
                 LinkTarget::Slide(n) => {
-                    let id = self.pkg.relate(part, ns::rel::SLIDE, &slide_name(*n));
+                    let target = self.slide_parts[*n].clone();
+                    let id = self.pkg.relate(part, ns::rel::SLIDE, &target);
                     w.start("a:hlinkClick")
                         .attr("r:id", id)
                         .attr("action", "ppaction://hlinksldjump")
@@ -698,7 +734,7 @@ impl Writer<'_> {
         slide: &SceneSlide,
         has_notes_master: bool,
     ) -> Result<(), Error> {
-        let part = slide_name(index);
+        let part = self.slide_parts[index].clone();
         // The layout comes first, so that it is the slide's first relationship.
         self.pkg.relate(
             &part,
@@ -760,61 +796,71 @@ impl Writer<'_> {
         self.pkg.put_xml(&part, CT_SLIDE, w.finish())?;
 
         if let Some(notes) = slide.notes.as_ref().filter(|_| has_notes_master) {
-            let notes_part = format!("/ppt/notesSlides/notesSlide{}.xml", index + 1);
-            let mut w = open_root("p:notes");
-            w.start("p:cSld");
-            tree_start(&mut w);
-            w.start("p:sp");
-            w.start("p:nvSpPr");
-            w.start("p:cNvPr")
-                .attr("id", 2)
-                .attr("name", "Slide Image 2")
-                .end();
-            w.start("p:cNvSpPr");
-            w.start("a:spLocks")
-                .attr("noGrp", 1)
-                .attr("noRot", 1)
-                .attr("noChangeAspect", 1)
-                .end();
-            w.end();
-            w.start("p:nvPr");
-            w.start("p:ph").attr("type", "sldImg").end();
-            w.end();
-            w.end();
-            w.start("p:spPr").end();
-            w.end();
-            w.start("p:sp");
-            w.start("p:nvSpPr");
-            w.start("p:cNvPr")
-                .attr("id", 3)
-                .attr("name", "Notes 3")
-                .end();
-            w.start("p:cNvSpPr");
-            w.start("a:spLocks").attr("noGrp", 1).end();
-            w.end();
-            w.start("p:nvPr");
-            w.start("p:ph").attr("type", "body").attr("idx", 1).end();
-            w.end();
-            w.end();
-            w.start("p:spPr").end();
-            let mut body = self.body(notes, &notes_part);
-            body.props = dml::BodyProps::default();
-            body.write(&mut w, "p:txBody");
-            w.end();
-            w.end();
-            w.end();
-            w.start("p:clrMapOvr");
-            w.start("a:masterClrMapping").end();
-            w.end();
-            self.pkg.relate(
-                &notes_part,
-                ns::rel::NOTES_MASTER,
-                &self.notes_master.clone(),
-            );
-            self.pkg.relate(&notes_part, ns::rel::SLIDE, &part);
-            self.pkg.put_xml(&notes_part, CT_NOTES, w.finish())?;
-            self.pkg.relate(&part, ns::rel::NOTES_SLIDE, &notes_part);
+            let notes_part = if self.fresh {
+                format!("/ppt/notesSlides/notesSlide{}.xml", index + 1)
+            } else {
+                self.pkg.free_name("/ppt/notesSlides/notesSlide", ".xml")
+            };
+            self.notes_slide(&part, &notes_part, notes)?;
         }
+        Ok(())
+    }
+
+    /// Writes the speaker notes of a slide as a part of their own.
+    fn notes_slide(&mut self, part: &str, notes_part: &str, notes: &Text) -> Result<(), Error> {
+        let mut w = open_root("p:notes");
+        w.start("p:cSld");
+        tree_start(&mut w);
+        w.start("p:sp");
+        w.start("p:nvSpPr");
+        w.start("p:cNvPr")
+            .attr("id", 2)
+            .attr("name", "Slide Image 2")
+            .end();
+        w.start("p:cNvSpPr");
+        w.start("a:spLocks")
+            .attr("noGrp", 1)
+            .attr("noRot", 1)
+            .attr("noChangeAspect", 1)
+            .end();
+        w.end();
+        w.start("p:nvPr");
+        w.start("p:ph").attr("type", "sldImg").end();
+        w.end();
+        w.end();
+        w.start("p:spPr").end();
+        w.end();
+        w.start("p:sp");
+        w.start("p:nvSpPr");
+        w.start("p:cNvPr")
+            .attr("id", 3)
+            .attr("name", "Notes 3")
+            .end();
+        w.start("p:cNvSpPr");
+        w.start("a:spLocks").attr("noGrp", 1).end();
+        w.end();
+        w.start("p:nvPr");
+        w.start("p:ph").attr("type", "body").attr("idx", 1).end();
+        w.end();
+        w.end();
+        w.start("p:spPr").end();
+        let mut body = self.body(notes, notes_part);
+        body.props = dml::BodyProps::default();
+        body.write(&mut w, "p:txBody");
+        w.end();
+        w.end();
+        w.end();
+        w.start("p:clrMapOvr");
+        w.start("a:masterClrMapping").end();
+        w.end();
+        self.pkg.relate(
+            notes_part,
+            ns::rel::NOTES_MASTER,
+            &self.notes_master.clone(),
+        );
+        self.pkg.relate(notes_part, ns::rel::SLIDE, part);
+        self.pkg.put_xml(notes_part, CT_NOTES, w.finish())?;
+        self.pkg.relate(part, ns::rel::NOTES_SLIDE, notes_part);
         Ok(())
     }
 
@@ -978,7 +1024,7 @@ impl Writer<'_> {
         dml::write_levels(&mut w, &vec![level_props(&design.other); 9]);
         w.end();
 
-        if let Some(sections) = sections_xml(scene) {
+        if let Some(sections) = sections_xml(scene, 256) {
             w.start("p:extLst");
             w.raw(&sections);
             w.end();
@@ -1019,7 +1065,7 @@ impl Writer<'_> {
 /// The list of sections as an extension of the presentation, if any slide
 /// starts one. Every slide belongs to a section, so slides before the first
 /// named one get a section of their own.
-fn sections_xml(scene: &Scene) -> Option<String> {
+fn sections_xml(scene: &Scene, first_id: u32) -> Option<String> {
     if !scene.slides.iter().any(|s| s.section.is_some()) {
         return None;
     }
@@ -1043,7 +1089,7 @@ fn sections_xml(scene: &Scene) -> Option<String> {
         );
         w.start("p14:sldIdLst");
         for i in slides {
-            w.start("p14:sldId").attr("id", 256 + i).end();
+            w.start("p14:sldId").attr("id", first_id as usize + i).end();
         }
         w.end();
         w.end();
@@ -1065,9 +1111,14 @@ fn full_date(date: &str) -> Option<String> {
 }
 
 /// Writes the file.
-pub fn write(scene: &Scene) -> Result<Vec<u8>, Error> {
+///
+/// `package` is the file of the template or of the presentation that is
+/// changed, to be written into; without it the one of the scene's template
+/// is copied.
+pub fn write(scene: &Scene, package: Option<Package>) -> Result<Vec<u8>, Error> {
     if let Some(template) = scene.template {
-        return write_into(scene, template);
+        let package = package.unwrap_or_else(|| template.package.clone());
+        return write_into(scene, template, package);
     }
     let mut wr = Writer {
         scene,
@@ -1075,6 +1126,8 @@ pub fn write(scene: &Scene) -> Result<Vec<u8>, Error> {
         media_parts: vec![None; scene.media.len()],
         layout_parts: (0..scene.design.layouts.len()).map(layout_name).collect(),
         notes_master: NOTES_MASTER.to_owned(),
+        slide_parts: (0..scene.slides.len()).map(slide_name).collect(),
+        fresh: true,
     };
     let has_notes = scene.slides.iter().any(|s| s.notes.is_some());
     wr.pkg.relate(ROOT, ns::rel::OFFICE_DOCUMENT, PRESENTATION);
@@ -1136,9 +1189,15 @@ fn properties(scene: &Scene, pkg: &mut Package) -> Result<(), Error> {
             app_xml("Kheru"),
         ),
     ] {
-        match pkg.targets_by_type(ROOT, kind).into_iter().next() {
+        // Only a part that is what the relationship says is written over.
+        let known = pkg.targets_by_type(ROOT, kind).into_iter().find(|name| {
+            pkg.get(name)
+                .is_some_and(|p| p.content_type == content_type)
+        });
+        match known {
             Some(name) => pkg.put_xml(&name, content_type, xml)?,
             None => {
+                pkg.rels_mut(ROOT).retain(|r| r.rel_type != kind);
                 pkg.put_xml(default, content_type, xml)?;
                 pkg.relate(ROOT, kind, default);
             }
@@ -1186,26 +1245,381 @@ fn sweep(pkg: &mut Package) {
     }
 }
 
-/// Writes the slides into the file the design was read from: its slides go,
-/// its master, layouts, theme and everything they use stay.
-fn write_into(scene: &Scene, template: &crate::template::Template) -> Result<Vec<u8>, Error> {
-    let limits = kheru_ooxml::Limits::default();
-    let mut pkg = template.package.clone();
-    let pres_name = template.presentation.as_str();
-    let mut pres = pkg.xml(pres_name, &limits)?;
+/// The identifier of a slide in the list of slides, if it is a usable one.
+fn slide_id(el: &Element) -> Option<u32> {
+    el.attr("id")
+        .and_then(|v| v.parse::<u32>().ok())
+        .filter(|id| (256..2_147_483_648).contains(id))
+}
 
-    // The old slides go, with their notes.
-    for slide in &template.slides {
+/// Makes the sections of a changed file follow its slides again: a section
+/// starts where its first slide now stands, and runs to the next start.
+/// The sections are put in the order of their starts, so that each holds
+/// slides that stand together.
+fn fix_sections(pres: &mut Element, ids: &[u32]) {
+    fn section_list(pres: &mut Element) -> Option<&mut Element> {
+        pres.child_mut(ns::P, "extLst")?
+            .elements_mut()
+            .find_map(|ext| ext.elements_mut().find(|e| e.local() == "sectionLst"))
+    }
+    let Some(list) = section_list(pres) else {
+        return;
+    };
+    let place: std::collections::HashMap<u32, usize> =
+        ids.iter().enumerate().map(|(at, id)| (*id, at)).collect();
+    // The sections are taken out of the list and put back in order.
+    let at = list
+        .children
+        .iter()
+        .position(|n| matches!(n, Node::Element(e) if e.local() == "section"));
+    let Some(at) = at else { return };
+    let mut sections: Vec<(Option<usize>, usize, Element)> = Vec::new();
+    let mut rest = Vec::new();
+    for node in std::mem::take(&mut list.children) {
+        match node {
+            Node::Element(e) if e.local() == "section" => {
+                // Where it starts: at the first of its slides that is left.
+                let first = e
+                    .elements()
+                    .filter(|l| l.local() == "sldIdLst")
+                    .flat_map(|l| l.elements())
+                    .filter_map(slide_id)
+                    .filter_map(|id| place.get(&id).copied())
+                    .min();
+                sections.push((first, sections.len(), e));
+            }
+            other => rest.push(other),
+        }
+    }
+    // A section without slides stays behind the one it stood behind.
+    let mut key = 0usize;
+    let mut keys = Vec::with_capacity(sections.len());
+    for (first, _, _) in &sections {
+        key = first.unwrap_or(key);
+        keys.push(key);
+    }
+    let mut order: Vec<usize> = (0..sections.len()).collect();
+    order.sort_by_key(|i| (keys[*i], *i));
+    let mut sorted: Vec<(Option<usize>, Element)> = Vec::with_capacity(sections.len());
+    let mut taken: Vec<Option<(Option<usize>, usize, Element)>> =
+        sections.into_iter().map(Some).collect();
+    for i in order {
+        if let Some((first, _, e)) = taken[i].take() {
+            sorted.push((first, e));
+        }
+    }
+    // Every slide goes to the section that started last before it; slides
+    // before the first start go to the first section.
+    let starts: std::collections::HashMap<usize, usize> = sorted
+        .iter()
+        .enumerate()
+        .rev()
+        .filter_map(|(i, (first, _))| first.map(|f| (f, i)))
+        .collect();
+    let mut members: Vec<Vec<u32>> = vec![Vec::new(); sorted.len()];
+    let mut current = 0;
+    for (at, id) in ids.iter().enumerate() {
+        if let Some(found) = starts.get(&at) {
+            current = *found;
+        }
+        if let Some(m) = members.get_mut(current) {
+            m.push(*id);
+        }
+    }
+    let mut done = Vec::with_capacity(sorted.len());
+    for ((_, mut section), ids) in sorted.into_iter().zip(members) {
+        let prefix = section
+            .name
+            .rsplit_once(':')
+            .map_or(String::new(), |(p, _)| format!("{p}:"));
+        let ns_of = section.ns.clone();
+        section.children.retain(|n| match n {
+            Node::Element(e) => e.local() != "sldIdLst",
+            Node::Text(_) => true,
+        });
+        let mut slides = Element::new(&format!("{prefix}sldIdLst"), &ns_of);
+        for id in ids {
+            let mut item = Element::new(&format!("{prefix}sldId"), &ns_of);
+            item.set_attr("id", id.to_string());
+            slides.children.push(Node::Element(item));
+        }
+        section.children.insert(0, Node::Element(slides));
+        done.push(Node::Element(section));
+    }
+    let at = at.min(rest.len());
+    rest.splice(at..at, done);
+    list.children = rest;
+}
+
+/// Takes out of an element everything that uses one of the relationships.
+fn drop_users(el: &mut Element, dead: &std::collections::HashSet<String>, depth: usize) {
+    el.children.retain(|n| match n {
+        Node::Element(c) => !c
+            .attrs
+            .iter()
+            .any(|a| a.ns.as_deref() == Some(ns::R) && dead.contains(&a.value)),
+        Node::Text(_) => true,
+    });
+    if depth < 300 {
+        for child in el.elements_mut() {
+            drop_users(child, dead, depth + 1);
+        }
+    }
+}
+
+/// Takes out of the parts that stay whatever leads to slides that are gone:
+/// a button on the master that jumps to a slide, a link from one slide to
+/// another, the outline of the views. Such a link would lead nowhere, or to
+/// a new slide that happens to get the old name.
+fn unlink_gone(
+    pkg: &mut Package,
+    gone: &std::collections::HashSet<String>,
+    presentation: &str,
+    limits: &kheru_ooxml::Limits,
+) -> Result<(), Error> {
+    if gone.is_empty() {
+        return Ok(());
+    }
+    let names: Vec<String> = pkg.names().map(str::to_owned).collect();
+    for name in names {
+        // The presentation's own list of slides is written anew.
+        if name == presentation {
+            continue;
+        }
+        let dead: std::collections::HashSet<String> = match pkg.rels(&name) {
+            Some(rels) => rels
+                .iter()
+                .filter(|r| !r.external && r.rel_type == ns::rel::SLIDE)
+                .filter(|r| {
+                    pkg.target(&name, &r.id)
+                        .is_some_and(|target| gone.contains(&target))
+                })
+                .map(|r| r.id.clone())
+                .collect(),
+            None => continue,
+        };
+        if dead.is_empty() {
+            continue;
+        }
+        let kind = pkg
+            .get(&name)
+            .map(|p| p.content_type.clone())
+            .unwrap_or_default();
+        if kind.to_ascii_lowercase().ends_with("xml") {
+            let mut root = pkg.xml(&name, limits)?;
+            drop_users(&mut root, &dead, 0);
+            pkg.put_xml(&name, &kind, root.to_document())?;
+        }
+        pkg.rels_mut(&name).retain(|r| !dead.contains(&r.id));
+    }
+    Ok(())
+}
+
+/// What a template says about its old content and the people who worked
+/// on it, beyond its slides: it does not belong into a new presentation.
+fn forget_old_content(
+    pkg: &mut Package,
+    presentation: &str,
+    limits: &kheru_ooxml::Limits,
+) -> Result<(), Error> {
+    const PERSONAL: &[&str] = &[
+        ns::rel::COMMENT_AUTHORS,
+        "http://schemas.microsoft.com/office/2018/10/relationships/authors",
+        "http://schemas.microsoft.com/office/2015/10/relationships/revisionInfo",
+        "http://schemas.microsoft.com/office/2016/11/relationships/changesInfo",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml",
+    ];
+    pkg.rels_mut(presentation)
+        .retain(|r| !PERSONAL.contains(&r.rel_type.as_str()));
+    pkg.rels_mut(ROOT).retain(|r| {
+        !PERSONAL.contains(&r.rel_type.as_str())
+            && r.rel_type
+                != "http://schemas.openxmlformats.org/officeDocument/2006/relationships/custom-properties"
+    });
+    // Which slides a show runs over: the slides are others now.
+    let props = pkg
+        .targets_by_type(presentation, ns::rel::PRES_PROPS)
+        .into_iter()
+        .find(|n| pkg.get(n).is_some_and(|p| p.content_type == CT_PRES_PROPS));
+    if let Some(name) = props {
+        let mut root = pkg.xml(&name, limits)?;
+        let mut changed = false;
+        if let Some(show) = root.child_mut(ns::P, "showPr") {
+            let before = show.children.len();
+            show.children.retain(|n| match n {
+                Node::Element(e) => !matches!(e.local(), "sldRg" | "custShow"),
+                Node::Text(_) => true,
+            });
+            changed = show.children.len() != before;
+        }
+        if changed {
+            pkg.put_xml(&name, CT_PRES_PROPS, root.to_document())?;
+        }
+    }
+    Ok(())
+}
+
+/// Takes out of the properties of a changed file what was counted and
+/// listed for its old slides: their titles and how many there were.
+fn forget_old_titles(pkg: &mut Package, limits: &kheru_ooxml::Limits) -> Result<(), Error> {
+    let app = pkg
+        .targets_by_type(ROOT, ns::rel::EXTENDED_PROPERTIES)
+        .into_iter()
+        .find(|n| pkg.get(n).is_some_and(|p| p.content_type == ns::ct::APP));
+    let Some(name) = app else { return Ok(()) };
+    let Ok(mut root) = pkg.xml(&name, limits) else {
+        return Ok(());
+    };
+    let before = root.children.len();
+    root.children.retain(|n| match n {
+        Node::Element(e) => !matches!(
+            e.local(),
+            "TitlesOfParts"
+                | "HeadingPairs"
+                | "Slides"
+                | "HiddenSlides"
+                | "Notes"
+                | "Words"
+                | "Paragraphs"
+                | "MMClips"
+        ),
+        Node::Text(_) => true,
+    });
+    if root.children.len() != before {
+        pkg.put_xml(&name, ns::ct::APP, root.to_document())?;
+    }
+    Ok(())
+}
+
+/// Writes the slides into an existing file. With a template all of its
+/// slides go; with a file that is changed those the plan names stay. The
+/// master, the layouts, the theme and everything they use stay in both.
+fn write_into(
+    scene: &Scene,
+    template: &crate::template::Template,
+    mut pkg: Package,
+) -> Result<Vec<u8>, Error> {
+    use std::collections::HashSet;
+    let limits = scene.limits;
+    let pres_name = template.presentation.as_str();
+    let mut pres = pkg.xml(pres_name, limits)?;
+    let order: Vec<Slot> = match scene.plan {
+        Some(plan) => plan.order.clone(),
+        None => (0..scene.slides.len()).map(Slot::New).collect(),
+    };
+    let editing = scene.plan.is_some();
+    let kept: std::collections::BTreeSet<&str> = order
+        .iter()
+        .filter_map(|s| match s {
+            Slot::Kept(part) => Some(part.as_str()),
+            Slot::New(_) => None,
+        })
+        .collect();
+
+    // The slides that do not stay go, with their notes: those that are
+    // notes and that no slide that stays shows as its own.
+    let is_notes =
+        |pkg: &Package, name: &str| pkg.get(name).is_some_and(|p| p.content_type == CT_NOTES);
+    let notes_kept: HashSet<String> = kept
+        .iter()
+        .flat_map(|slide| pkg.targets_by_type(slide, ns::rel::NOTES_SLIDE))
+        .collect();
+    let mut gone: HashSet<String> = HashSet::new();
+    for slide in template
+        .slides
+        .iter()
+        .filter(|s| !kept.contains(s.as_str()))
+    {
         for notes in pkg.targets_by_type(slide, ns::rel::NOTES_SLIDE) {
-            pkg.remove(&notes);
+            if is_notes(&pkg, &notes) && !notes_kept.contains(&notes) {
+                pkg.remove(&notes);
+            }
         }
         pkg.remove(slide);
+        gone.insert(slide.clone());
     }
-    // So do macros and the preview picture of the old content.
-    pkg.rels_mut(pres_name)
-        .retain(|r| r.rel_type != ns::rel::SLIDE && r.rel_type != ns::rel::VBA_PROJECT);
+    in_time(scene)?;
+    // Before new slides take the names that are free now.
+    unlink_gone(&mut pkg, &gone, pres_name, limits)?;
+    in_time(scene)?;
+    // The relationship of every slide that stays; those of the others go,
+    // and so do macros.
+    let mut rel_of: BTreeMap<String, String> = BTreeMap::new();
+    let slide_rels: Vec<String> = pkg
+        .rels(pres_name)
+        .map(|r| r.by_type(ns::rel::SLIDE).map(|r| r.id.clone()).collect())
+        .unwrap_or_default();
+    for id in &slide_rels {
+        if let Some(target) = pkg.target(pres_name, id)
+            && kept.contains(target.as_str())
+        {
+            rel_of.entry(target).or_insert_with(|| id.clone());
+        }
+    }
+    let kept_rels: HashSet<String> = rel_of.values().cloned().collect();
+    pkg.rels_mut(pres_name).retain(|r| {
+        r.rel_type != ns::rel::VBA_PROJECT
+            && (r.rel_type != ns::rel::SLIDE || kept_rels.contains(&r.id))
+    });
+    // The preview picture shows the old content.
     pkg.rels_mut(ROOT)
         .retain(|r| r.rel_type != ns::rel::THUMBNAIL);
+    if editing {
+        forget_old_titles(&mut pkg, limits)?;
+    } else {
+        forget_old_content(&mut pkg, pres_name, limits)?;
+    }
+
+    // The identifiers the slides that stay have in the list of slides.
+    let mut id_of: BTreeMap<String, u32> = BTreeMap::new();
+    for item in pres
+        .child(ns::P, "sldIdLst")
+        .into_iter()
+        .flat_map(|l| l.elements())
+    {
+        if let (Some(rel), Some(id)) = (item.attr_ns(ns::R, "id"), slide_id(item)) {
+            id_of.entry(rel.to_owned()).or_insert(id);
+        }
+    }
+    // Slides that stay keep their identifier, if it is one of their own;
+    // the others get identifiers nothing has, within what a file may hold.
+    let mut used: HashSet<u32> = HashSet::new();
+    let mut own_id: BTreeMap<String, u32> = BTreeMap::new();
+    for slot in &order {
+        if let Slot::Kept(part) = slot
+            && let Some(id) = rel_of.get(part).and_then(|rel| id_of.get(rel))
+            && used.insert(*id)
+        {
+            own_id.insert(part.clone(), *id);
+        }
+    }
+    let mut next_id = used.iter().max().map_or(256, |id| id + 1);
+    let mut fresh_id = move |used: &mut HashSet<u32>| -> u32 {
+        loop {
+            if next_id >= 2_147_483_648 {
+                next_id = 256;
+            }
+            let id = next_id;
+            next_id += 1;
+            if used.insert(id) {
+                return id;
+            }
+        }
+    };
+
+    // New slides get names nothing else has. An empty part holds the name
+    // until the slide is written.
+    let mut slide_parts = Vec::with_capacity(order.len());
+    for slot in &order {
+        slide_parts.push(match slot {
+            Slot::Kept(part) => part.clone(),
+            Slot::New(_) => {
+                let name = pkg.free_name("/ppt/slides/slide", ".xml");
+                pkg.put(&name, CT_SLIDE, Vec::new())?;
+                name
+            }
+        });
+    }
 
     let layout_parts: Vec<String> = scene
         .design
@@ -1214,19 +1628,38 @@ fn write_into(scene: &Scene, template: &crate::template::Template) -> Result<Vec
         .enumerate()
         .map(|(i, l)| l.part.clone().unwrap_or_else(|| layout_name(i)))
         .collect();
-    let has_notes = scene.slides.iter().any(|s| s.notes.is_some());
+    let new_notes = scene.plan.is_some_and(|p| !p.notes.is_empty());
+    let has_notes = new_notes
+        || order
+            .iter()
+            .any(|s| matches!(s, Slot::New(i) if scene.slides[*i].notes.is_some()));
     let known_master = pkg
         .targets_by_type(pres_name, ns::rel::NOTES_MASTER)
         .into_iter()
-        .next();
+        .find(|n| {
+            pkg.get(n)
+                .is_some_and(|p| p.content_type == CT_NOTES_MASTER)
+        });
     let mut wr = Writer {
         scene,
         notes_master: known_master
             .clone()
             .unwrap_or_else(|| pkg.free_name("/ppt/notesMasters/notesMaster", ".xml")),
         pkg,
-        media_parts: vec![None; scene.media.len()],
+        media_parts: {
+            // Pictures the changes already put into the file are not
+            // stored a second time.
+            let mut parts = vec![None; scene.media.len()];
+            for (index, name) in scene.plan.map(|p| p.media.as_slice()).unwrap_or_default() {
+                if let Some(slot) = parts.get_mut(*index) {
+                    *slot = Some(name.clone());
+                }
+            }
+            parts
+        },
         layout_parts,
+        slide_parts,
+        fresh: false,
     };
 
     let p = pres
@@ -1236,12 +1669,17 @@ fn write_into(scene: &Scene, template: &crate::template::Template) -> Result<Vec
     let r = match prefix_of(&pres, ns::R) {
         Some(r) => r,
         None => {
+            // A prefix the presentation does not use for something else.
+            let mut r = "r".to_owned();
+            while pres.attrs.iter().any(|a| a.name == format!("xmlns:{r}")) {
+                r.push('r');
+            }
             pres.attrs.push(Attr {
-                name: "xmlns:r".into(),
+                name: format!("xmlns:{r}"),
                 ns: None,
                 value: ns::R.into(),
             });
-            "r".into()
+            r
         }
     };
     let rel_attr = |id: String| Attr {
@@ -1250,9 +1688,16 @@ fn write_into(scene: &Scene, template: &crate::template::Template) -> Result<Vec
         value: id,
     };
 
+    // With notes the presentation names one notes master, once: the one
+    // it has, or a new one.
     let mut new_notes_master = None;
-    if has_notes && known_master.is_none() {
-        wr.notes_master()?;
+    if has_notes {
+        if known_master.is_none() {
+            wr.pkg
+                .rels_mut(pres_name)
+                .retain(|r| r.rel_type != ns::rel::NOTES_MASTER);
+            wr.notes_master()?;
+        }
         let name = wr.notes_master.clone();
         let id = wr.pkg.relate(pres_name, ns::rel::NOTES_MASTER, &name);
         let mut list = Element::new(&format!("{p}notesMasterIdLst"), ns::P);
@@ -1263,18 +1708,41 @@ fn write_into(scene: &Scene, template: &crate::template::Template) -> Result<Vec
     }
 
     let mut ids = Element::new(&format!("{p}sldIdLst"), ns::P);
-    for i in 0..scene.slides.len() {
-        let id = wr.pkg.relate(pres_name, ns::rel::SLIDE, &slide_name(i));
+    let mut final_ids = Vec::with_capacity(order.len());
+    for (slot, part) in order.iter().zip(wr.slide_parts.clone()) {
+        let (rel, id) = match slot {
+            Slot::Kept(_) => {
+                let rel = rel_of
+                    .get(&part)
+                    .cloned()
+                    .ok_or_else(|| Error::Package(format!("{part} is not a slide of the file")))?;
+                let id = match own_id.remove(&part) {
+                    Some(id) => id,
+                    None => fresh_id(&mut used),
+                };
+                (rel, id)
+            }
+            Slot::New(_) => (
+                wr.pkg.relate(pres_name, ns::rel::SLIDE, &part),
+                fresh_id(&mut used),
+            ),
+        };
         let mut item = Element::new(&format!("{p}sldId"), ns::P);
-        item.set_attr("id", (256 + i).to_string());
-        item.attrs.push(rel_attr(id));
+        item.set_attr("id", id.to_string());
+        item.attrs.push(rel_attr(rel));
         ids.children.push(Node::Element(item));
+        final_ids.push(id);
     }
 
     // The lists stand at the start of the presentation in a fixed order:
     // masters, notes masters, handout masters, slides.
+    let renews_master = new_notes_master.is_some();
     pres.children.retain(|n| match n {
-        Node::Element(e) => !(e.is(ns::P, "sldIdLst") || e.is(ns::P, "custShowLst")),
+        Node::Element(e) => {
+            !(e.is(ns::P, "sldIdLst")
+                || (!editing && e.is(ns::P, "custShowLst"))
+                || (renews_master && e.is(ns::P, "notesMasterIdLst")))
+        }
         Node::Text(_) => true,
     });
     let place = |pres: &Element, before: &[&str]| {
@@ -1293,35 +1761,69 @@ fn write_into(scene: &Scene, template: &crate::template::Template) -> Result<Vec
     );
     pres.children.insert(at, Node::Element(ids));
 
-    // Sections name slides by their ids; the old ones are gone.
-    if let Some(ext_list) = pres.child_mut(ns::P, "extLst") {
-        ext_list.children.retain(|n| match n {
-            Node::Element(e) => !e.elements().any(|c| c.local() == "sectionLst"),
+    if editing {
+        // Shows of chosen slides lose the slides that are gone.
+        let gone = |e: &Element| {
+            e.attr_ns(ns::R, "id")
+                .is_some_and(|id| !kept_rels.contains(id))
+        };
+        if let Some(shows) = pres.child_mut(ns::P, "custShowLst") {
+            for show in shows.elements_mut() {
+                for list in show.elements_mut().filter(|e| e.local() == "sldLst") {
+                    list.children.retain(|n| match n {
+                        Node::Element(e) => !gone(e),
+                        Node::Text(_) => true,
+                    });
+                }
+            }
+        }
+        fix_sections(&mut pres, &final_ids);
+    } else {
+        // Sections name slides by their ids; the old ones are gone.
+        if let Some(ext_list) = pres.child_mut(ns::P, "extLst") {
+            ext_list.children.retain(|n| match n {
+                Node::Element(e) => !e.elements().any(|c| c.local() == "sectionLst"),
+                Node::Text(_) => true,
+            });
+        }
+        if let Some(sections) = sections_xml(scene, 256) {
+            let ext = kheru_ooxml::xml::parse(sections.as_bytes(), limits)?;
+            if pres.child(ns::P, "extLst").is_none() {
+                pres.children
+                    .push(Node::Element(Element::new(&format!("{p}extLst"), ns::P)));
+            }
+            if let Some(list) = pres.child_mut(ns::P, "extLst") {
+                list.children.push(Node::Element(ext));
+            }
+        }
+        pres.children.retain(|n| match n {
+            Node::Element(e) => !(e.is(ns::P, "extLst") && e.elements().next().is_none()),
             Node::Text(_) => true,
         });
     }
-    if let Some(sections) = sections_xml(scene) {
-        let ext = kheru_ooxml::xml::parse(sections.as_bytes(), &limits)?;
-        if pres.child(ns::P, "extLst").is_none() {
-            pres.children
-                .push(Node::Element(Element::new(&format!("{p}extLst"), ns::P)));
-        }
-        if let Some(list) = pres.child_mut(ns::P, "extLst") {
-            list.children.push(Node::Element(ext));
+
+    for (at, slot) in order.iter().enumerate() {
+        if let Slot::New(i) = slot {
+            in_time(scene)?;
+            wr.slide(at, &scene.slides[*i], has_notes)?;
         }
     }
-    pres.children.retain(|n| match n {
-        Node::Element(e) => !(e.is(ns::P, "extLst") && e.elements().next().is_none()),
-        Node::Text(_) => true,
-    });
-
-    for (i, slide) in scene.slides.iter().enumerate() {
+    // New notes for slides that stay take the place of the old ones.
+    // The old ones are let go of here and removed at the end, if nothing
+    // else shows them.
+    for (part, notes) in scene.plan.map(|p| p.notes.as_slice()).unwrap_or_default() {
         in_time(scene)?;
-        wr.slide(i, slide, has_notes)?;
+        wr.pkg
+            .rels_mut(part)
+            .retain(|r| r.rel_type != ns::rel::NOTES_SLIDE);
+        let name = wr.pkg.free_name("/ppt/notesSlides/notesSlide", ".xml");
+        wr.notes_slide(part, &name, notes)?;
     }
     wr.pkg
         .put_xml(pres_name, CT_PRESENTATION, pres.to_document())?;
-    properties(scene, &mut wr.pkg)?;
+    if !editing {
+        properties(scene, &mut wr.pkg)?;
+    }
     sweep(&mut wr.pkg);
     pack(scene, &wr.pkg)
 }

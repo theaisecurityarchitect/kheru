@@ -11,11 +11,32 @@ an AI agent that has been taken over.
   file that is written. Reaching a limit is an error, not a crash. The time
   is looked at between steps, so it is a limit for runaway work, not a
   promise to the second.
-- A template is read as hostile input too. One that would fetch anything
-  from outside itself when opened is refused, its macros are left behind,
-  and so is everything of its old slides.
+- A template, and a file that is changed, are read as hostile input too:
+  - Only parts of kinds that are known to be plain content are carried
+    over: slides, masters, layouts, themes, pictures, media, charts with
+    their workbooks, diagrams, fonts, comments, properties and embedded
+    objects. A file with a control or an add-in that runs when the file is
+    opened, or with a part of an unknown kind, is refused. An embedded
+    object stays as it is: it does nothing until a reader opens it.
+  - A file that loads a picture or anything else from an address outside
+    itself is refused, also where the address is entered as if it were a
+    link.
+  - Macros, signatures, changes to the ribbon and panes of add-ins are left
+    out, and that is reported.
+  - A file that does not hold together (a part that is missing, a list of
+    slides that names something else, markup that is not well-formed) is
+    refused rather than repaired.
+  - Of a template, the slides go with their notes and comments, and so do
+    the names of the people who commented, the history of changes, custom
+    properties, the preview picture and links from the master to slides. A
+    file that is changed keeps what the changes do not name; the titles of
+    its old slides in the properties and the preview picture go.
+  - What the changes may add is counted for one request: the text that
+    replacing adds, the places at which text is replaced, and the
+    formatting copied for new text. One slide is held in memory at a time.
 - Links lead only to https, http, mailto and tel addresses and to other
-  slides.
+  slides. In a template or a file that is changed, other links (to files,
+  to programs, to other presentations) are taken out, and that is reported.
 - The command line program reads the files a document names from one
   directory and nowhere else. Every file below that directory can end up in
   the presentation, so it should hold nothing that must not.

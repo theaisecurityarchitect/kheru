@@ -9,7 +9,7 @@ brackets say how far an open item is.
 - [x] JSON format with a version, a JSON Schema generated from the Rust types, and errors with the path, the reason and a suggestion
 - [x] Library API and command line program: `render`, `check`, `schema`
 - [ ] Limits for input size, depth, counts, pictures and time; hostile input tests and fuzzing
-      (done: limits for size, depth, counts, pictures, charts, the written file and time, each with a test that reaches it; tests that damage the examples and a template at random; an independent review whose findings are fixed and tested. Open: fuzzing with a fuzzer)
+      (done: limits for size, depth, counts, pictures, charts, the written file and time, each with a test that reaches it; tests that damage the examples and a template at random; two independent reviews, the second of reading and changing foreign files, whose findings are fixed and tested (`tests/foreign.rs`). Open: fuzzing with a fuzzer)
 - [x] The same input gives the same bytes
 - [ ] Files open without a repair message in PowerPoint, LibreOffice and Keynote
       (done: the examples open in PowerPoint for Mac, checked by hand with `tools/powerpoint.sh`. Open: LibreOffice, Keynote, a check that runs by itself)
@@ -19,13 +19,14 @@ brackets say how far an open item is.
 - [ ] Themes with colours, fonts and effects; masters and layouts as real PowerPoint layouts
       (done: six themes, a master and twelve layouts with placeholders. Open: effects)
 - [x] A layout for every common purpose: title, section, text, two columns, picture, comparison, quote, numbers, timeline, table, chart, team, closing
-- [ ] Placement by layout, by grid or exact
-      (works, not yet tested or documented beyond the schema)
+- [x] Placement by layout, by grid or exact
+      (tested in `tests/placement.rs`, described in `docs/FORMAT.md`)
 - [x] Text is measured: overflow is reported or the size adapted, elements do not overlap unnoticed
 - [x] Contrast and smallest text size are checked
 
 ## 3. Content
-- [ ] Text with levels, lists, links, columns, all character formats, right-to-left text
+- [x] Text with levels, lists, links, columns, all character formats, right-to-left text
+      (looked at in PowerPoint: Arabic and Hebrew, every character format, numbered lists, three columns)
 - [ ] Pictures: cropping, masks, transparency, alternative text; SVG with a fallback
       (done: PNG, JPEG and GIF with fit, masks, transparency, shadow, caption and alternative text. Open: SVG)
 - [ ] Shapes of all presets, own curves, lines, connectors that stay attached, groups, gradients, shadows
@@ -39,12 +40,14 @@ brackets say how far an open item is.
 - [x] Speaker notes, slide numbers, date, footer, sections
 - [ ] Transitions; animations: appear, emphasis, leave, paths, order and timing
 - [ ] Links between slides, comments, hidden slides, slide sizes
+      (done: links, hidden slides; the sizes 16:9, 4:3, 16:10, A4, letter and free ones, tested and looked at in PowerPoint, with layouts made for landscape. Open: comments)
 
 ## 5. Templates and existing files
 - [x] Start from a given PPTX or POTX and use its layouts, colours and fonts
       (checked by hand with three templates made by PowerPoint for Mac, as .pptx and .potx. Not yet: several masters in one template, the first is used; decoration of the template is not known to the overlap and contrast checks)
 - [ ] Fill placeholders, repeat slides over supplied data, within limits
-- [ ] Change an existing PPTX by JSON instructions and leave everything else in it untouched
+- [x] Change an existing PPTX by JSON instructions and leave everything else in it untouched
+      (text, pictures, notes, hiding, removing, moving and adding slides; checked by hand with two files saved by PowerPoint for Mac. Not yet: the data of charts, rows and columns of tables, text in diagrams)
 - [ ] Good own templates: pitch, report, project status, training, company introduction
 
 ## 6. Quality

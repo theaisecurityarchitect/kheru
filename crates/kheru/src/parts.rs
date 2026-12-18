@@ -110,6 +110,7 @@ impl Builder<'_> {
         }
         let key = src.to_owned();
         self.media_index.insert(key.clone(), FAILED);
+        self.tried.push(key.clone());
         let data: Vec<u8> = if let Some(rest) = src.strip_prefix("data:") {
             let Some((meta, body)) = rest.split_once(',') else {
                 self.error(path, "the data address has no content", None);
@@ -354,6 +355,7 @@ impl Builder<'_> {
             .filter(|n| !n.is_empty())
         {
             shape.name = n.chars().take(120).collect();
+            shape.named = true;
         }
         out.push(shape);
         if !e.caption.is_empty() {
@@ -728,6 +730,7 @@ impl Builder<'_> {
             .filter(|n| !n.is_empty())
         {
             shape.name = n.chars().take(120).collect();
+            shape.named = true;
         }
         out.push(shape);
     }
@@ -1196,6 +1199,7 @@ impl Builder<'_> {
             .filter(|n| !n.is_empty())
         {
             shape.name = n.chars().take(120).collect();
+            shape.named = true;
         }
         out.push(shape);
     }
@@ -1265,10 +1269,11 @@ impl Builder<'_> {
             return;
         }
         let s = self.scale();
-        let per_row = if items.len() > 4 {
-            items.len().div_ceil(2)
-        } else {
-            items.len()
+        // Four figures stand in one row only where the row is wide enough.
+        let per_row = match items.len() {
+            n if n > 4 => n.div_ceil(2),
+            4 if frame.w < 600.0 * s => 2,
+            n => n,
         };
         let rows = items.len().div_ceil(per_row);
         let gap = self.design.tokens.gap;
@@ -1293,7 +1298,7 @@ impl Builder<'_> {
         let mut size = self.pt(40.0);
         for item in items {
             let mut para = self.line(
-                &Inline::plain(&item.value),
+                &Inline::plain(&unbroken(&item.value)),
                 self.pt(40.0),
                 true,
                 ink,
@@ -1310,9 +1315,9 @@ impl Builder<'_> {
             };
             // Widths of fonts without a table of their own are estimates.
             let slack = if crate::text::is_measured_exactly(&family) {
-                1.02
+                1.06
             } else {
-                1.12
+                1.15
             };
             let natural = natural_width(&probe, &self.fonts) * slack;
             if natural > avail {
@@ -1328,7 +1333,7 @@ impl Builder<'_> {
                 let color = item
                     .color
                     .map_or(Color::scheme(SchemeColor::Accent(1)), |c| c.0);
-                let value = Inline::plain(&item.value);
+                let value = Inline::plain(&unbroken(&item.value));
                 let mut para = self.line(&value, size, true, color, Align::Left, &p);
                 for r in &mut para.runs {
                     r.style.font = crate::text::FontRef::Heading;
@@ -2016,6 +2021,11 @@ fn blank_cell() -> TableCell {
         fill: Some(Fill::None),
         borders: [None, None, None, None],
     }
+}
+
+/// A figure with its unit, kept on one line: "1.84 M€" does not break.
+fn unbroken(value: &str) -> String {
+    value.trim().replace(' ', "\u{00A0}")
 }
 
 #[cfg(test)]
