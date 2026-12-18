@@ -89,9 +89,10 @@ pub mod rel {
         COMMENT_AUTHORS = "commentAuthors";
         /// An embedded OLE object.
         OLE_OBJECT = "oleObject";
-        /// A VBA project.
-        VBA_PROJECT = "vbaProject";
     }
+    /// A VBA project: macros.
+    pub const VBA_PROJECT: &str =
+        "http://schemas.microsoft.com/office/2006/relationships/vbaProject";
     /// Core properties.
     pub const CORE_PROPERTIES: &str =
         "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties";

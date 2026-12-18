@@ -2,6 +2,7 @@
 //! content types, and relationships between them, in a ZIP archive.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::OnceLock;
 
 use crate::error::{Error, Limits, Result, limit};
 use crate::ns;
@@ -39,6 +40,9 @@ pub struct Relationships {
     /// What is looked up when relationships are added, so that adding many
     /// stays quick. Built when needed and thrown away on other changes.
     index: Option<Index>,
+    /// Where the relationship with each identifier stands, so that looking
+    /// one up stays quick however many there are. Built when first asked.
+    by_id: OnceLock<HashMap<String, usize>>,
 }
 
 /// The identifiers in use, and the identifier of each (type, target, external).
@@ -75,7 +79,15 @@ impl Relationships {
 
     /// The relationship with this identifier.
     pub fn get(&self, id: &str) -> Option<&Relationship> {
-        self.items.iter().find(|r| r.id == id)
+        let by_id = self.by_id.get_or_init(|| {
+            let mut map = HashMap::with_capacity(self.items.len());
+            for (at, r) in self.items.iter().enumerate() {
+                // The first of several with the same identifier is the one found.
+                map.entry(r.id.clone()).or_insert(at);
+            }
+            map
+        });
+        by_id.get(id).and_then(|at| self.items.get(*at))
     }
 
     /// The relationships of a type.
@@ -116,6 +128,9 @@ impl Relationships {
             .by_target
             .entry((rel_type.to_owned(), target.to_owned(), external))
             .or_insert_with(|| id.clone());
+        if let Some(by_id) = self.by_id.get_mut() {
+            by_id.insert(id.clone(), self.items.len());
+        }
         self.items.push(Relationship {
             id: id.clone(),
             rel_type: rel_type.to_owned(),
@@ -139,18 +154,21 @@ impl Relationships {
     pub fn remove(&mut self, id: &str) -> Option<Relationship> {
         let at = self.items.iter().position(|r| r.id == id)?;
         self.index = None;
+        self.by_id = OnceLock::new();
         Some(self.items.remove(at))
     }
 
     /// Keeps only the relationships for which `keep` says yes.
     pub fn retain(&mut self, keep: impl FnMut(&Relationship) -> bool) {
         self.index = None;
+        self.by_id = OnceLock::new();
         self.items.retain(keep);
     }
 
     /// Changes the relationships in place.
     pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut Relationship> {
         self.index = None;
+        self.by_id = OnceLock::new();
         self.items.iter_mut()
     }
 
@@ -440,8 +458,17 @@ impl Package {
         // free by halving: `low` is always taken, `high` always free.
         let (mut low, mut high) = (1usize, 2usize);
         while taken(high) {
+            if high > self.parts.len() {
+                // Names with numbers far apart, as only a made-up file has
+                // them. There are fewer parts than the numbers looked at
+                // now, so one of them is free.
+                let free = (high + 1..=high + self.parts.len() + 1)
+                    .find(|n| !taken(*n))
+                    .unwrap_or(high + self.parts.len() + 2);
+                return format!("{prefix}{free}{suffix}");
+            }
             low = high;
-            high = high.saturating_mul(2);
+            high *= 2;
         }
         while high - low > 1 {
             let mid = low + (high - low) / 2;
@@ -762,6 +789,50 @@ mod tests {
             Package::read(&bytes, &Limits::default()),
             Err(Error::Package(_))
         ));
+    }
+
+    #[test]
+    fn a_free_name_is_found_among_numbers_far_apart() {
+        // Powers of two up to the largest number there is: doubling alone
+        // would never leave them.
+        let mut pkg = Package::new();
+        let mut n: usize = 1;
+        loop {
+            pkg.put(&format!("/s/slide{n}.xml"), "text/xml", Vec::new())
+                .unwrap();
+            match n.checked_mul(2) {
+                Some(next) => n = next,
+                None => break,
+            }
+        }
+        pkg.put(
+            &format!("/s/slide{}.xml", usize::MAX),
+            "text/xml",
+            Vec::new(),
+        )
+        .unwrap();
+        let name = pkg.free_name("/s/slide", ".xml");
+        assert!(!pkg.contains(&name), "{name}");
+    }
+
+    #[test]
+    fn a_relationship_is_found_by_its_identifier_after_every_change() {
+        let mut rels = Relationships::default();
+        let a = rels.add("t", "a", false);
+        assert_eq!(rels.get(&a).map(|r| r.target.as_str()), Some("a"));
+        let b = rels.add("t", "b", false);
+        assert_eq!(rels.get(&b).map(|r| r.target.as_str()), Some("b"));
+        rels.remove(&a);
+        assert!(rels.get(&a).is_none());
+        assert_eq!(rels.get(&b).map(|r| r.target.as_str()), Some("b"));
+        rels.retain(|r| r.target != "b");
+        assert!(rels.get(&b).is_none());
+        let c = rels.add("t", "c", false);
+        for r in rels.iter_mut() {
+            r.id = "other".into();
+        }
+        assert!(rels.get(&c).is_none());
+        assert_eq!(rels.get("other").map(|r| r.target.as_str()), Some("c"));
     }
 
     #[test]
