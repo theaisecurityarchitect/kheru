@@ -396,6 +396,13 @@ impl Builder<'_> {
         path: &str,
     ) -> Option<TableShape> {
         let s = self.scale();
+        if t.header.is_empty() && !path.is_empty() {
+            self.warn(
+                path,
+                "the table has no header row",
+                Some("name the columns with \"header\": a screen reader says them with every cell"),
+            );
+        }
         let all: Vec<(&Vec<crate::model::CellSpec>, u8, String)> = t
             .header
             .iter()

@@ -268,6 +268,9 @@ pub struct Shape {
     pub part_of: Option<usize>,
     /// Whether the shape is decoration that carries no content.
     pub decorative: bool,
+    /// Whether the shape is kept above the slide on purpose: it is read
+    /// out and names the slide, but is not seen.
+    pub unseen: bool,
 }
 
 impl Shape {
@@ -284,6 +287,7 @@ impl Shape {
             link: None,
             part_of: None,
             decorative: false,
+            unseen: false,
         }
     }
 

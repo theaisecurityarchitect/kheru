@@ -102,9 +102,13 @@ pub fn slide(design: &Design, slide: &SceneSlide, out: &mut Vec<Problem>) {
     let solid: Vec<bool> = slide
         .shapes
         .iter()
-        .map(|s| has_content(s) && !s.decorative)
+        .map(|s| has_content(s) && !s.decorative && !s.unseen)
         .collect();
     for (i, shape) in slide.shapes.iter().enumerate() {
+        // What is kept above the slide on purpose is not looked at.
+        if shape.unseen {
+            continue;
+        }
         let path = if shape.path.is_empty() {
             slide.path.as_str()
         } else {

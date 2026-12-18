@@ -1267,7 +1267,17 @@ impl<'a> Builder<'a> {
             })),
         );
         shape.path = path.to_owned();
-        shape.alt.clone_from(&e.alt);
+        // A shape that says nothing, in text or in a description, is
+        // decoration: a screen reader passes it over.
+        let silent = matches!(&shape.kind, ShapeKind::Text(t) if t.text.is_blank());
+        match &e.alt {
+            Some(alt) if !alt.trim().is_empty() => {
+                shape.alt = Some(alt.chars().take(2000).collect());
+            }
+            _ if silent => shape.alt = Some(String::new()),
+            // A shape with text is read out as its text.
+            _ => {}
+        }
         Self::finish_place(&mut shape, &e.place);
         shape
     }
@@ -1760,6 +1770,42 @@ impl<'a> Builder<'a> {
         shape
     }
 
+    /// The title of a slide whose layout has no place for one, kept above
+    /// the slide.
+    fn unseen_title(&mut self, inline: &Inline, path: &str) -> Shape {
+        let design = self.design;
+        let level = design
+            .layouts
+            .iter()
+            .find_map(|l| l.first(&[PhKind::Title]))
+            .map_or_else(|| design.other.clone(), |def| def.level(0).clone());
+        let para = self.para(inline, &level, &TextStyle::default(), path);
+        let text = Text {
+            paras: vec![para],
+            insets: [0.0; 4],
+            fit: Fit::Report,
+            ..Text::empty()
+        };
+        let height = 60.0 * self.scale();
+        let frame = Rect::new(
+            design.tokens.margin,
+            -height - 20.0 * self.scale(),
+            (design.size.width - 2.0 * design.tokens.margin).max(100.0),
+            height,
+        );
+        let mut shape = self.text_shape("Title", frame, text, path);
+        if let ShapeKind::Text(t) = &mut shape.kind {
+            t.ph = Some(scene::Ph {
+                kind: PhKind::Title,
+                idx: 0,
+                bare: false,
+            });
+            t.inherit_frame = false;
+        }
+        shape.unseen = true;
+        shape
+    }
+
     fn infer(slide: &Slide, index: usize) -> Layout {
         if slide.layout != Layout::Auto {
             return slide.layout;
@@ -2082,12 +2128,22 @@ impl<'a> Builder<'a> {
                 let shape = self.title_shape(&slide.title, t, &format!("{path}/title"));
                 shapes.push(shape);
             }
-            Some(_) if kind != Layout::Quote => self.warn(
+            Some(_) => self.warn(
                 &path,
                 "the slide has no title",
                 Some("a title helps people who use a screen reader, and names the slide in the outline"),
             ),
-            _ => {}
+            // A layout without a place for a title: the title is written
+            // above the slide, where it is not seen but still read out.
+            None if !slide.title.is_empty() => {
+                let shape = self.unseen_title(&slide.title, &format!("{path}/title"));
+                shapes.push(shape);
+            }
+            None => self.warn(
+                &path,
+                "the slide has no title",
+                Some("give a title: on a slide without a place for it, it is not shown, but a screen reader and the outline name the slide by it"),
+            ),
         }
 
         // The body: everything the slide holds, in the order of reading.
@@ -2130,7 +2186,9 @@ impl<'a> Builder<'a> {
         let mut region = bodies.first().map_or(design.content(), |b| b.frame);
         let style = TextStyle::default();
 
-        // A takeaway takes a band at the bottom of the region.
+        // A takeaway takes a band at the bottom of the region. It is read
+        // after the body, so it is added after it.
+        let mut takeaway: Vec<Shape> = Vec::new();
         let mut bottom: Option<f64> = None;
         if !slide.takeaway.is_empty()
             && !matches!(
@@ -2169,8 +2227,8 @@ impl<'a> Builder<'a> {
             let mut label =
                 self.text_shape("Takeaway text", band, text, &format!("{path}/takeaway"));
             label.part_of = Some(group);
-            shapes.push(bg);
-            shapes.push(label);
+            takeaway.push(bg);
+            takeaway.push(label);
             region.h = (band.y - 14.0 * s - region.y).max(40.0);
             bottom = Some(band.y - 14.0 * s);
         }
@@ -2526,6 +2584,8 @@ impl<'a> Builder<'a> {
                 }
             }
         }
+
+        shapes.append(&mut takeaway);
 
         // Elements placed freely lie on top.
         for (i, block) in slide.elements.0.iter().enumerate() {

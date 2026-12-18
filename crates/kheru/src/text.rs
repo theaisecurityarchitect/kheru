@@ -772,6 +772,10 @@ pub fn to_body(
             let mut runs = Vec::new();
             for r in &p.runs {
                 let mut rp = run_props(&r.style, &p.base.chars);
+                // The language is said on every run: no style of the
+                // master carries it, and a reader for the blind and the
+                // spelling check both go by the run.
+                rp.lang.clone_from(&r.style.lang);
                 if let Some((target, tip)) = &r.link {
                     rp.link = link(target, tip.as_deref());
                 }
@@ -798,7 +802,11 @@ pub fn to_body(
             let end = p
                 .runs
                 .last()
-                .map(|r| run_props(&r.style, &p.base.chars))
+                .map(|r| {
+                    let mut e = run_props(&r.style, &p.base.chars);
+                    e.lang.clone_from(&r.style.lang);
+                    e
+                })
                 .filter(|e| !e.is_empty())
                 .map(|mut e| {
                     e.link = None;

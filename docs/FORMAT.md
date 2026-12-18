@@ -488,6 +488,36 @@ One request may hold 2000 changes, each naming up to 500 texts and
 pictures; a text box takes 500 paragraphs and 500 line breaks. Replacing
 may be done at 200 000 places and add up to 16 MB of text in one request.
 
+## Accessibility
+
+A presentation is also read aloud, by a program for people who cannot see
+it. Kheru writes what such a program needs, and says what is missing.
+
+- **A title on every slide.** A slide without `title` gets the warning "the
+  slide has no title", whatever its layout. On a layout that shows no title
+  (`blank`, `quote`, a full picture) the title is still written: as a title
+  placeholder above the slide, where nobody sees it and a reader finds it
+  first. PowerPoint also uses it in the outline and for links to the slide.
+- **The order of reading** is the order in the file: the title, then the
+  content as written in the JSON (left before right), the `takeaway`, the
+  free `elements` in their order, then footer and slide number.
+- **Descriptions.** `alt` describes a picture, chart, table or shape. A
+  picture without `alt` gets a warning; `"alt": ""` says that it is
+  decoration and is to be skipped. A shape or line without text and without
+  `alt` is marked as decoration; a shape with text needs no description. A
+  chart without `alt` is described by its kind and the names of its series.
+- **Tables** say which row is the header. A table without `header` gets the
+  warning "the table has no header row".
+- **Language.** `lang` of the presentation is written on every piece of
+  text, and `lang` on a span on that span, so that the right voice reads it
+  and the spelling check uses the right dictionary.
+
+- **Contrast.** Text that stands out too little from what is behind it
+  gets a warning (4.5 to 1, or 3 to 1 for large text).
+
+Checked in the written file and after PowerPoint saved it again. It has not
+been listened to with a screen reader.
+
 ## Problems
 
 Problems name the place in the JSON as a JSON Pointer, say what is wrong

@@ -469,7 +469,8 @@ impl Writer<'_> {
                 }
             }
         }
-        if shape.decorative && shape.alt.as_deref() == Some("") {
+        // A shape with an empty description is one a screen reader passes over.
+        if shape.alt.as_deref() == Some("") {
             w.start("a:extLst");
             w.start("a:ext")
                 .attr("uri", "{C183D7F6-B498-43B3-948B-1728B52AA6E4}");

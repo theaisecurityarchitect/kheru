@@ -45,7 +45,7 @@ fn near(a: f64, b: f64) -> bool {
 #[test]
 fn exact_places_are_kept_in_every_unit() {
     let (xml, warnings) = slide(
-        r#"{"layout": "blank", "elements": [
+        r#"{"layout": "blank", "title": "Places", "elements": [
             {"type": "shape", "shape": "rect", "name": "Points", "x": 100, "y": 50, "width": 200, "height": 100},
             {"type": "shape", "shape": "rect", "name": "Units", "x": "2.54cm", "y": "1in", "width": "25.4mm", "height": "96px"},
             {"type": "shape", "shape": "rect", "name": "Shares", "x": "50%", "y": "50%", "width": "25%", "height": "10%"},
@@ -112,7 +112,7 @@ fn elements_in_the_body_follow_each_other_unless_placed() {
 fn doubtful_places_are_pointed_out() {
     let found = |element: &str| {
         let (_, warnings) = slide(&format!(
-            r#"{{"layout": "blank", "elements": [{element}]}}"#
+            r#"{{"layout": "blank", "title": "Places", "elements": [{element}]}}"#
         ));
         warnings
             .into_iter()
@@ -134,7 +134,7 @@ fn doubtful_places_are_pointed_out() {
         .contains("outside the slide")
     );
 
-    let json = r#"{"kheru": 1, "slides": [{"layout": "blank", "elements": [
+    let json = r#"{"kheru": 1, "slides": [{"layout": "blank", "title": "Places", "elements": [
         {"type": "shape", "shape": "rect", "area": [10, 1, 4, 1]}]}]}"#;
     let err = render(json.as_bytes(), &Assets::new(), &Limits::default()).unwrap_err();
     assert_eq!(err.problems[0].path, "/slides/0/elements/0/area");

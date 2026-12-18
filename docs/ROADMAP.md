@@ -53,6 +53,7 @@ brackets say how far an open item is.
       (`templates/`, each with example data, optional parts, and fixed words and language that the data can set; looked at in PowerPoint)
 
 ## 6. Quality
-- [ ] Accessibility: titles, reading order, alternative text, language
+- [x] Accessibility: titles, reading order, alternative text, language
+      (a title on every slide, unseen where the layout shows none; warnings for a missing title, picture description or table header; text-less shapes marked as decoration; the language on every run. Checked in the file and after PowerPoint saved it again. Not yet: listening with a screen reader)
 - [ ] Slides as pictures, to check them without PowerPoint
 - [ ] Encryption with a password
