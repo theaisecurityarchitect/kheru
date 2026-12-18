@@ -844,7 +844,9 @@ fn write_axis(w: &mut XmlWriter, spec: &AxisSpec, style: &ChartStyle) {
 }
 
 impl Chart {
-    fn check(&self) -> Result<()> {
+    /// Says whether the chart can be written, and if not, why. Writing a
+    /// chart checks it too; this is for telling the author earlier.
+    pub fn check(&self) -> Result<()> {
         let bad = |m: &str| Err(Error::Invalid(m.to_owned()));
         if self.plots.is_empty() {
             return bad("a chart needs at least one plot");

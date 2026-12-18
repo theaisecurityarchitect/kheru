@@ -1,7 +1,7 @@
 //! Packages as the Open Packaging Conventions define them: named parts with
 //! content types, and relationships between them, in a ZIP archive.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::error::{Error, Limits, Result, limit};
 use crate::ns;
@@ -33,10 +33,29 @@ pub struct Relationship {
 }
 
 /// The relationships of one source.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Relationships {
     items: Vec<Relationship>,
+    /// What is looked up when relationships are added, so that adding many
+    /// stays quick. Built when needed and thrown away on other changes.
+    index: Option<Index>,
 }
+
+/// The identifiers in use, and the identifier of each (type, target, external).
+#[derive(Debug, Clone, Default)]
+struct Index {
+    ids: HashSet<String>,
+    by_target: HashMap<(String, String, bool), String>,
+    next: usize,
+}
+
+impl PartialEq for Relationships {
+    fn eq(&self, other: &Self) -> bool {
+        self.items == other.items
+    }
+}
+
+impl Eq for Relationships {}
 
 impl Relationships {
     /// All relationships in their order.
@@ -64,20 +83,39 @@ impl Relationships {
         self.items.iter().filter(move |r| r.rel_type == rel_type)
     }
 
-    fn free_id(&self) -> String {
-        let mut n = self.items.len() + 1;
-        loop {
-            let id = format!("rId{n}");
-            if self.get(&id).is_none() {
-                return id;
+    fn index(&mut self) -> &mut Index {
+        let items = &self.items;
+        self.index.get_or_insert_with(|| {
+            let mut index = Index {
+                next: items.len() + 1,
+                ..Index::default()
+            };
+            for r in items {
+                index.ids.insert(r.id.clone());
+                // The first of several with the same target is the one found.
+                index
+                    .by_target
+                    .entry((r.rel_type.clone(), r.target.clone(), r.external))
+                    .or_insert_with(|| r.id.clone());
             }
-            n += 1;
-        }
+            index
+        })
     }
 
     /// Adds a relationship and returns its new identifier.
     pub fn add(&mut self, rel_type: &str, target: &str, external: bool) -> String {
-        let id = self.free_id();
+        let index = self.index();
+        let id = loop {
+            let id = format!("rId{}", index.next);
+            index.next += 1;
+            if index.ids.insert(id.clone()) {
+                break id;
+            }
+        };
+        index
+            .by_target
+            .entry((rel_type.to_owned(), target.to_owned(), external))
+            .or_insert_with(|| id.clone());
         self.items.push(Relationship {
             id: id.clone(),
             rel_type: rel_type.to_owned(),
@@ -90,12 +128,9 @@ impl Relationships {
     /// Returns the identifier of the relationship with this type and target,
     /// adding it if it is not there.
     pub fn ensure(&mut self, rel_type: &str, target: &str, external: bool) -> String {
-        match self
-            .items
-            .iter()
-            .find(|r| r.rel_type == rel_type && r.target == target && r.external == external)
-        {
-            Some(r) => r.id.clone(),
+        let key = (rel_type.to_owned(), target.to_owned(), external);
+        match self.index().by_target.get(&key) {
+            Some(id) => id.clone(),
             None => self.add(rel_type, target, external),
         }
     }
@@ -103,16 +138,19 @@ impl Relationships {
     /// Removes a relationship.
     pub fn remove(&mut self, id: &str) -> Option<Relationship> {
         let at = self.items.iter().position(|r| r.id == id)?;
+        self.index = None;
         Some(self.items.remove(at))
     }
 
     /// Keeps only the relationships for which `keep` says yes.
     pub fn retain(&mut self, keep: impl FnMut(&Relationship) -> bool) {
+        self.index = None;
         self.items.retain(keep);
     }
 
     /// Changes the relationships in place.
     pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut Relationship> {
+        self.index = None;
         self.items.iter_mut()
     }
 
@@ -140,6 +178,7 @@ impl Relationships {
             ));
         }
         let mut out = Self::default();
+        let mut seen = HashSet::new();
         for el in root.children_named(ns::RELATIONSHIPS, "Relationship") {
             let (Some(id), Some(rel_type), Some(target)) =
                 (el.attr("Id"), el.attr("Type"), el.attr("Target"))
@@ -154,7 +193,7 @@ impl Relationships {
                     limits.max_relationships as u64,
                 ));
             }
-            if out.get(id).is_some() {
+            if !seen.insert(id) {
                 return Err(Error::Package(format!(
                     "the relationship {id:?} appears twice"
                 )));
@@ -388,16 +427,31 @@ impl Package {
         self.parts.is_empty()
     }
 
-    /// The first name `{prefix}{n}{suffix}` that is free, counting from 1.
+    /// A name `{prefix}{n}{suffix}` that is free. It is the first free one,
+    /// counting from 1, when the numbers in use have no gaps; with gaps it
+    /// may be a later one. Looking for it takes few steps however many
+    /// parts there are.
     pub fn free_name(&self, prefix: &str, suffix: &str) -> String {
-        let mut n = 1usize;
-        loop {
-            let name = format!("{prefix}{n}{suffix}");
-            if !self.contains(&name) {
-                return name;
-            }
-            n += 1;
+        let taken = |n: usize| self.contains(&format!("{prefix}{n}{suffix}"));
+        if !taken(1) {
+            return format!("{prefix}1{suffix}");
         }
+        // Find a free number by doubling, then the border between taken and
+        // free by halving: `low` is always taken, `high` always free.
+        let (mut low, mut high) = (1usize, 2usize);
+        while taken(high) {
+            low = high;
+            high = high.saturating_mul(2);
+        }
+        while high - low > 1 {
+            let mid = low + (high - low) / 2;
+            if taken(mid) {
+                low = mid;
+            } else {
+                high = mid;
+            }
+        }
+        format!("{prefix}{high}{suffix}")
     }
 
     fn source_key(&self, source: &str) -> String {
@@ -708,6 +762,48 @@ mod tests {
             Package::read(&bytes, &Limits::default()),
             Err(Error::Package(_))
         ));
+    }
+
+    #[test]
+    fn free_names_and_ids_are_free_whatever_is_there() {
+        let mut pkg = Package::new();
+        assert_eq!(pkg.free_name("/a/part", ".xml"), "/a/part1.xml");
+        for n in [1, 2, 3, 5, 9] {
+            pkg.put(&format!("/a/part{n}.xml"), "text/xml", Vec::new())
+                .unwrap();
+        }
+        let name = pkg.free_name("/a/part", ".xml");
+        assert!(!pkg.contains(&name), "{name}");
+        for _ in 0..40 {
+            let name = pkg.free_name("/a/part", ".xml");
+            assert!(!pkg.contains(&name), "{name}");
+            pkg.put(&name, "text/xml", Vec::new()).unwrap();
+        }
+
+        // Identifiers stay unique when relationships are removed, changed
+        // and added in turn, and the same target is found again.
+        let mut rels = Relationships::default();
+        let a = rels.add("t", "a", false);
+        let b = rels.add("t", "b", false);
+        assert_eq!(rels.ensure("t", "a", false), a);
+        rels.remove(&a);
+        let again = rels.ensure("t", "a", false);
+        assert_ne!(again, b);
+        if let Some(r) = rels.iter_mut().next() {
+            r.id = "rId7".into();
+        }
+        for i in 0..20 {
+            rels.add("t", &format!("x{i}"), true);
+        }
+        let mut ids: Vec<&str> = rels.iter().map(|r| r.id.as_str()).collect();
+        let all = ids.len();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), all);
+        assert_eq!(
+            rels.ensure("t", "x3", true),
+            rels.iter().find(|r| r.target == "x3").unwrap().id
+        );
     }
 
     #[test]

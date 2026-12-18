@@ -249,6 +249,8 @@ struct Written {
 pub struct Writer {
     buf: Vec<u8>,
     entries: Vec<Written>,
+    /// The names so far in lower case: no two may differ only in case.
+    names: std::collections::HashSet<String>,
 }
 
 /// The date every entry carries: 1 January 1980, the earliest ZIP can store.
@@ -270,11 +272,7 @@ impl Writer {
         if self.entries.len() >= 0xFFFE {
             return Err(limit("entries in the archive", 0xFFFE));
         }
-        if self
-            .entries
-            .iter()
-            .any(|e| e.name.eq_ignore_ascii_case(name))
-        {
+        if !self.names.insert(name.to_ascii_lowercase()) {
             return Err(Error::Invalid(format!(
                 "the file name {name:?} appears twice"
             )));
