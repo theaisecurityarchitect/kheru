@@ -201,10 +201,13 @@ impl Text {
 
     /// Whether there is no visible text.
     pub fn is_blank(&self) -> bool {
+        // A line end shows nothing; a slide number does.
         self.paras.iter().all(|p| {
-            p.runs
-                .iter()
-                .all(|r| r.kind == RunKind::Text && r.text.trim().is_empty())
+            p.runs.iter().all(|r| match r.kind {
+                RunKind::Text => r.text.trim().is_empty(),
+                RunKind::Break => true,
+                RunKind::SlideNumber => false,
+            })
         })
     }
 

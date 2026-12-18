@@ -333,10 +333,10 @@ impl Builder<'_> {
             }),
         );
         shape.path = path.to_owned();
-        match &e.alt {
+        match self.described(e.alt.as_deref(), path) {
             Some(alt) => {
-                shape.alt = Some(alt.chars().take(2000).collect());
-                shape.decorative = alt.trim().is_empty();
+                shape.decorative = alt.is_empty();
+                shape.alt = Some(alt);
             }
             None => self.warn(
                 path,
@@ -728,7 +728,10 @@ impl Builder<'_> {
             ShapeKind::Table(table),
         );
         shape.path = path.to_owned();
-        shape.alt.clone_from(&t.alt);
+        // A table is never decoration: an empty description is none.
+        shape.alt = self
+            .described(t.alt.as_deref(), path)
+            .filter(|a| !a.is_empty());
         if let Some(n) = t
             .place
             .name
@@ -1055,6 +1058,7 @@ impl Builder<'_> {
             );
         }
         let mut style = self.design.chart_style(ink);
+        style.text.lang.clone_from(&self.lang);
         if !e.colors.is_empty() {
             style.palette = e.colors.iter().map(|p| p.0).collect();
         }
@@ -1209,7 +1213,12 @@ impl Builder<'_> {
             self.error(path, format!("the chart cannot be drawn: {problem}"), None);
             return;
         }
-        let alt = e.alt.clone().unwrap_or_else(|| {
+        // A chart is never decoration: without a description of its own it
+        // says at least what it is.
+        let own = self
+            .described(e.alt.as_deref(), path)
+            .filter(|a| !a.is_empty());
+        let alt = own.unwrap_or_else(|| {
             let names: Vec<&str> = chart
                 .plots
                 .iter()
@@ -1225,7 +1234,7 @@ impl Builder<'_> {
         });
         let mut shape = Shape::new("Chart", frame, ShapeKind::Chart(Box::new(chart), ph));
         shape.path = path.to_owned();
-        shape.alt = Some(alt.chars().take(2000).collect());
+        shape.alt = Some(alt.chars().take(crate::layout::MAX_ALT).collect());
         if let Some(n) = e
             .place
             .name

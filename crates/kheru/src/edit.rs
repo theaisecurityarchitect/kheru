@@ -451,10 +451,12 @@ fn replace_all(
 }
 
 /// Puts new paragraphs into the text of a shape. The first paragraph and
-/// its first piece of text lend their format to all of them.
+/// its first piece of text lend their format to all of them. The new text
+/// is in the language the request names, if it names one.
 fn set_text(
     shape: &mut Element,
     lines: &[Line],
+    lang: Option<&str>,
     bound: Bound,
     budget: &mut Budget,
 ) -> Result<(), &'static str> {
@@ -503,6 +505,18 @@ fn set_text(
         props.remove_attr("dirty");
         props
     });
+    let (run_props, end_props) = match lang {
+        Some(lang) => {
+            let mut props = run_props.unwrap_or_else(|| el("rPr"));
+            props.set_attr("lang", lang.to_owned());
+            let end = end_props.map(|mut e| {
+                e.set_attr("lang", lang.to_owned());
+                e
+            });
+            (Some(props), end)
+        }
+        None => (run_props, end_props),
+    };
     let own_level = para_props
         .as_ref()
         .and_then(|p| p.attr("lvl"))
@@ -654,6 +668,7 @@ fn set_placeholder(
     root: &mut Element,
     kinds: &[&str],
     lines: &Lines,
+    lang: Option<&str>,
     budget: &mut Budget,
 ) -> Result<(), &'static str> {
     let bound = Bound::of(root);
@@ -661,7 +676,7 @@ fn set_placeholder(
     if let Some(tree) = tree(root) {
         each_shape(tree, false, &mut |shape, _| {
             if shape.is(ns::P, "sp") && placeholder(shape).is_some_and(|t| kinds.contains(&t)) {
-                result = set_text(shape, &lines.0, bound, budget);
+                result = set_text(shape, &lines.0, lang, bound, budget);
                 true
             } else {
                 false
@@ -1052,21 +1067,51 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
         if !change.comments.is_empty() {
             let at = format!("{path}/comments");
             // The comments PowerPoint writes since 2021 are built in
-            // another way; one slide does not hold both kinds.
+            // another way, and a file holds one kind: whether PowerPoint
+            // keeps both side by side is not known.
             let modern = !file
                 .package
                 .targets_by_type(&parts[index], crate::pptx::REL_MODERN_COMMENTS)
-                .is_empty();
+                .is_empty()
+                || file
+                    .package
+                    .parts()
+                    .any(|(_, p)| p.content_type == crate::pptx::CT_MODERN_COMMENTS);
             if modern {
                 b.error(
                     &at,
-                    format!(
-                        "slide {n} has comments of the kind PowerPoint writes since 2021, and Kheru cannot add to those yet"
-                    ),
-                    Some("add the comment in PowerPoint, or to a slide without comments"),
+                    "the file has comments of the kind PowerPoint writes since 2021, and Kheru cannot add to those yet",
+                    Some("add the comment in PowerPoint"),
                 );
             } else {
-                let comments = b.comments_of(&change.comments, &at);
+                // New marks stand below the ones the slide has, and below
+                // those an earlier change of this request adds.
+                let old = file
+                    .package
+                    .targets_by_type(&parts[index], kheru_ooxml::ns::rel::COMMENTS)
+                    .into_iter()
+                    .filter_map(|name| file.package.xml(&name, &b.limits.package).ok())
+                    .map(|root| {
+                        // Those in the column where marks without a
+                        // place of their own stand.
+                        root.elements()
+                            .filter(|e| {
+                                e.is(kheru_ooxml::ns::P, "cm")
+                                    && e.child(kheru_ooxml::ns::P, "pos").and_then(|p| p.attr("x"))
+                                        == Some("80")
+                            })
+                            .take(20)
+                            .count()
+                    })
+                    .sum::<usize>();
+                let planned = plan
+                    .comments
+                    .iter()
+                    .find(|(part, _)| *part == parts[index])
+                    .map_or(0, |(_, list)| {
+                        list.iter().filter(|c| c.at.0 == 10.0).take(20).count()
+                    });
+                let comments = b.comments_of(&change.comments, old + planned, &at);
                 if !comments.is_empty() {
                     match plan
                         .comments
@@ -1252,7 +1297,7 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
                 if !lines_fit(b, lines, &at) {
                     continue;
                 }
-                match set_placeholder(&mut root, kinds, lines, &mut budget) {
+                match set_placeholder(&mut root, kinds, lines, lang.as_deref(), &mut budget) {
                     Ok(()) => changed = true,
                     Err(why) => {
                         let known = names(&mut root);
@@ -1278,7 +1323,7 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
                 if let Some(tree) = tree(&mut root) {
                     each_shape(tree, false, &mut |shape, older| {
                         if shape_name(shape) == Some(name.as_str()) {
-                            match set_text(shape, &lines.0, bound, &mut budget) {
+                            match set_text(shape, &lines.0, lang.as_deref(), bound, &mut budget) {
                                 Ok(()) => done += 1,
                                 Err(why) => failed = Some(why),
                             }
@@ -1635,6 +1680,7 @@ mod tests {
         set_text(
             &mut s,
             &[line("one\r\ntwo")],
+            None,
             Bound::default(),
             &mut budget(),
         )
@@ -1654,7 +1700,16 @@ mod tests {
             "<a:p><a:r><a:rPr>{fills}</a:rPr><a:t>old</a:t></a:r></a:p>"
         ));
         let before = s.clone();
-        assert!(set_text(&mut s, &[line("new")], Bound::default(), &mut budget()).is_err());
+        assert!(
+            set_text(
+                &mut s,
+                &[line("new")],
+                None,
+                Bound::default(),
+                &mut budget()
+            )
+            .is_err()
+        );
         assert_eq!(s, before);
 
         // And what new text may copy in all is counted.
@@ -1664,7 +1719,7 @@ mod tests {
             ..budget()
         };
         let many: Vec<Line> = (0..10).map(|_| line("x")).collect();
-        assert!(set_text(&mut s, &many, Bound::default(), &mut tight).is_err());
+        assert!(set_text(&mut s, &many, None, Bound::default(), &mut tight).is_err());
         assert!(tight.spent.is_some());
     }
 }

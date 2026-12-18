@@ -167,6 +167,9 @@ fn preset_of(word: &str) -> Option<&'static str> {
     }
 }
 
+/// The most characters a description for people who cannot see has.
+pub(crate) const MAX_ALT: usize = 2000;
+
 /// The most bytes one comment or answer has.
 const MAX_COMMENT_BYTES: usize = 5000;
 /// The most answers one comment has.
@@ -175,7 +178,13 @@ const MAX_REPLIES: usize = 100;
 /// Whether a name or initials can sign a comment: 1 to `most` characters
 /// on one line.
 fn signs(text: &str, most: usize) -> bool {
-    !text.is_empty() && text.chars().count() <= most && !text.chars().any(char::is_control)
+    // Marks that end a line or turn the direction of what follows them
+    // could make a name look like another one.
+    let misleads = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{2028}' | '\u{2029}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+    };
+    !text.is_empty() && text.chars().count() <= most && !text.chars().any(misleads)
 }
 
 /// The initials of a name: the first letters of its first three words.
@@ -404,6 +413,21 @@ impl<'a> Builder<'a> {
     }
 
     /// A number that ties the shapes of one composed element together.
+    /// A description as it is written: without spaces around it, and cut
+    /// where it is longer than a description may be. An empty one stays
+    /// empty.
+    pub(crate) fn described(&mut self, alt: Option<&str>, path: &str) -> Option<String> {
+        let alt = alt?.trim();
+        if alt.chars().count() > MAX_ALT {
+            self.warn(
+                &format!("{path}/alt"),
+                format!("the description is longer than {MAX_ALT} characters and was cut"),
+                Some("say in a sentence or two what is to be seen"),
+            );
+        }
+        Some(alt.chars().take(MAX_ALT).collect())
+    }
+
     pub(crate) fn group(&mut self) -> usize {
         self.groups += 1;
         self.groups
@@ -1189,6 +1213,10 @@ impl<'a> Builder<'a> {
             })),
         );
         shape.path = path.to_owned();
+        // A box without words is decoration: a screen reader passes it over.
+        if matches!(&shape.kind, ShapeKind::Text(t) if t.text.is_blank()) {
+            shape.alt = Some(String::new());
+        }
         Self::finish_place(&mut shape, &e.place);
         shape
     }
@@ -1270,10 +1298,8 @@ impl<'a> Builder<'a> {
         // A shape that says nothing, in text or in a description, is
         // decoration: a screen reader passes it over.
         let silent = matches!(&shape.kind, ShapeKind::Text(t) if t.text.is_blank());
-        match &e.alt {
-            Some(alt) if !alt.trim().is_empty() => {
-                shape.alt = Some(alt.chars().take(2000).collect());
-            }
+        match self.described(e.alt.as_deref(), path) {
+            Some(alt) if !alt.is_empty() => shape.alt = Some(alt),
             _ if silent => shape.alt = Some(String::new()),
             // A shape with text is read out as its text.
             _ => {}
@@ -1780,9 +1806,12 @@ impl<'a> Builder<'a> {
             .find_map(|l| l.first(&[PhKind::Title]))
             .map_or_else(|| design.other.clone(), |def| def.level(0).clone());
         let para = self.para(inline, &level, &TextStyle::default(), path);
+        // The text stands on the bottom edge of its box: a long title
+        // grows upwards, away from the slide, and never into it.
         let text = Text {
             paras: vec![para],
             insets: [0.0; 4],
+            anchor: VAlign::Bottom,
             fit: Fit::Report,
             ..Text::empty()
         };
@@ -1864,7 +1893,10 @@ impl<'a> Builder<'a> {
             return None;
         }
         // What cannot stand in XML is left out; a comment is plain text.
+        // Every way to end a line is one line end.
         let text: String = text
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
             .chars()
             .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
             .collect();
@@ -1896,8 +1928,8 @@ impl<'a> Builder<'a> {
                 if read.is_none() {
                     self.error(
                         &format!("{path}/date"),
-                        "this is not a date",
-                        Some("write \"2026-01-31\" or \"2026-01-31T12:00:00Z\""),
+                        "this is not a date a comment can have",
+                        Some("write \"2026-01-31\" or \"2026-01-31T12:00:00Z\", from the year 1900 on"),
                     );
                     ok = false;
                 }
@@ -1924,10 +1956,17 @@ impl<'a> Builder<'a> {
     }
 
     /// The comments of a slide. Without a place of their own their marks
-    /// stand one under the other at the top left.
-    pub(crate) fn comments_of(&mut self, comments: &[Comment], path: &str) -> Vec<scene::Comment> {
+    /// stand one under the other at the top left, below the `taken` marks
+    /// that stand there already.
+    pub(crate) fn comments_of(
+        &mut self,
+        comments: &[Comment],
+        taken: usize,
+        path: &str,
+    ) -> Vec<scene::Comment> {
         let size = self.design.size;
         let mut out = Vec::new();
+        let mut unplaced = taken;
         for (i, Comment(c)) in comments.iter().enumerate() {
             if self.stopped {
                 break;
@@ -1965,7 +2004,10 @@ impl<'a> Builder<'a> {
             let Some(remark) = remark.filter(|_| whole) else {
                 continue;
             };
-            let step = 20.0 * out.len().min(20) as f64;
+            let step = 20.0 * unplaced.min(20) as f64;
+            if c.x.is_none() && c.y.is_none() {
+                unplaced += 1;
+            }
             let x = c.x.map_or(10.0, |d| d.resolve(size.width));
             let y = c.y.map_or(10.0 + step, |d| d.resolve(size.height));
             let inside = |v: f64, most: f64| {
@@ -2120,11 +2162,28 @@ impl<'a> Builder<'a> {
             self,
         );
         unused("quote", slide.quote.is_some(), &[Layout::Quote], self);
+        if !slide.takeaway.is_empty()
+            && matches!(
+                kind,
+                Layout::Title | Layout::Section | Layout::Closing | Layout::Blank
+            )
+        {
+            self.warn(
+                &format!("{path}/takeaway"),
+                format!(
+                    "\"takeaway\" is not shown by the layout \"{}\"",
+                    kind.as_str()
+                ),
+                Some("it belongs to slides with a body, such as content, two_columns or chart"),
+            );
+        }
 
         // The title.
         let title_def = def.first(&[PhKind::Title, PhKind::CenterTitle]);
+        // Spaces alone are no title.
+        let titled = !slide.title.to_plain().trim().is_empty();
         match title_def {
-            Some(t) if !slide.title.is_empty() => {
+            Some(t) if titled => {
                 let shape = self.title_shape(&slide.title, t, &format!("{path}/title"));
                 shapes.push(shape);
             }
@@ -2135,7 +2194,7 @@ impl<'a> Builder<'a> {
             ),
             // A layout without a place for a title: the title is written
             // above the slide, where it is not seen but still read out.
-            None if !slide.title.is_empty() => {
+            None if titled => {
                 let shape = self.unseen_title(&slide.title, &format!("{path}/title"));
                 shapes.push(shape);
             }
@@ -2657,7 +2716,7 @@ impl<'a> Builder<'a> {
 
         // Speaker notes.
         let notes = self.notes_text(&slide.notes, &format!("{path}/notes"));
-        let comments = self.comments_of(&slide.comments, &format!("{path}/comments"));
+        let comments = self.comments_of(&slide.comments, 0, &format!("{path}/comments"));
 
         let background = slide.background.as_ref().map(fill_of);
         let background_picture = slide

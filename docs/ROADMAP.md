@@ -40,7 +40,7 @@ brackets say how far an open item is.
 - [x] Speaker notes, slide numbers, date, footer, sections
 - [ ] Transitions; animations: appear, emphasis, leave, paths, order and timing
 - [x] Links between slides, comments, hidden slides, slide sizes
-      (links, hidden slides; the sizes 16:9, 4:3, 16:10, A4, letter and free ones, tested and looked at in PowerPoint, with layouts made for landscape. Comments with authors, dates and answers, also added to a file: PowerPoint for Mac reads them and writes them back whole. Not looked at on screen: where the mark of a comment sits. Not yet: adding to comments in the newer form PowerPoint writes since 2021, and marking a comment as settled)
+      (links, hidden slides; the sizes 16:9, 4:3, 16:10, A4, letter and free ones, tested and looked at in PowerPoint, with layouts made for landscape. Comments with authors, dates and answers, also added to a file: PowerPoint for Mac reads them and writes them back whole. Not looked at on screen: where the mark of a comment sits. Not yet: adding comments to a file that holds some in the newer form PowerPoint writes since 2021, and marking a comment as settled)
 
 ## 5. Templates and existing files
 - [x] Start from a given PPTX or POTX and use its layouts, colours and fonts
@@ -54,6 +54,6 @@ brackets say how far an open item is.
 
 ## 6. Quality
 - [x] Accessibility: titles, reading order, alternative text, language
-      (a title on every slide, unseen where the layout shows none; warnings for a missing title, picture description or table header; text-less shapes marked as decoration; the language on every run. Checked in the file and after PowerPoint saved it again. Not yet: listening with a screen reader)
+      (a title on every slide, unseen where the layout shows none; warnings for a missing title, picture description or table header; text-less shapes marked as decoration; the language on every piece of text of slides and notes, and once in every chart. An independent review found thirteen things, which are fixed and tested. Checked in the file and after PowerPoint saved it again. Not yet: listening with a screen reader)
 - [ ] Slides as pictures, to check them without PowerPoint
 - [ ] Encryption with a password

@@ -163,6 +163,38 @@ fn title_body_and_named_shapes_get_new_text() {
 }
 
 #[test]
+fn new_text_is_in_the_language_the_request_names() {
+    let json = r#"{"kheru": 1, "edit": "report.pptx", "lang": "fr-FR",
+        "info": {"author": "Ada"},
+        "changes": [{"slide": 1, "title": "Nouveau titre"},
+                    {"slide": 2, "body": ["Premier", "Second"]},
+                    {"slide": 4, "texts": {"Title 2": "Notre logo"}}]}"#;
+    let out =
+        render(json.as_bytes(), &assets(), &Limits::default()).unwrap_or_else(|f| panic!("{f}"));
+    // The author and the date sign comments; naming them is no mistake.
+    assert_eq!(out.warnings, Vec::new());
+    let after = sound(&out.pptx);
+    for (slide, words) in [
+        (1, "Nouveau titre"),
+        (2, "Premier"),
+        (2, "Second"),
+        (4, "Notre logo"),
+    ] {
+        let xml = text(&after, &format!("/ppt/slides/slide{slide}.xml"));
+        assert!(
+            xml.contains(&format!(r#"<a:r><a:rPr lang="fr-FR"/><a:t>{words}</a:t>"#)),
+            "{words}: {xml}"
+        );
+    }
+    // Text that was not changed keeps what it had, and without a language
+    // in the request so does new text.
+    let one = text(&after, "/ppt/slides/slide1.xml");
+    assert!(one.contains("<a:r><a:t>For the board</a:t>"), "{one}");
+    let (plain, _) = done(r#"{"slide": 1, "title": "New title"}"#);
+    assert!(!text(&plain, "/ppt/slides/slide1.xml").contains("lang="));
+}
+
+#[test]
 fn slides_are_removed_moved_and_added() {
     let (after, warnings) = done(
         r#"{"slide": 3, "remove": true},

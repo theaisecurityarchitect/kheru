@@ -100,10 +100,10 @@ when presenting. A comment is a text, or an object:
 | Field | Meaning |
 |---|---|
 | `comment` | What is said: plain text; a line end starts a new line. Up to 5000 bytes. |
-| `author` | Who says it, 1 to 255 characters. By default the first `author` of `info`, and "Author" if there is none. |
-| `initials` | 1 to 9 characters. By default the first letters of the name. |
-| `date` | `"2026-01-31"` or `"2026-01-31T12:00:00Z"`. By default the `date` of `info`. A comment without any date gets the moment PowerPoint opens the file. |
-| `x`, `y` | Where the mark of the comment sits on the slide, as for [placing elements](#placing-elements). By default the marks stand one under the other at the top left. |
+| `author` | Who says it, 1 to 255 characters on one line, without marks that turn the direction of writing. By default the first `author` of `info`, and "Author" if there is none. People are told apart by their name. |
+| `initials` | 1 to 9 characters. By default the first letters of the name. A person the file knows already keeps the initials it has for them. |
+| `date` | `"2026-01-31"` or `"2026-01-31T12:00:00Z"`, from the year 1900 on; the time is universal time. By default the `date` of `info`. A comment without any date gets the moment PowerPoint opens the file. |
+| `x`, `y` | Where the mark of the comment sits on the slide, as for [placing elements](#placing-elements). By default the marks stand one under the other at the top left, below those that stand there already. |
 | `replies` | Answers in order, each with `comment`, `author`, `initials`, `date`. Up to 100. |
 
 A presentation has up to 2000 comments and answers. They are written in
@@ -458,11 +458,17 @@ changes use.
 | `pictures` | Another picture for a picture shape, by the name of the shape: a file name, or `{"src": ..., "alt": ...}` with a description for people who cannot see it. The description of the old picture does not stay. Place, size and frame of the shape stay; the picture is cut at the sides rather than distorted. |
 | `fill` | `true` fills the placeholders `{{ ... }}` that stand in the text of the slide, also in tables, with the [data](#data) of the request: paths, calculating and formats as in a new presentation. Without `slide`, on every slide. It is done first and once, on the slide as the file holds it: what the data or another change puts on the slide is never read as a placeholder. A placeholder is found within one paragraph, not across a line break or a field, also if PowerPoint has split it into pieces; the value takes the format of the piece the placeholder starts in, and a line end in a value becomes a space. `\\{{` in the file stands for two braces that are meant as text. A value the data does not hold is an error that names the slide, and so are more than 2000 different placeholders on one slide or one longer than 1000 bytes. `each` and `if` do not work inside the file: a slide of the file is not repeated. Speaker notes, the data of charts, diagrams and the master are not searched. |
 | `notes` | New speaker notes, in place of the old ones. |
-| `comments` | [Comments](#comments) to add to the slide; those it has stay, and so do their authors. A slide that holds comments in the newer form PowerPoint writes since 2021 cannot be added to yet: that is an error. |
+| `comments` | [Comments](#comments) to add to the slide; those it has stay, and so do their authors. No number of a comment is given twice, whatever the file says about the last one. A file that holds comments in the newer form PowerPoint writes since 2021, on any slide, cannot be added to yet: that is an error. |
 | `hidden` | Hides or shows the slide. |
 | `remove` | Takes the slide out. Links to it from other slides and from the master are taken out too. What else the same change says about the slide is not done, and that is reported. |
 | `move_after` | Moves the slide behind this slide; 0 moves it to the start. |
 | `add`, `after` | A new slide, written as in a new presentation and laid out with the layouts, colours and fonts of the file; `after` says behind which slide it goes (0 for the start), without it at the end. `after` names a place in the file as it was: a new slide behind slide 3 stands where slide 3 stood, also if slide 3 is moved or removed. |
+
+`lang` at the top says in which language the new text is: text set with
+`title`, `subtitle`, `body` and `texts`, new slides and new notes carry
+it. Text that is not changed keeps the language it has, and so does the
+file as a whole. `info` does not change the file; its `author` and `date`
+sign comments that name nobody.
 
 The changes themselves may use the data as well: `{"slide": 1, "notes":
 "For {{customer}}"}`, or an `each` in `changes` that adds a slide for every
@@ -494,24 +500,31 @@ A presentation is also read aloud, by a program for people who cannot see
 it. Kheru writes what such a program needs, and says what is missing.
 
 - **A title on every slide.** A slide without `title` gets the warning "the
-  slide has no title", whatever its layout. On a layout that shows no title
-  (`blank`, `quote`, a full picture) the title is still written: as a title
-  placeholder above the slide, where nobody sees it and a reader finds it
-  first. PowerPoint also uses it in the outline and for links to the slide.
+  slide has no title", whatever its layout; spaces alone are no title. On
+  a layout that has no place for a title (`blank`, or such a layout of a
+  template) the title is still written: as a title placeholder above the
+  slide, where nobody sees it and a reader finds it first. PowerPoint
+  also uses it in the outline and for links to the slide.
 - **The order of reading** is the order in the file: the title, then the
   content as written in the JSON (left before right), the `takeaway`, the
-  free `elements` in their order, then footer and slide number.
-- **Descriptions.** `alt` describes a picture, chart, table or shape. A
-  picture without `alt` gets a warning; `"alt": ""` says that it is
-  decoration and is to be skipped. A shape or line without text and without
-  `alt` is marked as decoration; a shape with text needs no description. A
-  chart without `alt` is described by its kind and the names of its series.
+  free `elements` in their order, then footer and slide number. (A
+  `takeaway` is shown on slides with a body; on `title`, `section`,
+  `closing` and `blank` it is not, and that is reported.)
+- **Descriptions.** `alt` describes a picture, chart, table or shape, in
+  up to 2000 characters; a longer one is cut, and that is reported. A
+  picture without `alt` gets a warning; `"alt": ""`, or one of spaces
+  only, says that it is decoration and is to be skipped. A shape or text
+  box without words and without `alt` is marked as decoration, and so is
+  every line; a shape with text needs no description. A chart or a table
+  is never decoration: a chart without `alt` is described by its kind and
+  the names of its series, a table is read cell by cell.
 - **Tables** say which row is the header. A table without `header` gets the
   warning "the table has no header row".
 - **Language.** `lang` of the presentation is written on every piece of
-  text, and `lang` on a span on that span, so that the right voice reads it
-  and the spelling check uses the right dictionary.
-
+  text of the slides and the notes, and `lang` on a span on that span, so
+  that the right voice reads it and the spelling check uses the right
+  dictionary. A chart names the language once for all its text. Without
+  `lang` nothing is said about the language, and the reader takes its own.
 - **Contrast.** Text that stands out too little from what is behind it
   gets a warning (4.5 to 1, or 3 to 1 for large text).
 

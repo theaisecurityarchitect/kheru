@@ -107,7 +107,9 @@ fn what_is_wrong_with_a_comment_is_said() {
             {"comment": "a", "author": "two\nlines"},
             {"comment": "a", "initials": "ABCDEFGHIJ"},
             {"comment": "a", "date": "2026-02-30"},
-            {"comment": "a", "replies": [{"comment": "b", "date": "soon"}]}
+            {"comment": "a", "replies": [{"comment": "b", "date": "soon"}]},
+            {"comment": "a", "author": "Eve\u202eecarG"},
+            {"comment": "a", "date": "1899-12-31"}
         ]}]}"#,
         &Assets::new(),
     );
@@ -118,10 +120,13 @@ fn what_is_wrong_with_a_comment_is_said() {
         "/slides/0/comments/2/initials",
         "/slides/0/comments/3/date",
         "/slides/0/comments/4/replies/0/date",
+        "/slides/0/comments/5/author",
+        "/slides/0/comments/6/date",
     ] {
         assert!(paths.contains(&wanted), "{wanted} is missing in {p:?}");
     }
-    assert_eq!(p.len(), 5, "{p:?}");
+    assert_eq!(p.len(), 7, "{p:?}");
+    assert!(p[6].hint.as_deref().unwrap().contains("1900"), "{p:?}");
     let p = problems(
         r#"{"kheru": 1, "slides": [{"title": "x", "comments": [{"author": "x"}, 7]}]}"#,
         &Assets::new(),
@@ -129,11 +134,15 @@ fn what_is_wrong_with_a_comment_is_said() {
     assert_eq!(p[0].path, "/slides/0/comments/0");
     assert_eq!(p[1].path, "/slides/0/comments/1");
     // What cannot stand in a file is left out of the text.
+    // Every way to end a line is a line end.
     let out = make(
-        "{\"kheru\": 1, \"slides\": [{\"title\": \"x\", \"comments\": [\"a\\u0000b\\u000bc\\ufffe\"]}]}",
+        "{\"kheru\": 1, \"slides\": [{\"title\": \"x\", \"comments\": [\"a\\u0000b\\u000bc\\ufffe\", \"1\\r\\n2\\r3\\n4\"]}]}",
         &Assets::new(),
     );
-    sound(&out.pptx);
+    let pkg = sound(&out.pptx);
+    let one = comments(&pkg, "/ppt/slides/slide1.xml").unwrap();
+    assert!(one.contains("<p:text>abc</p:text>"), "{one}");
+    assert!(one.contains("<p:text>1\n2\n3\n4</p:text>"), "{one}");
 }
 
 #[test]
@@ -148,6 +157,28 @@ fn comments_are_limited() {
         ..Limits::default()
     };
     let err = render(json.as_bytes(), &Assets::new(), &limits).unwrap_err();
+    assert!(
+        err.problems[0].message.contains("more than 20 comments"),
+        "{err}"
+    );
+    // Answers count, and so do comments added to a file.
+    let answers = [r#"{"comment": "r"}"#; 10].join(",");
+    let json = format!(
+        r#"{{"kheru": 1, "slides": [{{"title": "x", "comments": [
+        {{"comment": "c", "replies": [{answers}]}}, {{"comment": "d", "replies": [{answers}]}}]}}]}}"#
+    );
+    let err = render(json.as_bytes(), &Assets::new(), &limits).unwrap_err();
+    assert!(
+        err.problems[0].message.contains("more than 20 comments"),
+        "{err}"
+    );
+    let mut assets = Assets::new();
+    assets.insert("deck.pptx".into(), make(DECK, &Assets::new()).pptx);
+    let json = format!(
+        r#"{{"kheru": 1, "edit": "deck.pptx", "changes": [{{"slide": 2, "comments": [{}]}}]}}"#,
+        many.join(",")
+    );
+    let err = render(json.as_bytes(), &assets, &limits).unwrap_err();
     assert!(
         err.problems[0].message.contains("more than 20 comments"),
         "{err}"
@@ -182,12 +213,17 @@ fn comments_are_added_to_a_file_and_those_it_has_stay() {
     let pkg = sound(&out.pptx);
     let one = comments(&pkg, "/ppt/slides/slide1.xml").unwrap();
     assert!(one.contains("Is ten enough?") && one.contains("Budget?"));
-    // Grace Hopper had written two comments; this is her third.
+    // Grace Hopper had written two comments; this is her third. Its mark
+    // stands below the one that is in the column of marks already, and
+    // the next one below it.
     assert!(
-        one.contains(r#"authorId="1" idx="3"><p:pos x="80" y="80"/><p:text>One more.</p:text>"#),
+        one.contains(r#"authorId="1" idx="3"><p:pos x="80" y="240"/><p:text>One more.</p:text>"#),
         "{one}"
     );
-    assert!(one.contains("And another."));
+    assert!(
+        one.contains(r#"<p:pos x="80" y="400"/><p:text>And another."#),
+        "{one}"
+    );
     assert_eq!(one.matches("<p:cm ").count(), 6);
     assert!(
         comments(&pkg, "/ppt/slides/slide2.xml")
@@ -256,8 +292,63 @@ fn a_number_is_not_given_twice_when_the_list_of_authors_is_behind() {
     let pkg = sound(&make(json, &assets).pptx);
     let one = comments(&pkg, "/ppt/slides/slide1.xml").unwrap();
     assert!(
-        one.contains(r#"authorId="0" idx="3"><p:pos x="80" y="80"/><p:text>Late."#),
+        one.contains(r#"authorId="0" idx="3"><p:pos x="80" y="240"/><p:text>Late."#),
         "{one}"
+    );
+
+    // The same on a slide other than the one the old comments are on:
+    // Grace Hopper has comment 1 on the first slide and 2 on the third;
+    // the list is made to say she wrote none.
+    let mut pkg = sound(&deck);
+    let list = text(&pkg, "/ppt/commentAuthors.xml").replace(
+        r#"initials="GH" lastIdx="2""#,
+        r#"initials="GH" lastIdx="0""#,
+    );
+    assert!(
+        list.contains(r#"name="Grace Hopper" initials="GH" lastIdx="0""#),
+        "{list}"
+    );
+    pkg.put_xml("/ppt/commentAuthors.xml", &kind, list).unwrap();
+    let mut assets = Assets::new();
+    assets.insert("deck.pptx".into(), pkg.write().unwrap());
+    let json = r#"{"kheru": 1, "edit": "deck.pptx", "changes": [
+        {"slide": 2, "comments": [{"comment": "Elsewhere.", "author": "Grace Hopper"}]}]}"#;
+    let pkg = sound(&make(json, &assets).pptx);
+    let two = comments(&pkg, "/ppt/slides/slide2.xml").unwrap();
+    assert!(two.contains(r#"authorId="1" idx="3">"#), "{two}");
+
+    // A comment names a person the list has lost: the number of that
+    // person is not given to somebody new.
+    let mut pkg = sound(&deck);
+    let list = text(&pkg, "/ppt/commentAuthors.xml");
+    let from = list.find(r#"<p:cmAuthor id="2""#).unwrap();
+    let to = from + list[from..].find("/>").unwrap() + 2;
+    let list = format!("{}{}", &list[..from], &list[to..]);
+    pkg.put_xml("/ppt/commentAuthors.xml", &kind, list).unwrap();
+    let mut assets = Assets::new();
+    assets.insert("deck.pptx".into(), pkg.write().unwrap());
+    let json = r#"{"kheru": 1, "edit": "deck.pptx", "changes": [
+        {"slide": 2, "comments": [{"comment": "Hello.", "author": "Somebody New"}]}]}"#;
+    let pkg = sound(&make(json, &assets).pptx);
+    let list = text(&pkg, "/ppt/commentAuthors.xml");
+    assert!(list.contains(r#"id="3" name="Somebody New""#), "{list}");
+    let two = comments(&pkg, "/ppt/slides/slide2.xml").unwrap();
+    assert!(two.contains(r#"authorId="3" idx="1">"#), "{two}");
+
+    // What is called the list of authors but is something else is refused.
+    let mut pkg = sound(&deck);
+    pkg.put_xml(
+        "/ppt/commentAuthors.xml",
+        &kind,
+        format!(r#"<p:sld xmlns:p="{}"/>"#, ns::P),
+    )
+    .unwrap();
+    let mut assets = Assets::new();
+    assets.insert("deck.pptx".into(), pkg.write().unwrap());
+    let err = render(json.as_bytes(), &assets, &Limits::default()).unwrap_err();
+    assert!(
+        err.to_string().contains("is not a list of the people"),
+        "{err}"
     );
 }
 
@@ -283,9 +374,14 @@ fn newer_comments_in_a_file_are_not_added_to() {
         r#"{"kheru": 1, "edit": "deck.pptx", "changes": [{"slide": 2, "comments": ["More"]}]}"#;
     let p = problems(json, &assets);
     assert_eq!(p[0].path, "/changes/0/comments");
-    // The file itself is taken, and its newer comments stay.
+    // Nor to another slide of such a file: a file holds one kind.
     let json =
         r#"{"kheru": 1, "edit": "deck.pptx", "changes": [{"slide": 1, "comments": ["More"]}]}"#;
+    let p = problems(json, &assets);
+    assert_eq!(p[0].path, "/changes/0/comments");
+    assert!(p[0].message.contains("since 2021"), "{p:?}");
+    // The file itself is taken, and its newer comments stay.
+    let json = r#"{"kheru": 1, "edit": "deck.pptx", "changes": [{"slide": 1, "title": "Other"}]}"#;
     let pkg = sound(&make(json, &assets).pptx);
     assert!(pkg.contains("/ppt/comments/modernComment_100_0.xml"));
 }

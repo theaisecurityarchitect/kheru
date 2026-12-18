@@ -40,6 +40,8 @@ const CT_COMMENT_AUTHORS: &str =
     "application/vnd.openxmlformats-officedocument.presentationml.commentAuthors+xml";
 /// The comments PowerPoint has written since 2021, which are built in
 /// another way.
+/// The content type of the comments PowerPoint writes since 2021.
+pub(crate) const CT_MODERN_COMMENTS: &str = "application/vnd.ms-powerpoint.comments+xml";
 pub(crate) const REL_MODERN_COMMENTS: &str =
     "http://schemas.microsoft.com/office/2018/10/relationships/comments";
 /// The most people a file may name as authors of comments.
@@ -118,20 +120,35 @@ struct Author {
 #[derive(Debug, Default)]
 struct Authors {
     list: Vec<Author>,
+    /// Numbers of people that comments of the file name but its list does
+    /// not: they are not given to anybody else.
+    orphans: std::collections::BTreeSet<u32>,
     /// Whether anything was signed since the list was read.
     used: bool,
 }
 
 impl Authors {
-    /// The list a file holds. What is not a sound entry is passed over.
-    fn read(root: &Element) -> Self {
+    /// The list a file holds. An entry without a number, or with one
+    /// that is taken, is passed over.
+    fn read(root: &Element, name: &str) -> Result<Self, Error> {
+        if !root.is(ns::P, "cmAuthorLst") {
+            return Err(Error::Package(format!(
+                "{name} is not a list of the people who wrote comments"
+            )));
+        }
         let mut list: Vec<Author> = Vec::new();
+        let mut ids = std::collections::BTreeSet::new();
         for e in root.elements().filter(|e| e.is(ns::P, "cmAuthor")) {
             let Some(id) = e.attr("id").and_then(|v| v.parse::<u32>().ok()) else {
                 continue;
             };
-            if list.len() >= MAX_AUTHORS || list.iter().any(|a| a.id == id) {
+            if !ids.insert(id) {
                 continue;
+            }
+            if list.len() >= MAX_AUTHORS {
+                return Err(Error::Package(format!(
+                    "{name} names more than {MAX_AUTHORS} people"
+                )));
             }
             list.push(Author {
                 id,
@@ -141,7 +158,11 @@ impl Authors {
                 known: true,
             });
         }
-        Self { list, used: false }
+        Ok(Self {
+            list,
+            orphans: std::collections::BTreeSet::new(),
+            used: false,
+        })
     }
 
     /// The place of a person in the list, who is added if new.
@@ -154,13 +175,22 @@ impl Authors {
                 "more than {MAX_AUTHORS} people wrote comments"
             )));
         }
-        let id = self
+        // The number after the highest one, or the first free one where
+        // the highest cannot be counted on from.
+        let taken = |id: u32| self.orphans.contains(&id) || self.list.iter().any(|a| a.id == id);
+        let highest = self
             .list
             .iter()
             .map(|a| a.id)
-            .max()
-            .map_or(Some(0), |m| m.checked_add(1))
-            .ok_or_else(|| Error::Package("no number is left for an author".into()))?;
+            .chain(self.orphans.iter().copied())
+            .max();
+        let id = match highest {
+            None => 0,
+            Some(m) if m < i32::MAX as u32 => m + 1,
+            Some(_) => (0..=MAX_AUTHORS as u32 * 2)
+                .find(|id| !taken(*id))
+                .ok_or_else(|| Error::Package("no number is left for an author".into()))?,
+        };
         self.list.push(Author {
             id,
             name: name.to_owned(),
@@ -179,7 +209,12 @@ impl Authors {
             .last
             .checked_add(1)
             .filter(|n| *n < i32::MAX as u32)
-            .ok_or_else(|| Error::Package("no number is left for a comment".into()))?;
+            .ok_or_else(|| {
+                Error::Package(format!(
+                    "the file leaves no number for another comment of {}",
+                    author.name
+                ))
+            })?;
         self.used = true;
         Ok((author.id, author.last))
     }
@@ -187,8 +222,23 @@ impl Authors {
     /// Takes note of a comment that is in the file already, so that no
     /// number is given twice.
     fn seen(&mut self, id: u32, idx: u32) {
-        if let Some(a) = self.list.iter_mut().find(|a| a.id == id) {
-            a.last = a.last.max(idx);
+        match self.list.iter_mut().find(|a| a.id == id) {
+            Some(a) => a.last = a.last.max(idx),
+            None => {
+                if self.orphans.len() < MAX_AUTHORS {
+                    self.orphans.insert(id);
+                }
+            }
+        }
+    }
+
+    /// Takes note of all comments of a list of comments.
+    fn seen_all(&mut self, root: &Element) {
+        for e in root.elements().filter(|e| e.is(ns::P, "cm")) {
+            let number = |key: &str| e.attr(key).and_then(|v| v.parse::<u32>().ok());
+            if let (Some(id), Some(idx)) = (number("authorId"), number("idx")) {
+                self.seen(id, idx);
+            }
         }
     }
 }
@@ -999,12 +1049,6 @@ impl Writer<'_> {
             if !root.is(ns::P, "cmLst") {
                 return Err(Error::Package(format!("{name} is not a list of comments")));
             }
-            for e in root.elements().filter(|e| e.is(ns::P, "cm")) {
-                let number = |key: &str| e.attr(key).and_then(|v| v.parse::<u32>().ok());
-                if let (Some(id), Some(idx)) = (number("authorId"), number("idx")) {
-                    self.authors.seen(id, idx);
-                }
-            }
             // Every new comment names its namespace itself, whatever the
             // old list calls it.
             let mut w = XmlWriter::document();
@@ -1085,7 +1129,8 @@ impl Writer<'_> {
                 .pkg
                 .put_xml(&name, CT_COMMENT_AUTHORS, root.to_document());
         }
-        let name = if self.fresh {
+        // The usual name, unless the file uses it for something else.
+        let name = if self.fresh || !self.pkg.contains("/ppt/commentAuthors.xml") {
             "/ppt/commentAuthors.xml".to_owned()
         } else {
             self.pkg.free_name("/ppt/commentAuthors", ".xml")
@@ -1938,16 +1983,35 @@ fn write_into(
         });
     // The people who wrote the comments the file has. A template has
     // forgotten them by now.
-    let authors = pkg
+    let listed = pkg
         .targets_by_type(pres_name, ns::rel::COMMENT_AUTHORS)
         .into_iter()
         .find(|n| {
             pkg.get(n)
                 .is_some_and(|p| p.content_type == CT_COMMENT_AUTHORS)
-        })
-        .and_then(|n| pkg.xml(&n, limits).ok())
-        .map(|root| Authors::read(&root))
-        .unwrap_or_default();
+        });
+    let mut authors = match listed {
+        Some(name) => Authors::read(&pkg.xml(&name, limits)?, &name)?,
+        None => Authors::default(),
+    };
+    // Every comment of the file is looked at once, so that no number is
+    // given twice, whatever the list says about the last one. This is
+    // needed only when comments are added.
+    let adds = scene.plan.is_some_and(|p| !p.comments.is_empty())
+        || scene.slides.iter().any(|s| !s.comments.is_empty());
+    if adds {
+        let lists: Vec<String> = pkg
+            .parts()
+            .filter(|(_, p)| p.content_type == CT_COMMENTS)
+            .map(|(name, _)| name.to_owned())
+            .collect();
+        for name in lists {
+            in_time(scene)?;
+            if let Ok(root) = pkg.xml(&name, limits) {
+                authors.seen_all(&root);
+            }
+        }
+    }
     let mut wr = Writer {
         scene,
         notes_master: known_master

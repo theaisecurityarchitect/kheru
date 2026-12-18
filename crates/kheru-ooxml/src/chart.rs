@@ -377,6 +377,7 @@ fn merged(base: &RunProps, over: &RunProps) -> RunProps {
         latin: over.latin.clone().or_else(|| base.latin.clone()),
         east_asian: over.east_asian.clone().or_else(|| base.east_asian.clone()),
         complex: over.complex.clone().or_else(|| base.complex.clone()),
+        lang: over.lang.clone().or_else(|| base.lang.clone()),
         ..over.clone()
     }
 }
@@ -991,6 +992,10 @@ impl Chart {
             .attr("xmlns:a", ns::A)
             .attr("xmlns:r", ns::R);
         w.val("c:date1904", 0);
+        // The language of the chart's text, where the look names one.
+        if let Some(lang) = &style.text.lang {
+            w.val("c:lang", lang);
+        }
         w.val("c:roundedCorners", 0);
         w.start("c:chart");
         if let Some(title) = &self.title {

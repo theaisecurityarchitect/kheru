@@ -548,11 +548,15 @@ fn lay_out_raw(
                     format!("\"size\" is not used: the slides have the size of the {whose}"),
                 ));
             }
-            if editing && document.info != model::Info::default() {
+            // The author and the date still sign comments that name nobody.
+            let mut kept = model::Info::default();
+            kept.author.clone_from(&document.info.author);
+            kept.date.clone_from(&document.info.date);
+            if editing && document.info != kept {
                 early.push(Problem::new(
                     "/info",
-                    "\"info\" is not used: the file keeps its title, author and other properties",
-                ));
+                    "\"info\" does not change the file: it keeps its title, author and other properties",
+                ).hint("\"author\" and \"date\" are used to sign comments that name nobody"));
             }
             t.design.clone()
         }

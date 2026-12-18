@@ -61,13 +61,15 @@ fn make(json: &str, data: Option<&Value>) -> kheru::Output {
         .unwrap_or_else(|f| panic!("{f}"))
 }
 
+/// The slides and their notes, as the text of their parts.
 fn slides(pptx: &[u8]) -> String {
     let pkg = sound(pptx);
-    (1..)
-        .map(|n| format!("/ppt/slides/slide{n}.xml"))
-        .take_while(|name| pkg.contains(name))
-        .map(|name| text(&pkg, &name))
-        .collect()
+    let mut names: Vec<&str> = pkg
+        .names()
+        .filter(|n| n.starts_with("/ppt/slides/slide") || n.starts_with("/ppt/notesSlides/"))
+        .collect();
+    names.sort_unstable();
+    names.into_iter().map(|name| text(&pkg, name)).collect()
 }
 
 #[test]
@@ -91,11 +93,53 @@ fn optional_parts_can_be_left_out() {
         let out = make(json, Some(&Value::Object(all)));
         assert_eq!(out.warnings, Vec::new(), "{name}");
         assert!(out.slides < *count, "{name}");
+        let whole = slides(&make(json, None).pptx);
+        let document: Value = serde_json::from_str(json).unwrap();
+        let example = document["data"].as_object().unwrap();
         for part in *optional {
             let out = make(json, Some(&json!({ *part: null })));
             assert_eq!(out.warnings, Vec::new(), "{name} without {part}");
             assert!(out.slides <= *count, "{name} without {part}");
+            // What the part said is gone: the words that only it brought
+            // are on no slide any more.
+            let mut own = Vec::new();
+            words(&example[*part], &mut own);
+            let mut others = Vec::new();
+            for (key, value) in example {
+                if key != part {
+                    words(value, &mut others);
+                }
+            }
+            let left = slides(&out.pptx);
+            let mut looked = 0;
+            for word in own {
+                // As it stands in the file.
+                let told = word.replace('&', "&amp;").replace('<', "&lt;");
+                if whole.contains(&told) && !others.iter().any(|o| o.contains(&word)) {
+                    looked += 1;
+                    // Fewer times than before: a word may also be one
+                    // that Kheru writes itself, such as "On track".
+                    assert!(
+                        left.matches(&told).count() < whole.matches(&told).count(),
+                        "{name} without {part}: {word}"
+                    );
+                }
+            }
+            assert!(
+                looked > 0 || out.slides < *count,
+                "{name} without {part}: nothing shows that it is gone"
+            );
         }
+    }
+}
+
+/// The texts in a value of the data.
+fn words(value: &Value, out: &mut Vec<String>) {
+    match value {
+        Value::String(s) if s.len() > 3 => out.push(s.clone()),
+        Value::Array(a) => a.iter().for_each(|v| words(v, out)),
+        Value::Object(m) => m.values().for_each(|v| words(v, out)),
+        _ => {}
     }
 }
 
@@ -109,6 +153,14 @@ fn language_and_fixed_words_come_from_the_data() {
     assert!(all.contains("Dezember 2026") && !all.contains("December 2026"));
     // A label that is not given keeps its English word.
     assert!(all.contains("Roadmap"));
+    // Every template says in which language its text is.
+    for (name, json, _, _) in TEMPLATES {
+        let all = slides(&make(json, Some(&json!({"lang": "de-DE"}))).pptx);
+        assert!(
+            all.contains(r#"lang="de-DE""#) && !all.contains(r#"lang="en"#),
+            "{name}"
+        );
+    }
     // Every fixed word of every template can be replaced: with all labels
     // given, none of the defaults is left.
     for (name, json, _, _) in TEMPLATES {
