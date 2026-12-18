@@ -1,0 +1,105 @@
+{
+  "kheru": 1,
+  "lang": "{{lang}}",
+  "theme": "slate",
+  "info": {"title": "{{title}} – {{period}}", "author": "{{organisation}}", "date": "{{date}}"},
+  "footer": {"text": "{{organisation}} · {{title}} {{period}}", "number": true},
+  "data": {
+    "lang": "en-GB",
+    "title": "Business report",
+    "organisation": "Hallberg Logistics",
+    "period": "Q4 2026",
+    "date": "2026-12-18",
+    "summary": {
+      "headline": "A strong quarter, carried by the new northern hub",
+      "points": [
+        "Revenue grew by 9 % against the same quarter last year",
+        "The hub in Gothenburg reached its planned volume two months early",
+        "Fuel cost per kilometre fell after the fleet renewal",
+        "Staff turnover in the south stays above target"]
+    },
+    "figures": [
+      {"value": "48.6 M€", "label": "revenue", "detail": "+9 % year on year", "trend": "up", "state": "good"},
+      {"value": "6.1 M€", "label": "operating profit", "detail": "margin 12.6 %", "trend": "up", "state": "good"},
+      {"value": "96.2 %", "label": "on-time delivery", "detail": "target 97 %", "trend": "flat", "state": "warning"},
+      {"value": "11.4 %", "label": "staff turnover", "detail": "target below 9 %", "trend": "up", "state": "bad"}],
+    "sections": [
+      {"title": "Revenue by region",
+       "points": ["The north overtakes the west for the first time", "The south holds its level despite two lost contracts"],
+       "chart": {"kind": "column", "unit": "Million €", "format": "0.0",
+                 "categories": ["North", "West", "South", "East"],
+                 "series": [{"name": "Q4 2025", "values": [10.8, 14.1, 11.9, 7.8]},
+                            {"name": "Q4 2026", "values": [14.9, 14.3, 11.7, 7.7]}]},
+       "takeaway": "Growth comes from the north; the other regions are flat."},
+      {"title": "Cost per kilometre",
+       "points": ["New trucks use 14 % less fuel", "Maintenance cost fell with the younger fleet", "Toll charges rose in two countries"],
+       "chart": {"kind": "line", "unit": "€ per km", "format": "0.00",
+                 "categories": ["Q1", "Q2", "Q3", "Q4"],
+                 "series": [{"name": "2025", "values": [1.42, 1.44, 1.41, 1.43]},
+                            {"name": "2026", "values": [1.39, 1.35, 1.31, 1.28]}]},
+       "takeaway": "The fleet renewal pays back faster than planned."},
+      {"title": "Results by business unit",
+       "table": {"header": ["Unit", "Revenue", "Profit", "Margin"],
+                 "rows": [["Road freight", "29.4", "3.9", "13.3 %"],
+                          ["Warehousing", "12.8", "1.7", "13.3 %"],
+                          ["Customs services", "6.4", "0.5", "7.8 %"]],
+                 "total": ["Total (M€)", "48.6", "6.1", "12.6 %"]},
+       "takeaway": "Customs services stay below the margin of the group."}
+    ],
+    "outlook": {
+      "chances": ["Second hub in Malmö opens in March", "Two tenders with retail chains are decided in January"],
+      "risks": ["Driver shortage in the south", "Toll increases announced for 2027"]
+    },
+    "next_steps": ["Decide on the Malmö staffing plan", "Start the retention programme in the south", "Renegotiate the customs software contract"],
+    "contact": "controlling@hallberg.example"
+  },
+  "slides": [
+    {"layout": "title", "title": "{{title}} {{period}}", "subtitle": "{{organisation}} · {{ date | date:long }}"},
+    {"title": "{{ labels.contents | default:'Contents' }}", "content": {"type": "enum", "items": [
+      "{{ labels.summary | default:'Summary' }}",
+      {"type": "if", "test": "figures", "content": ["{{ labels.figures | default:'Key figures' }}"]},
+      {"type": "each", "in": "sections", "as": "s", "content": ["{{s.title}}"]},
+      {"type": "if", "test": "outlook", "content": ["{{ labels.outlook | default:'Outlook' }}"]},
+      {"type": "if", "test": "next_steps", "content": ["{{ labels.next_steps | default:'Next steps' }}"]}]}},
+    {"title": "{{ labels.summary | default:'Summary' }}", "bullets": "{{summary.points}}", "takeaway": "{{ summary.headline | default:'' }}"},
+    {"type": "if", "test": "figures", "content": [
+      {"title": "{{ labels.figures | default:'Key figures' }}", "numbers": [
+        {"type": "each", "in": "figures", "as": "f", "content": [
+          {"value": "{{f.value}}", "label": "{{f.label}}", "detail": "{{ f.detail | default:'' }}",
+           "trend": "{{ f.trend | default:'none' }}", "state": "{{ f.state | default:'neutral' }}"}]}]}]},
+    {"type": "each", "in": "sections", "as": "s", "content": [
+      {"type": "if", "test": "s.chart", "content": [
+        {"type": "if", "test": "s.points", "content": [
+          {"title": "{{s.title}}", "layout": "two_columns",
+           "left": {"type": "list", "items": "{{s.points}}"},
+           "right": {"type": "chart", "kind": "{{s.chart.kind}}", "categories": "{{s.chart.categories}}",
+             "series": [{"type": "each", "in": "s.chart.series", "as": "line", "content": [
+               {"name": "{{line.name}}", "values": "{{line.values}}"}]}],
+             "format": "{{ s.chart.format | default:'General' }}",
+             "y_axis": {"title": "{{ s.chart.unit | default:'' }}"}},
+           "takeaway": "{{ s.takeaway | default:'' }}"}],
+         "else": [
+          {"title": "{{s.title}}",
+           "chart": {"kind": "{{s.chart.kind}}", "categories": "{{s.chart.categories}}",
+             "series": [{"type": "each", "in": "s.chart.series", "as": "line", "content": [
+               {"name": "{{line.name}}", "values": "{{line.values}}"}]}],
+             "format": "{{ s.chart.format | default:'General' }}",
+             "y_axis": {"title": "{{ s.chart.unit | default:'' }}"}},
+           "takeaway": "{{ s.takeaway | default:'' }}"}]}]},
+      {"type": "if", "test": "s.table", "content": [
+        {"title": "{{s.title}}",
+         "table": {"header": ["{{s.table.header}}"], "rows": "{{s.table.rows}}",
+           "footer": [{"type": "if", "test": "s.table.total", "content": ["{{s.table.total}}"]}],
+           "column_align": ["left", "right"]},
+         "takeaway": "{{ s.takeaway | default:'' }}"}]},
+      {"type": "if", "test": "not s.chart and not s.table", "content": [
+        {"title": "{{s.title}}", "bullets": "{{s.points}}", "takeaway": "{{ s.takeaway | default:'' }}"}]}
+    ]},
+    {"type": "if", "test": "outlook", "content": [
+      {"title": "{{ labels.outlook | default:'Outlook' }}", "layout": "comparison", "left_title": "{{ labels.chances | default:'Chances' }}", "right_title": "{{ labels.risks | default:'Risks' }}",
+       "left": "{{outlook.chances}}", "right": "{{outlook.risks}}"}]},
+    {"type": "if", "test": "next_steps", "content": [
+      {"title": "{{ labels.next_steps | default:'Next steps' }}", "content": {"type": "enum", "items": "{{next_steps}}"}}]},
+    {"layout": "closing", "title": "{{ labels.thanks | default:'Thank you' }}", "subtitle": "{{ contact | default:'' }}"}
+  ]
+}

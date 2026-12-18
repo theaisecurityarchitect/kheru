@@ -12,7 +12,7 @@ brackets say how far an open item is.
       (done: limits for size, depth, counts, pictures, charts, the written file and time, each with a test that reaches it; tests that damage the examples and a template at random; two independent reviews, the second of reading and changing foreign files, whose findings are fixed and tested (`tests/foreign.rs`). Open: fuzzing with a fuzzer)
 - [x] The same input gives the same bytes
 - [ ] Files open without a repair message in PowerPoint, LibreOffice and Keynote
-      (done: the examples open in PowerPoint for Mac, checked by hand with `tools/powerpoint.sh`. Open: LibreOffice, Keynote, a check that runs by itself)
+      (done: the examples open in PowerPoint for Mac, checked by hand with `tools/powerpoint.sh`. Open: LibreOffice, which is not installed here; Keynote, which did not answer to a script on its first start and has to be started once by hand; a check that runs by itself)
 - [x] Crate `kheru-ooxml`, shared with Hieratic: ZIP container, relationships, content types, themes, drawings, charts
 
 ## 2. Design
@@ -49,7 +49,8 @@ brackets say how far an open item is.
       (`data`, `let`, `each`, `if`, components, formats by language, data from outside with `--data`; in a file that is changed, `fill` fills placeholders in the text of its slides. Looked at in PowerPoint with `examples/regions.json`. Not yet: repeating a slide of an existing file for every entry of a list)
 - [x] Change an existing PPTX by JSON instructions and leave everything else in it untouched
       (text, pictures, notes, hiding, removing, moving and adding slides; checked by hand with two files saved by PowerPoint for Mac. Not yet: the data of charts, rows and columns of tables, text in diagrams)
-- [ ] Good own templates: pitch, report, project status, training, company introduction
+- [x] Good own templates: pitch, report, project status, training, company introduction
+      (`templates/`, each with example data, optional parts, and fixed words and language that the data can set; looked at in PowerPoint)
 
 ## 6. Quality
 - [ ] Accessibility: titles, reading order, alternative text, language

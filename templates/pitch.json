@@ -1,0 +1,112 @@
+{
+  "kheru": 1,
+  "lang": "{{lang}}",
+  "theme": "midnight",
+  "info": {"title": "{{company}} – {{round}}", "author": "{{company}}", "date": "{{date}}"},
+  "footer": {"text": "{{company}} · {{ labels.confidential | default:'Confidential' }}", "number": true},
+  "data": {
+    "lang": "en-US",
+    "company": "Northwind Energy",
+    "claim": "Heat pumps that pay for themselves",
+    "round": "Seed round",
+    "date": "2026-12-18",
+    "problem": {
+      "points": [
+        "Small factories burn gas for process heat below 150 °C",
+        "Energy is their second largest cost, and it moves with the gas price",
+        "Planning an industrial heat pump takes nine months",
+        "Most owners give up before the first offer arrives"],
+      "summary": "The technology is ready. The way to buy it is not."
+    },
+    "solution": {
+      "title": "Our answer: a heat pump in six weeks",
+      "what": ["Measure the plant with clip-on sensors in one day", "Size the system automatically from the data", "Deliver a pre-built module on a truck"],
+      "gain": ["A fixed price before signing", "40 % lower heat cost from the first month", "One contract for hardware, service and monitoring"]
+    },
+    "traction": {
+      "title": "Traction after 18 months",
+      "figures": [
+        {"value": "31", "label": "plants running", "detail": "12 a year ago", "trend": "up", "state": "good"},
+        {"value": "4.2 M€", "label": "revenue 2026", "detail": "+160 % year on year", "trend": "up", "state": "good"},
+        {"value": "38 %", "label": "gross margin", "detail": "target 45 % in 2027", "trend": "flat"},
+        {"value": "0", "label": "customers lost", "detail": "since the first delivery", "state": "good"}]
+    },
+    "revenue": {
+      "title": "Revenue is growing with every quarter",
+      "unit": "Million €",
+      "periods": ["Q1 25", "Q2 25", "Q3 25", "Q4 25", "Q1 26", "Q2 26", "Q3 26", "Q4 26"],
+      "streams": [
+        {"name": "Hardware", "values": [0.1, 0.2, 0.3, 0.4, 0.5, 0.7, 0.9, 1.2]},
+        {"name": "Service", "values": [0.0, 0.02, 0.05, 0.08, 0.12, 0.18, 0.25, 0.35]}],
+      "summary": "Service revenue repeats every year and already covers a fifth of our costs."
+    },
+    "market": {
+      "title": "A market that has to change",
+      "chart_title": "Process heat in Europe by source",
+      "segments": ["Gas", "Oil", "Coal", "Electric", "Other"],
+      "shares": [52, 14, 11, 15, 8],
+      "points": ["190,000 plants in our temperature range", "Carbon price doubles by 2030", "Subsidies cover up to 40 % of the investment"],
+      "size": "Reachable market: 11 bn € a year"
+    },
+    "roadmap": [
+      {"when": "2025", "title": "First plant", "text": "Pilot with a dairy in Bavaria", "state": "done"},
+      {"when": "2026", "title": "Series product", "text": "31 plants, one module design", "state": "done"},
+      {"when": "2027", "title": "Second country", "text": "Austria and the Netherlands", "state": "active"},
+      {"when": "2028", "title": "200 plants a year", "text": "Own assembly line", "state": "planned"}],
+    "team": [
+      {"name": "Mara Lindqvist", "role": "CEO", "text": "Built two energy service companies"},
+      {"name": "Jonas Behrendt", "role": "CTO", "text": "15 years of heat pump design"},
+      {"name": "Aylin Demir", "role": "Sales", "text": "Sold plant equipment across Europe"},
+      {"name": "Tom Okafor", "role": "Operations", "text": "Ran logistics for a wind turbine maker"}],
+    "quote": {"text": "We signed in March and switched off the gas boiler in May. I did not think that was possible.", "by": "Helga Brandt", "role": "Owner, Brandt Dairy"},
+    "ask": {
+      "raise": ["3.5 M€ seed round", "18 months of runway", "Lead investor with industrial reach"],
+      "deliver_by": "2028",
+      "deliver": ["120 plants a year", "Gross margin of 45 %", "Break-even on operations"]
+    },
+    "contact": "mara@northwind.example · northwind.example"
+  },
+  "slides": [
+    {"layout": "title", "title": "{{claim}}", "subtitle": "{{round}} · {{ date | date:'MMMM YYYY' }}"},
+    {"title": "{{ labels.problem | default:'The problem' }}", "bullets": "{{problem.points}}", "takeaway": "{{ problem.summary | default:'' }}"},
+    {"title": "{{solution.title}}", "layout": "two_columns",
+     "left": [{"type": "heading", "text": "{{ labels.what_we_do | default:'What we do' }}"}, {"type": "list", "items": "{{solution.what}}"}],
+     "right": [{"type": "heading", "text": "{{ labels.customer_gets | default:'What the customer gets' }}"}, {"type": "list", "items": "{{solution.gain}}"}]},
+    {"type": "if", "test": "traction", "content": [
+      {"title": "{{traction.title}}", "numbers": [
+        {"type": "each", "in": "traction.figures", "as": "f", "content": [
+          {"value": "{{f.value}}", "label": "{{f.label}}", "detail": "{{ f.detail | default:'' }}",
+           "trend": "{{ f.trend | default:'none' }}", "state": "{{ f.state | default:'neutral' }}"}]}]}]},
+    {"type": "if", "test": "revenue", "content": [
+      {"title": "{{revenue.title}}",
+       "chart": {"kind": "column", "categories": "{{revenue.periods}}",
+         "series": [{"type": "each", "in": "revenue.streams", "as": "s", "content": [
+           {"name": "{{s.name}}", "values": "{{s.values}}"}]}],
+         "stacking": "stacked", "format": "0.0", "y_axis": {"title": "{{ revenue.unit | default:'' }}"}},
+       "takeaway": "{{ revenue.summary | default:'' }}"}]},
+    {"type": "if", "test": "market", "content": [
+      {"title": "{{market.title}}", "layout": "two_columns",
+       "left": {"type": "chart", "kind": "doughnut", "title": "{{ market.chart_title | default:'' }}",
+         "categories": "{{market.segments}}",
+         "series": [{"name": "{{ labels.share | default:'Share' }}", "values": "{{market.shares}}"}], "labels": {"percent": true, "value": false}},
+       "right": [{"type": "list", "items": "{{market.points}}"},
+         {"type": "if", "test": "market.size", "content": [
+           {"type": "paragraph", "text": "{{market.size}}", "weight": "bold", "color": "accent1"}]}]}]},
+    {"type": "if", "test": "roadmap", "content": [
+      {"title": "{{ labels.roadmap | default:'Roadmap' }}", "timeline": [
+        {"type": "each", "in": "roadmap", "as": "m", "content": [
+          {"when": "{{m.when}}", "title": "{{m.title}}", "text": "{{ m.text | default:'' }}",
+           "state": "{{ m.state | default:'planned' }}"}]}]}]},
+    {"type": "if", "test": "team", "content": [
+      {"title": "{{ labels.team | default:'The team' }}", "team": [
+        {"type": "each", "in": "team", "as": "p", "content": [
+          {"name": "{{p.name}}", "role": "{{ p.role | default:'' }}", "text": "{{ p.text | default:'' }}"}]}]}]},
+    {"type": "if", "test": "quote", "content": [
+      {"layout": "quote", "title": "{{ labels.customer_view | default:\"A customer's view\" }}",
+       "quote": {"text": "{{quote.text}}", "by": "{{quote.by}}", "role": "{{ quote.role | default:'' }}"}}]},
+    {"title": "{{ labels.ask | default:'What we ask for' }}", "layout": "comparison",
+     "left_title": "{{ labels.raise | default:'We raise' }}", "right_title": "{{ labels.deliver_by | default:'We deliver by' }} {{ask.deliver_by}}",
+     "left": "{{ask.raise}}", "right": "{{ask.deliver}}"},
+    {"layout": "closing", "title": "{{ labels.thanks | default:'Thank you' }}", "subtitle": "{{contact}}"}
+  ]
+}

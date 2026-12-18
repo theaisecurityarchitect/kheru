@@ -1960,9 +1960,29 @@ pub fn is_template(doc: &Map<String, Value>) -> bool {
     doc.contains_key("data") || doc.contains_key("components") || doc.contains_key("let")
 }
 
-/// The language and the region of a document, from a code such as "de-CH".
-fn language(doc: &Map<String, Value>) -> (&str, Option<&str>) {
-    let code = doc.get("lang").and_then(Value::as_str).unwrap_or("en");
+/// The language code of a document: written out, or one text of the
+/// data, as in `"lang": "{{lang}}"`. Numbers and dates are written as the
+/// language asks, so it is known before anything is filled in; that is
+/// why it cannot be calculated.
+fn language_code<'d>(doc: &'d Map<String, Value>, data: &'d Map<String, Value>) -> Option<&'d str> {
+    let Some(code) = doc.get("lang").and_then(Value::as_str) else {
+        return Some("en");
+    };
+    if !code.contains("{{") {
+        return Some(code);
+    }
+    let name = code
+        .strip_prefix("{{")
+        .and_then(|rest| rest.strip_suffix("}}"))
+        .map(str::trim)
+        .filter(|name| is_name(name))?;
+    data.get(name)
+        .and_then(Value::as_str)
+        .filter(|code| !code.contains("{{"))
+}
+
+/// The language and the region of a code such as "de-CH".
+fn language(code: &str) -> (&str, Option<&str>) {
     let mut parts = code.split(['-', '_']);
     let lang = parts.next().unwrap_or("en");
     // In "de-Latn-CH" the region is the part of two letters.
@@ -2031,23 +2051,22 @@ pub fn scope(
             None
         }
     };
-    // Numbers and dates are written as the language asks, so the language
-    // is known before anything is filled in.
-    if doc
-        .get("lang")
-        .and_then(Value::as_str)
-        .is_some_and(|l| l.contains("{{"))
-    {
+    let code = language_code(doc, &merged).map(str::to_owned);
+    if code.is_none() {
         problems.push(Problem {
             path: "/lang".into(),
-            message: "the language cannot come from the data".into(),
-            hint: Some("write it as it is, for example \"lang\": \"de\"".into()),
+            message: "the language cannot be calculated".into(),
+            hint: Some(
+                "write it out, as in \"lang\": \"de\", or name one text of the data, as in \"lang\": \"{{lang}}\""
+                    .into(),
+            ),
         });
     }
     if !problems.is_empty() {
         return Err(problems);
     }
-    let (lang, region) = language(doc);
+    let code = code.unwrap_or_default();
+    let (lang, region) = language(&code);
     let mut work = 0;
     // Calculated values join the data, one after the other.
     match doc.get("let") {
@@ -2134,7 +2153,8 @@ pub fn expand_with_values(
         Some(Value::Object(o)) => Some(o),
         _ => None,
     };
-    let (lang, region) = language(doc);
+    let code = language_code(doc, &merged).unwrap_or("en").to_owned();
+    let (lang, region) = language(&code);
     let data = Value::Object(merged);
     let mut expander = Expander::new(&data, components, Locale::of(lang, region), limits);
     expander.work = work;
@@ -2172,9 +2192,6 @@ pub fn texts(
     // character in front makes it text, formatted as in a sentence.
     const MARK: char = '\u{1}';
     let mut doc = Map::new();
-    if let Some(lang) = lang {
-        doc.insert("lang".into(), Value::String(lang.to_owned()));
-    }
     doc.insert(
         "texts".into(),
         Value::Array(
@@ -2184,7 +2201,7 @@ pub fn texts(
                 .collect(),
         ),
     );
-    let (lang, region) = language(&doc);
+    let (lang, region) = language(lang.unwrap_or("en"));
     let mut expander = Expander::new(values, None, Locale::of(lang, region), limits);
     expander.work = *work;
     let filled = match doc.get("texts") {

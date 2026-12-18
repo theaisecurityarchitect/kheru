@@ -167,6 +167,20 @@ true}` among the changes fills them. Data gives values, never parts of a
 presentation, and filling is limited in size and work.
 See [the format](docs/FORMAT.md#data) and `examples/regions.json`.
 
+## Templates that come with Kheru
+
+`templates/` holds five presentations to fill with your own data: a pitch,
+a business report, a project status, a training course and a company
+introduction. Each renders as it is, with example data; `--data` lays your
+data over it, a part set to `null` is left out with its slide, and `lang`
+and `labels` put it into another language:
+
+```sh
+kheru render templates/report.json --data q4.json -o report.pptx
+```
+
+[templates/README.md](templates/README.md) lists what each one takes.
+
 ## As a library
 
 ```rust
@@ -186,3 +200,6 @@ the folder of the JSON file, or from `--assets`, and never from outside it.
 `tools/preview.sh` renders every slide as a PNG with Quick Look, which is
 quick but draws charts poorly. `tools/powerpoint.sh` lets PowerPoint for Mac
 open a file and save it as PDF and PNGs: the test that counts.
+`tools/sheet.js` puts those PNGs on one sheet, to see a whole deck at
+once; `tools/resave.sh` lets PowerPoint save a file again, which shows
+what it understood of things a PDF does not show, such as comments.

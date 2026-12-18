@@ -342,8 +342,8 @@ by entry (`items.*.qty * items.*.price`). Functions: `sum`, `avg`, `min`,
 `max`, `count`, `round(value, places)`, `abs`, `join(list, ', ')`.
 
 **Formats** follow the language of the presentation (`lang`, also with a
-region as in `de-CH`). The language is written out; it cannot come from
-the data.
+region as in `de-CH`). The language is written out, or it is one text of
+the data, as in `"lang": "{{lang}}"`; it cannot be calculated.
 
 | Format | `en` | `de` |
 |---|---|---|

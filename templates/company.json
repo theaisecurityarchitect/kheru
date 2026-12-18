@@ -1,0 +1,79 @@
+{
+  "kheru": 1,
+  "lang": "{{lang}}",
+  "theme": "ember",
+  "info": {"title": "{{company}} – {{ labels.introduction | default:'Company introduction' }}", "author": "{{company}}", "date": "{{date}}"},
+  "footer": {"text": "{{company}}", "number": true},
+  "data": {
+    "lang": "en-GB",
+    "company": "Tessaro Precision",
+    "claim": "Parts that fit, every time",
+    "date": "2026-12-18",
+    "about": {
+      "title": "Who we are",
+      "text": "Tessaro makes turned and milled metal parts for medical devices and measuring instruments. We are a family company in the third generation.",
+      "points": ["Founded in 1961 in Brescia", "Owner-managed, 340 people", "Certified to ISO 13485 and ISO 9001"]
+    },
+    "facts": [
+      {"value": "340", "label": "employees", "detail": "28 apprentices"},
+      {"value": "62 M€", "label": "revenue 2026", "detail": "+7 % on 2025", "trend": "up", "state": "good"},
+      {"value": "31", "label": "countries served"},
+      {"value": "12 ppm", "label": "defect rate", "detail": "parts per million", "state": "good"}],
+    "history": [
+      {"when": "1961", "title": "Workshop opens", "text": "Three lathes in a garage"},
+      {"when": "1987", "title": "First CNC machine"},
+      {"when": "2004", "title": "Medical certification", "text": "ISO 13485"},
+      {"when": "2019", "title": "Second plant", "text": "Clean-room assembly"},
+      {"when": "2026", "title": "Fully automated line", "text": "Lights-out production at night"}],
+    "offer": [
+      {"kicker": "Turning", "title": "Parts from 0.5 to 65 mm", "text": "Swiss-type lathes for long, thin parts with tolerances of two microns."},
+      {"kicker": "Milling", "title": "Five axes, one clamping", "text": "Complex housings in titanium, steel and aluminium."},
+      {"kicker": "Assembly", "title": "Clean room class 7", "text": "Cleaning, assembly and packaging ready for the operating theatre."},
+      {"kicker": "Engineering", "title": "Design for manufacture", "text": "Our engineers review your drawing before the first chip is cut."}],
+    "markets": {
+      "title": "Where our parts go",
+      "segments": ["Medical devices", "Measuring instruments", "Aerospace", "Other"],
+      "shares": [54, 27, 12, 7],
+      "points": ["Nine of the ten largest makers of surgical instruments buy from us", "Long contracts: the average customer has been with us for 14 years"]
+    },
+    "quote": {"text": "In eleven years Tessaro has not delivered one part late. That is why we design new products with them from the first day.", "by": "Dr. Ingrid Solheim", "role": "Head of purchasing, Nordmed"},
+    "team": [
+      {"name": "Chiara Tessaro", "role": "Managing director", "text": "Third generation, mechanical engineer"},
+      {"name": "Luca Ferri", "role": "Production", "text": "With the company since 1998"},
+      {"name": "Amara Nwosu", "role": "Quality", "text": "Came from a medical device maker"},
+      {"name": "Stefan Keller", "role": "Sales", "text": "Speaks five languages"}],
+    "contact": {"line": "sales@tessaro.example · +39 030 5550100", "address": "Via dell'Industria 12, 25100 Brescia, Italy"}
+  },
+  "slides": [
+    {"layout": "title", "title": "{{company}}", "subtitle": "{{ claim | default:'' }}"},
+    {"title": "{{ about.title | default:'Who we are' }}", "layout": "two_columns",
+     "left": "{{about.text}}",
+     "right": {"type": "list", "items": "{{about.points}}"}},
+    {"type": "if", "test": "facts", "content": [
+      {"title": "{{company}} {{ labels.in_figures | default:'in figures' }}", "numbers": [
+        {"type": "each", "in": "facts", "as": "f", "content": [
+          {"value": "{{f.value}}", "label": "{{f.label}}", "detail": "{{ f.detail | default:'' }}",
+           "trend": "{{ f.trend | default:'none' }}", "state": "{{ f.state | default:'neutral' }}"}]}]}]},
+    {"type": "if", "test": "history", "content": [
+      {"title": "{{ labels.history | default:'Our history' }}", "timeline": [
+        {"type": "each", "in": "history", "as": "h", "content": [
+          {"when": "{{h.when}}", "title": "{{h.title}}", "text": "{{ h.text | default:'' }}", "state": "{{ h.state | default:'done' }}"}]}]}]},
+    {"type": "if", "test": "offer", "content": [
+      {"title": "{{ labels.offer | default:'What we do' }}", "content": {"type": "cards", "items": [
+        {"type": "each", "in": "offer", "as": "o", "content": [
+          {"kicker": "{{ o.kicker | default:'' }}", "title": "{{o.title}}", "text": "{{ o.text | default:'' }}"}]}]}}]},
+    {"type": "if", "test": "markets", "content": [
+      {"title": "{{markets.title}}", "layout": "two_columns",
+       "left": {"type": "chart", "kind": "doughnut", "categories": "{{markets.segments}}",
+         "series": [{"name": "{{ labels.share | default:'Share' }}", "values": "{{markets.shares}}"}], "labels": {"percent": true, "value": false}},
+       "right": {"type": "list", "items": "{{markets.points}}"}}]},
+    {"type": "if", "test": "quote", "content": [
+      {"layout": "quote", "title": "{{ labels.customers | default:'What customers say' }}",
+       "quote": {"text": "{{quote.text}}", "by": "{{quote.by}}", "role": "{{ quote.role | default:'' }}"}}]},
+    {"type": "if", "test": "team", "content": [
+      {"title": "{{ labels.team | default:'The people you work with' }}", "team": [
+        {"type": "each", "in": "team", "as": "p", "content": [
+          {"name": "{{p.name}}", "role": "{{ p.role | default:'' }}", "text": "{{ p.text | default:'' }}"}]}]}]},
+    {"layout": "closing", "title": "{{ labels.contact | default:'Let us talk' }}", "subtitle": "{{contact.line}}", "notes": "{{ contact.address | default:'' }}"}
+  ]
+}

@@ -1,0 +1,97 @@
+{
+  "kheru": 1,
+  "lang": "{{lang}}",
+  "theme": "kheru",
+  "info": {"title": "{{project}} – {{ labels.status_word | default:'Status' }} {{period}}", "author": "{{ author | default:'Project office' }}", "date": "{{date}}"},
+  "footer": {"text": "{{project}} · {{audience}}", "date": "{{ date | date:long }}", "number": true},
+  "data": {
+    "lang": "en-GB",
+    "project": "Project Atlas",
+    "period": "December 2026",
+    "date": "2026-12-18",
+    "audience": "Steering committee",
+    "status": [
+      {"label": "Schedule", "state": "warning", "text": "Go-live moves from 1 March to 15 March; data migration needs a second test run"},
+      {"label": "Budget", "state": "good", "text": "1.84 of 2.40 M€ spent, forecast 2.35 M€"},
+      {"label": "Scope", "state": "good", "text": "All 42 must-have requirements are built"},
+      {"label": "Quality", "state": "bad", "text": "17 open defects of class A, target is zero before the freeze", "badge": "Critical"},
+      {"label": "Team", "state": "good", "text": "Fully staffed; two new testers started in November"}],
+    "headline": "Decision needed today: accept the new go-live date.",
+    "figures": [
+      {"value": "78 %", "label": "work completed", "detail": "+9 points since November", "trend": "up", "state": "good"},
+      {"value": "1.84 M€", "label": "spent of 2.40 M€", "detail": "77 % of budget", "trend": "flat"},
+      {"value": "17", "label": "class A defects", "detail": "+5 since November", "trend": "up", "state": "bad"},
+      {"value": "14 days", "label": "delay", "detail": "new go-live 15 March", "state": "warning"}],
+    "milestones": [
+      {"when": "Jun 2026", "title": "Design approved", "state": "done"},
+      {"when": "Oct 2026", "title": "Build complete", "state": "done"},
+      {"when": "Jan 2027", "title": "Second migration test", "text": "Added after the first run", "state": "active"},
+      {"when": "Feb 2027", "title": "Code freeze", "state": "planned"},
+      {"when": "15 Mar 2027", "title": "Go-live", "text": "Was 1 March", "state": "warning"}],
+    "trend": {
+      "title": "Defects are found faster than they are closed",
+      "unit": "Defects per week",
+      "periods": ["CW 44", "CW 45", "CW 46", "CW 47", "CW 48", "CW 49", "CW 50"],
+      "series": [{"name": "Opened", "values": [8, 11, 14, 12, 15, 13, 9]},
+                 {"name": "Closed", "values": [6, 7, 9, 12, 11, 12, 13]}],
+      "summary": "Since week 50 more defects are closed than opened."
+    },
+    "budget": {
+      "header": ["Work package", "Budget", "Spent", "Forecast", "Status"],
+      "rows": [["Design", "310", "305", "305", "Done"],
+               ["Build", "980", "940", "990", "On track"],
+               ["Data migration", "420", "310", "470", "Over by 50"],
+               ["Test", "390", "185", "360", "On track"],
+               ["Training and roll-out", "300", "100", "220", "Under by 80"]],
+      "total": ["Total (k€)", "2,400", "1,840", "2,345", ""]
+    },
+    "risks": [
+      {"level": "High", "title": "Migration quality", "text": "8 % of customer records failed the first run. Second run on 12 January with corrected rules."},
+      {"level": "Medium", "title": "Key people", "text": "The lead architect leaves in April. Hand-over to her deputy starts in January."},
+      {"level": "Low", "title": "Supplier", "text": "Interface partner delivers two weeks late; a workaround is tested."}],
+    "next_steps": {"until": "end of January", "steps": ["Second migration test run", "Close all class A defects", "Train the 40 key users"]},
+    "decisions": ["Go-live on 15 March instead of 1 March", "Release 50 k€ of reserve for data migration"]
+  },
+  "slides": [
+    {"layout": "title", "title": "{{project}}", "subtitle": "{{ labels.status_for | default:'Status for the' }} {{audience}} · {{period}}"},
+    {"title": "{{ labels.status | default:'Where we stand' }}", "content": {"type": "status", "items": [
+      {"type": "each", "in": "status", "as": "s", "content": [
+        {"type": "if", "test": "s.badge", "content": [
+          {"label": "{{s.label}}", "state": "{{s.state}}", "text": "{{s.text}}", "badge": "{{s.badge}}"}],
+         "else": [
+          {"label": "{{s.label}}", "state": "{{s.state}}", "text": "{{s.text}}"}]}]}]},
+     "takeaway": "{{ headline | default:'' }}"},
+    {"type": "if", "test": "figures", "content": [
+      {"title": "{{ labels.figures | default:'Key figures' }}", "numbers": [
+        {"type": "each", "in": "figures", "as": "f", "content": [
+          {"value": "{{f.value}}", "label": "{{f.label}}", "detail": "{{ f.detail | default:'' }}",
+           "trend": "{{ f.trend | default:'none' }}", "state": "{{ f.state | default:'neutral' }}"}]}]}]},
+    {"type": "if", "test": "milestones", "content": [
+      {"title": "{{ labels.milestones | default:'Milestones' }}", "timeline": [
+        {"type": "each", "in": "milestones", "as": "m", "content": [
+          {"when": "{{m.when}}", "title": "{{m.title}}", "text": "{{ m.text | default:'' }}",
+           "state": "{{ m.state | default:'planned' }}"}]}]}]},
+    {"type": "if", "test": "trend", "content": [
+      {"title": "{{trend.title}}",
+       "chart": {"kind": "line", "categories": "{{trend.periods}}",
+         "series": [{"type": "each", "in": "trend.series", "as": "s", "content": [
+           {"name": "{{s.name}}", "values": "{{s.values}}"}]}],
+         "markers": true, "y_axis": {"title": "{{ trend.unit | default:'' }}"}},
+       "takeaway": "{{ trend.summary | default:'' }}"}]},
+    {"type": "if", "test": "budget", "content": [
+      {"title": "{{ labels.budget | default:'Budget by work package' }}",
+       "table": {"header": ["{{budget.header}}"], "rows": "{{budget.rows}}",
+         "footer": [{"type": "if", "test": "budget.total", "content": ["{{budget.total}}"]}],
+         "column_align": ["left", "right", "right", "right", "left"]}}]},
+    {"type": "if", "test": "risks", "content": [
+      {"title": "{{ labels.risks | default:'Risks and what we do about them' }}", "content": {"type": "cards", "items": [
+        {"type": "each", "in": "risks", "as": "r", "content": [
+          {"kicker": "{{r.level}}", "title": "{{r.title}}", "text": "{{r.text}}"}]}]}}]},
+    {"type": "if", "test": "decisions", "content": [
+      {"title": "{{ labels.next_steps | default:'Next steps' }}", "layout": "two_columns",
+       "left": [{"type": "heading", "text": "{{ labels.until | default:'Until' }} {{next_steps.until}}"}, {"type": "enum", "items": "{{next_steps.steps}}"}],
+       "right": [{"type": "heading", "text": "{{ labels.decisions | default:'Decisions today' }}"}, {"type": "list", "items": "{{decisions}}"}]}],
+     "else": [
+      {"title": "{{ labels.next_steps_until | default:'Next steps until' }} {{next_steps.until}}", "content": {"type": "enum", "items": "{{next_steps.steps}}"}}]}
+  ]
+}

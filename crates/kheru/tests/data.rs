@@ -476,10 +476,27 @@ fn numbers_and_paths_are_read_as_written() {
 
 #[test]
 fn the_language_is_known_before_the_data() {
-    let problems = quick(&json!({"kheru": 1, "lang": "{{l}}", "data": {"l": "de"},
+    // One text of the data may name the language; nothing is calculated.
+    let filled = quick(&json!({"kheru": 1, "lang": "{{l}}", "data": {"l": "de"},
         "slides": [{"title": "{{ 1.5 | number:1 }}"}]}))
-    .unwrap_err();
-    assert_eq!(problems[0].path, "/lang");
+    .unwrap();
+    assert_eq!(
+        (&filled["lang"], &filled["slides"][0]["title"]),
+        (&json!("de"), &json!("1,5"))
+    );
+    for lang in [
+        "{{ l + 'x' }}",
+        "{{missing}}",
+        "{{n}}",
+        "{{l}}-CH",
+        "{{nested}}",
+    ] {
+        let problems = quick(&json!({"kheru": 1, "lang": lang,
+            "data": {"l": "de", "n": 1, "nested": "{{l}}"},
+            "slides": [{"title": "{{ 1.5 | number:1 }}"}]}))
+        .unwrap_err();
+        assert_eq!(problems[0].path, "/lang", "{lang}");
+    }
     let filled = quick(&json!({"kheru": 1, "lang": "de-Latn-CH", "data": {},
         "slides": [{"title": "{{ 1234.5 | number:1 }}"}]}))
     .unwrap();

@@ -1,0 +1,86 @@
+{
+  "kheru": 1,
+  "lang": "{{lang}}",
+  "theme": "forest",
+  "info": {"title": "{{title}}", "author": "{{trainer}}", "date": "{{date}}"},
+  "footer": {"text": "{{title}}", "number": true},
+  "data": {
+    "lang": "en-GB",
+    "title": "Safe passwords and sign-in",
+    "subtitle": "Security basics for all staff",
+    "trainer": "Priya Raman, IT security",
+    "date": "2026-12-18",
+    "duration": "45 minutes",
+    "goals": [
+      "Tell a strong password from a weak one",
+      "Set up the password manager and use it every day",
+      "Sign in with a second factor",
+      "Recognise a sign-in page that is not ours"],
+    "modules": [
+      {"title": "Why passwords fail", "summary": "What attackers really do",
+       "lessons": [
+         {"title": "Three ways in", "points": [
+            "Guessing: short and common passwords fall in seconds",
+            "Reuse: one leaked password opens every account that shares it",
+            "Phishing: a copied sign-in page collects what you type"],
+          "note": "Ask the room who uses the same password in more than one place."},
+         {"title": "What makes a password strong", "points": [
+            "Length beats special characters",
+            "Four random words are easier to keep than eight symbols",
+            "Never the same password twice"],
+          "example": "correct-horse-battery-staple is stronger than P@ssw0rd!",
+          "exercise": {"task": "Rate these five passwords", "steps": ["Sort the cards from weak to strong", "Say why the weakest one is weak", "Compare with your neighbour"], "time": "5 minutes"}}]},
+      {"title": "The password manager", "summary": "One strong password instead of fifty",
+       "lessons": [
+         {"title": "How it works", "points": [
+            "It creates and keeps a separate password for every account",
+            "You remember one main password",
+            "It fills in passwords only on the real site"]},
+         {"title": "Your first steps", "points": [
+            "Install it from the company portal",
+            "Choose a main password of four random words",
+            "Import the passwords your browser has saved"],
+          "exercise": {"task": "Set up your vault", "steps": ["Install the app", "Create the main password", "Save your first account"], "time": "10 minutes"}}]},
+      {"title": "The second factor", "summary": "Why a password alone is not enough",
+       "lessons": [
+         {"title": "Something you know, something you have", "points": [
+            "The app on your phone shows a code that changes every 30 seconds",
+            "A stolen password is useless without the phone",
+            "Never read a code to someone on the phone or in a chat"]}]}
+    ],
+    "takeaways": ["Long and unique beats clever", "Let the password manager do the remembering", "A code is for the sign-in page, never for a person"],
+    "resources": ["Company portal → Security → Password manager", "Help desk: 5555", "Report phishing with the button in the mail program"],
+    "contact": "security@example.org"
+  },
+  "slides": [
+    {"layout": "title", "title": "{{title}}", "subtitle": "{{ subtitle | default:'' }}",
+     "notes": "{{trainer}} · {{ duration | default:'' }}"},
+    {"type": "if", "test": "goals", "content": [
+      {"title": "{{ labels.goals | default:'What you will be able to do' }}", "bullets": "{{goals}}"}]},
+    {"title": "{{ labels.agenda | default:'Agenda' }}", "content": {"type": "enum", "items": [
+      {"type": "each", "in": "modules", "as": "m", "content": ["{{m.title}}"]}]}},
+    {"type": "each", "in": "modules", "as": "m", "index": "n", "content": [
+      {"layout": "section", "title": "{{n}}. {{m.title}}", "subtitle": "{{ m.summary | default:'' }}", "section": "{{m.title}}"},
+      {"type": "each", "in": "m.lessons", "as": "l", "content": [
+        {"type": "if", "test": "l.example", "content": [
+          {"title": "{{l.title}}", "content": [
+             {"type": "list", "items": "{{l.points}}"},
+             {"type": "text", "fill": "accent1", "radius": 8, "inset": 14,
+              "content": [{"type": "paragraph", "text": [{"type": "strong", "text": "{{ labels.example | default:'Example' }}  "}, "{{l.example}}"], "color": "#ffffff"}]}],
+           "notes": "{{ l.note | default:'' }}"}],
+         "else": [
+          {"title": "{{l.title}}", "bullets": "{{l.points}}", "notes": "{{ l.note | default:'' }}"}]},
+        {"type": "if", "test": "l.exercise", "content": [
+          {"title": "{{ labels.exercise | default:'Exercise:' }} {{l.exercise.task}}", "content": {"type": "enum", "items": "{{l.exercise.steps}}"},
+           "takeaway": "{{ l.exercise.time | default:'' }}"}]}
+      ]}
+    ]},
+    {"type": "if", "test": "takeaways", "content": [
+      {"title": "{{ labels.takeaways | default:'What to remember' }}", "content": {"type": "cards", "items": [
+        {"type": "each", "in": "takeaways", "as": "t", "index": "i", "content": [
+          {"kicker": "{{i}}", "title": "{{t}}"}]}]}}]},
+    {"type": "if", "test": "resources", "content": [
+      {"title": "{{ labels.help | default:'Where to find help' }}", "bullets": "{{resources}}"}]},
+    {"layout": "closing", "title": "{{ labels.questions | default:'Questions?' }}", "subtitle": "{{ contact | default:'' }}"}
+  ]
+}
