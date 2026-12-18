@@ -325,6 +325,30 @@ pub struct Media {
     pub info: Info,
 }
 
+/// What somebody says about a slide.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Remark {
+    /// The text.
+    pub text: String,
+    /// The name of who says it.
+    pub author: String,
+    /// The initials of who says it.
+    pub initials: String,
+    /// When, as `2026-01-31T12:00:00Z`.
+    pub date: Option<String>,
+}
+
+/// A comment on a slide.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Comment {
+    /// What is said, by whom and when.
+    pub remark: Remark,
+    /// Where its mark sits, in points from the top left of the slide.
+    pub at: (f64, f64),
+    /// The answers.
+    pub replies: Vec<Remark>,
+}
+
 /// A slide, laid out.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SceneSlide {
@@ -334,6 +358,8 @@ pub struct SceneSlide {
     pub shapes: Vec<Shape>,
     /// The speaker notes.
     pub notes: Option<Text>,
+    /// The comments.
+    pub comments: Vec<Comment>,
     /// The background, if it differs from the layout's.
     pub background: Option<Fill>,
     /// A picture behind everything.

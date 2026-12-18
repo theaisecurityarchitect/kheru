@@ -1145,7 +1145,7 @@ impl Builder<'_> {
         } else {
             (&e.x_axis, "x_axis", &e.y_axis, "y_axis")
         };
-        let chart = Chart {
+        let mut chart = Chart {
             title: e.title.clone().filter(|t| !t.trim().is_empty()),
             categories,
             plots,
@@ -1170,6 +1170,34 @@ impl Builder<'_> {
             secondary_axis: self.axis(&e.y2_axis, false, false, None, &format!("{path}/y2_axis")),
             style,
         };
+        // Bars and areas show a value by their length, so they start at
+        // zero unless the author says otherwise: PowerPoint would cut them
+        // off where the values lie close together, and small differences
+        // would look large.
+        if matches!(e.kind, ChartKind::Column | ChartKind::Bar | ChartKind::Area)
+            && chart.value_axis.log_base.is_none()
+        {
+            // Only what is measured on this axis counts: not a series on
+            // the second axis.
+            let mut values = e
+                .series
+                .iter()
+                .filter(|s| s.axis != AxisChoice::Secondary)
+                .flat_map(|s| s.values.iter().flatten())
+                .filter(|v| v.is_finite());
+            let first = values.next().copied();
+            if let Some(first) = first {
+                let (low, high) = values.fold((first, first), |(l, h), v| (l.min(*v), h.max(*v)));
+                // The author's own end of the axis is kept, and zero is
+                // only set where it leaves a range.
+                let axis = &mut chart.value_axis;
+                if low >= 0.0 && axis.min.is_none() && axis.max.is_none_or(|m| m > 0.0) {
+                    axis.min = Some(0.0);
+                } else if high <= 0.0 && axis.max.is_none() && axis.min.is_none_or(|m| m < 0.0) {
+                    axis.max = Some(0.0);
+                }
+            }
+        }
         if let Err(problem) = chart.check() {
             self.error(path, format!("the chart cannot be drawn: {problem}"), None);
             return;

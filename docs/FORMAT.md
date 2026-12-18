@@ -70,6 +70,7 @@ that.
 | `takeaway` | One line under the content that sums the slide up. |
 | `elements` | Elements placed by hand, on top of what the layout holds. |
 | `notes` | Speaker notes. |
+| `comments` | Comments for the people who work on the presentation. See [Comments](#comments). |
 | `background`, `background_picture` | A fill, or a picture behind everything. |
 | `section` | Starts a section of this name at this slide. |
 | `hidden` | The slide is skipped when presenting. |
@@ -80,6 +81,34 @@ that.
 Without `layout`, a slide with a `chart` is a chart slide, one with `left`
 or `right` has two columns, and so on; the first slide with nothing but a
 title is the title slide.
+
+## Comments
+
+```json
+{"title": "Plan for 2027", "bullets": ["Hire ten people"],
+ "comments": [
+   "Is ten enough?",
+   {"comment": "The north needs a second office.", "author": "Grace Hopper",
+    "date": "2026-12-17T09:30:00Z", "x": "50%", "y": "40%",
+    "replies": [{"comment": "Agreed.", "author": "Ada Lovelace"}]}
+ ]}
+```
+
+Comments are for the people who work on a presentation; they are not shown
+when presenting. A comment is a text, or an object:
+
+| Field | Meaning |
+|---|---|
+| `comment` | What is said: plain text; a line end starts a new line. Up to 5000 bytes. |
+| `author` | Who says it, 1 to 255 characters. By default the first `author` of `info`, and "Author" if there is none. |
+| `initials` | 1 to 9 characters. By default the first letters of the name. |
+| `date` | `"2026-01-31"` or `"2026-01-31T12:00:00Z"`. By default the `date` of `info`. A comment without any date gets the moment PowerPoint opens the file. |
+| `x`, `y` | Where the mark of the comment sits on the slide, as for [placing elements](#placing-elements). By default the marks stand one under the other at the top left. |
+| `replies` | Answers in order, each with `comment`, `author`, `initials`, `date`. Up to 100. |
+
+A presentation has up to 2000 comments and answers. They are written in
+the form every PowerPoint since 2007 reads; a current PowerPoint shows
+them in its comments pane, with their answers.
 
 ## Text
 
@@ -241,11 +270,134 @@ data" in PowerPoint works.
 | `categories` | The names along the axis, or the slices of a pie. |
 | `series` | Each with `name` and `values`; `null` leaves a gap. Scatter and bubble charts take `x` as well, bubble charts `sizes`. A series may have its own `kind` (column, line and area mix), `axis` (`secondary`), `color`, `colors` (per point), `dash`, `labels`, `trendline` (`linear`, `exponential`, `logarithmic`, `moving_average`). |
 | `stacking` | `none`, `stacked`, `percent`. |
-| `x_axis`, `y_axis`, `y2_axis` | The horizontal, the vertical and the second value axis, as they are seen: in a `bar` chart `x_axis` is the value axis. Each takes `title`, `format`, `min`, `max`, `step`, `log`, `reversed`, `gridlines`, `hidden`. |
+| `x_axis`, `y_axis`, `y2_axis` | The horizontal, the vertical and the second value axis, as they are seen: in a `bar` chart `x_axis` is the value axis. Each takes `title`, `format`, `min`, `max`, `step`, `log`, `reversed`, `gridlines`, `hidden`. Columns, bars and areas start at zero unless `min` or `max` says otherwise, because their length shows the value; lines and points get the range PowerPoint chooses. |
 | `labels` | `true`, or `value`, `category`, `percent`, `format`, `position` (`outside`, `inside`, `center`, `above`, `below`). |
 | `legend` | `auto`, `bottom`, `top`, `left`, `right`, `none`. |
 | `format` | A number format for values, such as `#,##0`, `0.0` or `0%`. |
 | `title`, `colors`, `smooth`, `markers`, `gap`, `hole`, `filled`, `alt` | A title inside the chart; colours of the series; curved lines; markers on points; the gap between groups of bars; the hole of a doughnut; a filled radar; a description. |
+
+## Data
+
+A presentation may carry `data`, and its strings may hold placeholders. The
+slides are then written once and the data changes: a report for every
+month, an offer for every customer. A presentation without `data`, `let` or
+`components` is not searched for placeholders, unless data is handed over
+from outside.
+
+```json
+{
+  "kheru": 1,
+  "lang": "en-GB",
+  "data": {
+    "quarter": "Q4 2026",
+    "regions": [
+      {"name": "North", "revenue": 1840000, "before": 1650000, "months": [590000, 610000, 640000]},
+      {"name": "South", "revenue": 1210000, "before": 1265000, "months": [420000, 400000, 390000]}
+    ]
+  },
+  "let": {"total": "sum(regions.*.revenue)"},
+  "slides": [
+    {"title": "Sales {{quarter}}", "subtitle": "{{ total | currency:EUR }} in all"},
+    {"type": "each", "in": "regions", "as": "r", "index": "n",
+     "let": {"change": "r.revenue / r.before - 1"},
+     "content": [
+       {"title": "{{n}}. {{r.name}}",
+        "bullets": [
+          "Revenue {{ r.revenue | currency:EUR }}",
+          {"type": "if", "test": "change < 0", "content": ["Down by {{ abs(change) | percent:1 }}"],
+           "else": ["Up by {{ change | percent:1 }}"]}],
+        "chart": {"kind": "column", "categories": ["Oct", "Nov", "Dec"],
+                  "series": [{"name": "Revenue", "values": "{{r.months}}"}]}}
+     ]}
+  ]
+}
+```
+
+This gives three slides. `examples/regions.json` shows more.
+
+**Placeholders.** `{{ name }}` is replaced by a value of the data; a path
+such as `order.customer.name`, `items.0.price` or `grid.1.0` leads into
+objects and lists, counting entries from 0. A value that does not exist is
+an error, unless a default stands in: `{{ note | default:'' }}`. Write
+`\{{` (in JSON: `"\\{{"`) for two braces that are meant as text.
+
+A string that is nothing but one placeholder keeps the kind of the value:
+`"values": "{{r.months}}"` gives the list of numbers a chart needs, and
+`"rows": "{{rows}}"` a list of lists for a table.
+
+Data gives values, never parts of a presentation. What the data contains
+is not read as a placeholder; in a text it is text, not markup; and an
+object of the data cannot be put into the document, so whoever supplies
+the data cannot add a picture or a shape where a text was meant. Name the
+part that is wanted (`{{item.name}}`), or hand the object to a component
+in `with`.
+
+**Calculating.** `+ - * /`, brackets, comparisons (`== != < <= > >=`),
+`and`, `or`, `not`. Numbers are decimal: `0.1 + 0.2` is `0.3`. They keep
+up to 12 places behind the point and stay below a million million million
+million (10^24); a larger number of the data is shown as it is, but cannot
+be calculated with. Texts are joined with `+`, up to 1 MB.
+`items.*.price` is the list of all prices; lists are calculated with entry
+by entry (`items.*.qty * items.*.price`). Functions: `sum`, `avg`, `min`,
+`max`, `count`, `round(value, places)`, `abs`, `join(list, ', ')`.
+
+**Formats** follow the language of the presentation (`lang`, also with a
+region as in `de-CH`). The language is written out; it cannot come from
+the data.
+
+| Format | `en` | `de` |
+|---|---|---|
+| `{{ 1234.5 \| number:2 }}` | 1,234.50 | 1.234,50 |
+| `{{ 1234.5 \| currency:EUR }}` | €1,234.50 | 1.234,50 € |
+| `{{ 0.19 \| percent }}` | 19% | 19 % |
+| `{{ d \| date:long }}` (also `date`, `date:short`, `date:iso`) | 18 December 2026 with `en-GB` | 18. Dezember 2026 |
+| `upper`, `lower`, `default:value` | | |
+
+**`let`** names values that are calculated once, at the top of the
+presentation or for every round of an `each`. They may build on each other
+in any order.
+
+**`each`** repeats its `content` for every entry of the list `in`. The
+entry is called `item`, or what `as` says; `index` names a counter that
+starts at 1; `empty` is used when the list has no entries. An `each` stands
+where a list stands and gives entries of that list: slides in `slides`,
+rows in the `rows` of a table, bullets in `bullets`, elements in `content`.
+
+**`if`** keeps `content` when `test` is true, and `else` otherwise. A value
+that does not exist, an empty text, an empty list and zero count as false.
+An `if` gives entries of a list, as `each` does; it cannot stand where one
+single value is expected, such as a colour.
+
+**Components** are pieces written once and used many times: `components`
+names them, each with `content` and, if wanted, `params` with their
+defaults; `{"type": "use", "component": "name", "with": {...}}` puts one
+in. A component sees its parameters and the data, not the loop variables
+of the place it is used in; hand those over with `with`. What the
+document itself writes into `with` goes into the component as it is, also
+whole elements: a component can be a frame around content that differs.
+
+Data can also come from outside: `kheru render deck.json --data
+figures.json -o deck.pptx`, or `render_with_data` in the library. It is
+laid over the `data` of the document, name by name. `kheru expand` prints
+the filled document.
+
+Problems name one of two places. What goes wrong while filling is found
+in the document as it was written: `/slides/1/content/0/title`,
+`/let/total`, `/components/card/content/0`. What is wrong with the result
+is found in the filled document, which `kheru expand` shows:
+`/slides/4/title` is the fifth slide that came out.
+
+Filling cannot run away: there is no loop without a list and no recursion.
+Every repetition, condition, use of a component and step of calculating
+counts against one budget of work, also those that give nothing, and so
+does every text that is built on the way; the filled document is limited
+in values and in bytes of text (`Limits::data`). The filled document is
+held to all other limits as well, so data cannot bring more slides than a
+presentation may have.
+
+Data works with a template and with a file that is changed too; for
+placeholders that stand in the file itself, see `fill` under
+[Changing a file](#changing-a-file).
 
 ## Templates
 
@@ -304,14 +456,20 @@ changes use.
 | `title`, `subtitle`, `body` | New text for the placeholders of the slide: a string, or a list of paragraphs. A paragraph is a string or `{"text": ..., "level": 1}`. The new text takes the format of what was there. |
 | `texts` | New text for any shape, by the name PowerPoint shows in its selection pane. A line end in a text starts a new line in the same paragraph. If several shapes have the name, all get the text, and that is reported. |
 | `pictures` | Another picture for a picture shape, by the name of the shape: a file name, or `{"src": ..., "alt": ...}` with a description for people who cannot see it. The description of the old picture does not stay. Place, size and frame of the shape stay; the picture is cut at the sides rather than distorted. |
+| `fill` | `true` fills the placeholders `{{ ... }}` that stand in the text of the slide, also in tables, with the [data](#data) of the request: paths, calculating and formats as in a new presentation. Without `slide`, on every slide. It is done first and once, on the slide as the file holds it: what the data or another change puts on the slide is never read as a placeholder. A placeholder is found within one paragraph, not across a line break or a field, also if PowerPoint has split it into pieces; the value takes the format of the piece the placeholder starts in, and a line end in a value becomes a space. `\\{{` in the file stands for two braces that are meant as text. A value the data does not hold is an error that names the slide, and so are more than 2000 different placeholders on one slide or one longer than 1000 bytes. `each` and `if` do not work inside the file: a slide of the file is not repeated. Speaker notes, the data of charts, diagrams and the master are not searched. |
 | `notes` | New speaker notes, in place of the old ones. |
+| `comments` | [Comments](#comments) to add to the slide; those it has stay, and so do their authors. A slide that holds comments in the newer form PowerPoint writes since 2021 cannot be added to yet: that is an error. |
 | `hidden` | Hides or shows the slide. |
 | `remove` | Takes the slide out. Links to it from other slides and from the master are taken out too. What else the same change says about the slide is not done, and that is reported. |
 | `move_after` | Moves the slide behind this slide; 0 moves it to the start. |
 | `add`, `after` | A new slide, written as in a new presentation and laid out with the layouts, colours and fonts of the file; `after` says behind which slide it goes (0 for the start), without it at the end. `after` names a place in the file as it was: a new slide behind slide 3 stands where slide 3 stood, also if slide 3 is moved or removed. |
 
-Not yet: changing the data of charts, the rows and columns of tables, and
-text in diagrams.
+The changes themselves may use the data as well: `{"slide": 1, "notes":
+"For {{customer}}"}`, or an `each` in `changes` that adds a slide for every
+entry of a list.
+
+Not yet: repeating a slide of the file for every entry of a list, changing
+the data of charts, the rows and columns of tables, and text in diagrams.
 
 The file is not trusted, as a template is not: the same things are refused
 and left out, with a warning under `/edit`. Besides, these do not stay as
@@ -348,7 +506,7 @@ text, pictures without a description, words that have no effect.
 
 Input is treated as hostile, so everything is limited: the size of the
 JSON (16 MB) and the number of values in it, slides (500), elements,
-shapes on a slide, paragraphs, pictures and their size, the rows and
+shapes on a slide, paragraphs, comments, pictures and their size, the rows and
 columns of tables, the values of charts, the size of the file written, and
 the time the work may take (60 seconds). Reaching a limit is an error that
 names the limit. A library caller can set each one (`Limits`).

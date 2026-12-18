@@ -1,0 +1,64 @@
+{
+  "kheru": 1,
+  "lang": "en-GB",
+  "theme": "slate",
+  "info": {"title": "{{report}} {{quarter}}"},
+  "footer": {"text": "{{company}} · {{quarter}}", "number": true},
+  "data": {
+    "company": "Example Ltd",
+    "report": "Sales by region",
+    "quarter": "Q4 2026",
+    "date": "2026-12-18",
+    "target": 0.08,
+    "regions": [
+      {"name": "North", "lead": "A. Okafor", "revenue": 1840000, "before": 1650000, "customers": 212,
+       "months": [560000, 610000, 670000], "notes": ["Two large renewals in November", "New office in Leeds"]},
+      {"name": "South", "lead": "M. Rossi", "revenue": 1210000, "before": 1265000, "customers": 148,
+       "months": [420000, 400000, 390000], "notes": ["Lost one key account in October"]},
+      {"name": "West", "lead": "S. Nakamura", "revenue": 960000, "before": 870000, "customers": 97,
+       "months": [300000, 320000, 340000], "notes": []}
+    ]
+  },
+  "let": {
+    "total": "sum(regions.*.revenue)",
+    "before": "sum(regions.*.before)",
+    "growth": "(total - before) / before"
+  },
+  "slides": [
+    {"title": "{{report}}", "subtitle": "{{quarter}} · {{ date | date:long }}"},
+    {"title": "All regions",
+     "numbers": [
+       {"value": "{{ total / 1000000 | number:2 }} M€", "label": "revenue"},
+       {"value": "{{ growth | percent:1 }}", "label": "against the quarter before",
+        "detail": {"type": "if", "test": "growth >= target", "content": "target reached", "else": "below the target of {{ target | percent }}"}},
+       {"value": "{{ sum(regions.*.customers) }}", "label": "customers"}
+     ]},
+    {"title": "Revenue by region",
+     "table": {"header": [["Region", "Lead", "Revenue", "Before", "Change"]],
+               "column_align": ["left", "left", "right", "right", "right"],
+               "rows": [
+                 {"type": "each", "in": "regions", "as": "r",
+                  "let": {"change": "(r.revenue - r.before) / r.before"},
+                  "content": [["{{r.name}}", "{{r.lead}}", "{{ r.revenue | currency:EUR }}", "{{ r.before | currency:EUR }}",
+                               {"type": "if", "test": "change < 0",
+                                "content": [{"type": "cell", "content": "{{ change | percent:1 }}", "color": "bad"}],
+                                "else": [{"type": "cell", "content": "{{ change | percent:1 }}", "color": "good"}]}]]},
+                 ["Total", "", "{{ total | currency:EUR }}", "{{ before | currency:EUR }}", "{{ growth | percent:1 }}"]
+               ]}},
+    {"type": "each", "in": "regions", "as": "r", "index": "n",
+     "content": [
+       {"title": "{{n}}. {{r.name}}",
+        "section": "{{r.name}}",
+        "left": [
+          {"type": "paragraph", "text": [{"type": "strong", "text": "{{ r.revenue | currency:EUR }}"}, " with {{r.customers}} customers. Lead: {{r.lead}}."]},
+          {"type": "each", "in": "r.notes", "as": "note", "content": [{"type": "list", "items": ["{{note}}"]}],
+           "empty": [{"type": "paragraph", "color": "muted", "text": "Nothing to report."}]}
+        ],
+        "right": {"type": "chart", "kind": "column", "title": "Revenue by month",
+                  "categories": ["October", "November", "December"],
+                  "series": [{"name": "{{r.name}}", "values": "{{r.months}}"}]},
+        "notes": "Region {{r.name}}, lead {{r.lead}}."}
+     ]},
+    {"layout": "closing", "title": "Thank you", "subtitle": "{{company}}"}
+  ]
+}

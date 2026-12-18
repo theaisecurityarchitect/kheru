@@ -10,10 +10,12 @@ use kheru_ooxml::units::{Emu, angle};
 use crate::decode::Problem;
 use crate::design::{Design, LayoutDef, PhDef};
 use crate::model::{
-    Align, Arrow, Block, Case, Content, Dir, Document, Fit, Inline, Layout, LineEl, Mask, Place,
-    ShapeEl, Slide, Span, TextBox, TextStyle, VAlign,
+    Align, Arrow, Block, Case, Comment, Content, Dir, Document, Fit, Inline, Layout, LineEl, Mask,
+    Place, ShapeEl, Slide, Span, TextBox, TextStyle, VAlign,
 };
-use crate::scene::{Media, Ph, PhKind, Rect, SceneSlide, Shape, ShapeKind, TextShape};
+use crate::scene::{
+    self, Media, Ph, PhKind, Rect, Remark, SceneSlide, Shape, ShapeKind, TextShape,
+};
 use crate::text::{
     CharStyle, FontRef, Fonts, LevelStyle, LinkTarget, Marker, Para, ParaStyle, Run, RunKind, Text,
     measure,
@@ -36,6 +38,11 @@ pub struct Builder<'a> {
     pub limits: &'a Limits,
     /// Pictures used so far.
     pub media: Vec<Media>,
+    /// The values that were filled into the document, if it asked for data:
+    /// the placeholders of a file that is changed are filled from them.
+    pub values: Option<serde_json::Value>,
+    /// What filling placeholders in a file has cost so far.
+    pub(crate) fill_work: usize,
     pub(crate) media_index: BTreeMap<String, usize>,
     /// The pictures that were looked for, in the order of the first try,
     /// so that a trial can forget what it tried.
@@ -51,6 +58,11 @@ pub struct Builder<'a> {
     pub lang: Option<String>,
     /// The number of slides, to check links between them.
     pub slide_count: usize,
+    /// Who signs a comment that names nobody, and when: the first author
+    /// and the date of the presentation.
+    pub(crate) signer: Option<String>,
+    pub(crate) signed: Option<String>,
+    pub(crate) comments: usize,
     pub(crate) groups: usize,
     pub(crate) elements: usize,
     pub(crate) paragraphs: usize,
@@ -155,6 +167,55 @@ fn preset_of(word: &str) -> Option<&'static str> {
     }
 }
 
+/// The most bytes one comment or answer has.
+const MAX_COMMENT_BYTES: usize = 5000;
+/// The most answers one comment has.
+const MAX_REPLIES: usize = 100;
+
+/// Whether a name or initials can sign a comment: 1 to `most` characters
+/// on one line.
+fn signs(text: &str, most: usize) -> bool {
+    !text.is_empty() && text.chars().count() <= most && !text.chars().any(char::is_control)
+}
+
+/// The initials of a name: the first letters of its first three words.
+fn initials_of(name: &str) -> String {
+    let made: String = name
+        .split_whitespace()
+        .filter_map(|w| w.chars().find(|c| c.is_alphanumeric()))
+        .flat_map(char::to_uppercase)
+        .take(3)
+        .collect();
+    if made.is_empty() {
+        "A".to_owned()
+    } else {
+        made
+    }
+}
+
+/// A day or a moment as `2026-01-31T12:00:00Z`, if it is one that exists.
+pub(crate) fn moment(given: &str) -> Option<String> {
+    let d = given.trim();
+    let full = if d.len() == 10 {
+        format!("{d}T00:00:00Z")
+    } else {
+        d.to_owned()
+    };
+    if !kheru_ooxml::docprops::is_w3c_datetime(&full) {
+        return None;
+    }
+    let number = |from: usize, to: usize| full[from..to].parse::<u32>().ok();
+    let (year, month, day) = (number(0, 4)?, number(5, 7)?, number(8, 10)?);
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    (year >= 1900 && day <= days).then_some(full)
+}
+
 /// The names shapes can have, for hints.
 const SHAPE_WORDS: &[&str] = &[
     "rect",
@@ -186,6 +247,8 @@ impl<'a> Builder<'a> {
             assets,
             limits,
             media: Vec::new(),
+            values: None,
+            fill_work: 0,
             media_index: BTreeMap::new(),
             tried: Vec::new(),
             media_bytes: 0,
@@ -194,6 +257,16 @@ impl<'a> Builder<'a> {
             fit: doc.fit,
             lang: doc.lang.clone(),
             slide_count: doc.slides.len(),
+            signer: doc
+                .info
+                .author
+                .0
+                .iter()
+                .map(|a| a.trim())
+                .find(|a| signs(a, 255))
+                .map(str::to_owned),
+            signed: doc.info.date.as_deref().and_then(moment),
+            comments: 0,
             groups: 0,
             elements: 0,
             paragraphs: 0,
@@ -1723,6 +1796,148 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// One thing somebody says: its text, who and when.
+    fn remark(
+        &mut self,
+        text: &str,
+        author: Option<&str>,
+        initials: Option<&str>,
+        date: Option<&str>,
+        path: &str,
+    ) -> Option<Remark> {
+        let mut ok = true;
+        self.comments += 1;
+        if self.comments > self.limits.max_comments {
+            self.stop(
+                path,
+                format!(
+                    "the presentation has more than {} comments and answers",
+                    self.limits.max_comments
+                ),
+            );
+            return None;
+        }
+        // What cannot stand in XML is left out; a comment is plain text.
+        let text: String = text
+            .chars()
+            .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+            .collect();
+        let text = text.trim();
+        if text.is_empty() {
+            self.error(&format!("{path}/comment"), "the comment says nothing", None);
+            ok = false;
+        } else if text.len() > MAX_COMMENT_BYTES {
+            self.error(
+                &format!("{path}/comment"),
+                format!("the comment is longer than {MAX_COMMENT_BYTES} bytes"),
+                Some("say it shorter, or in several comments"),
+            );
+            ok = false;
+        }
+        for (key, given, most) in [("author", author, 255), ("initials", initials, 9)] {
+            if given.is_some_and(|t| !signs(t.trim(), most)) {
+                self.error(
+                    &format!("{path}/{key}"),
+                    format!("this has 1 to {most} characters on one line"),
+                    None,
+                );
+                ok = false;
+            }
+        }
+        let date = match date {
+            Some(given) => {
+                let read = moment(given);
+                if read.is_none() {
+                    self.error(
+                        &format!("{path}/date"),
+                        "this is not a date",
+                        Some("write \"2026-01-31\" or \"2026-01-31T12:00:00Z\""),
+                    );
+                    ok = false;
+                }
+                read
+            }
+            None => self.signed.clone(),
+        };
+        if !ok {
+            return None;
+        }
+        let author = author
+            .map(|a| a.trim().to_owned())
+            .or_else(|| self.signer.clone())
+            .unwrap_or_else(|| "Author".to_owned());
+        let initials = initials
+            .map(|i| i.trim().to_owned())
+            .unwrap_or_else(|| initials_of(&author));
+        Some(Remark {
+            text: text.to_owned(),
+            author,
+            initials,
+            date,
+        })
+    }
+
+    /// The comments of a slide. Without a place of their own their marks
+    /// stand one under the other at the top left.
+    pub(crate) fn comments_of(&mut self, comments: &[Comment], path: &str) -> Vec<scene::Comment> {
+        let size = self.design.size;
+        let mut out = Vec::new();
+        for (i, Comment(c)) in comments.iter().enumerate() {
+            if self.stopped {
+                break;
+            }
+            let at = format!("{path}/{i}");
+            if c.replies.len() > MAX_REPLIES {
+                self.error(
+                    &format!("{at}/replies"),
+                    format!("a comment has up to {MAX_REPLIES} answers"),
+                    None,
+                );
+                continue;
+            }
+            let remark = self.remark(
+                &c.comment,
+                c.author.as_deref(),
+                c.initials.as_deref(),
+                c.date.as_deref(),
+                &at,
+            );
+            let mut replies = Vec::new();
+            let mut whole = remark.is_some();
+            for (k, r) in c.replies.iter().enumerate() {
+                match self.remark(
+                    &r.comment,
+                    r.author.as_deref(),
+                    r.initials.as_deref(),
+                    r.date.as_deref(),
+                    &format!("{at}/replies/{k}"),
+                ) {
+                    Some(r) => replies.push(r),
+                    None => whole = false,
+                }
+            }
+            let Some(remark) = remark.filter(|_| whole) else {
+                continue;
+            };
+            let step = 20.0 * out.len().min(20) as f64;
+            let x = c.x.map_or(10.0, |d| d.resolve(size.width));
+            let y = c.y.map_or(10.0 + step, |d| d.resolve(size.height));
+            let inside = |v: f64, most: f64| {
+                if v.is_finite() {
+                    v.clamp(0.0, most)
+                } else {
+                    0.0
+                }
+            };
+            out.push(scene::Comment {
+                remark,
+                at: (inside(x, size.width), inside(y, size.height)),
+                replies,
+            });
+        }
+        out
+    }
+
     /// Speaker notes as text, if there are any.
     pub(crate) fn notes_text(&mut self, notes: &Content, path: &str) -> Option<Text> {
         if notes.is_empty() {
@@ -2382,6 +2597,7 @@ impl<'a> Builder<'a> {
 
         // Speaker notes.
         let notes = self.notes_text(&slide.notes, &format!("{path}/notes"));
+        let comments = self.comments_of(&slide.comments, &format!("{path}/comments"));
 
         let background = slide.background.as_ref().map(fill_of);
         let background_picture = slide
@@ -2456,6 +2672,7 @@ impl<'a> Builder<'a> {
             layout,
             shapes,
             notes,
+            comments,
             background,
             background_picture,
             hidden: slide.hidden,

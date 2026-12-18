@@ -1364,6 +1364,9 @@ object! {
         pub elements: Content,
         /// Speaker notes.
         pub notes: Content,
+        /// Comments for the people who work on the presentation. They are
+        /// not shown when presenting.
+        pub comments: Vec<Comment>,
         /// The background of this slide.
         pub background: Option<FillSpec>,
         /// A picture behind everything on this slide.
@@ -1608,6 +1611,69 @@ impl Decode for Lines {
 }
 
 object! {
+    /// An answer to a comment.
+    pub struct Reply {
+        /// What is said.
+        pub comment: String,
+        /// Who says it. By default the first author of the presentation.
+        pub author: Option<String>,
+        /// The initials of the author. By default made from the name.
+        pub initials: Option<String>,
+        /// When it was said: `"2026-01-31"` or `"2026-01-31T12:00:00Z"`.
+        /// By default the date of the presentation.
+        pub date: Option<String>,
+    }
+    required(comment)
+}
+
+object! {
+    /// A comment with all it can say.
+    pub struct CommentParts {
+        /// What is said.
+        pub comment: String,
+        /// Who says it. By default the first author of the presentation.
+        pub author: Option<String>,
+        /// The initials of the author. By default made from the name.
+        pub initials: Option<String>,
+        /// When it was said: `"2026-01-31"` or `"2026-01-31T12:00:00Z"`.
+        /// By default the date of the presentation.
+        pub date: Option<String>,
+        /// Where the mark of the comment sits, from the left edge of the slide.
+        pub x: Option<Dim>,
+        /// Where the mark of the comment sits, from the top of the slide.
+        pub y: Option<Dim>,
+        /// Answers, in their order.
+        pub replies: Vec<Reply>,
+    }
+    required(comment)
+}
+
+/// A comment on a slide, for the people who work on the presentation; it
+/// is not shown when presenting. A string, or an object that also says who
+/// wrote it, when, where it sits and what was answered.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Comment(pub CommentParts);
+
+impl Decode for Comment {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        match v {
+            Value::String(_) => Some(Self(CommentParts {
+                comment: String::decode(v, cx)?,
+                ..CommentParts::default()
+            })),
+            Value::Object(_) => CommentParts::decode(v, cx).map(Self),
+            other => {
+                cx.expected("a text, or an object with \"comment\"", other);
+                None
+            }
+        }
+    }
+    fn schema(defs: &mut Defs) -> Value {
+        json!({ "anyOf": [{ "type": "string" }, CommentParts::schema(defs)] })
+    }
+}
+
+object! {
     /// A picture that takes the place of another, with its description.
     pub struct PictureParts {
         /// The name of a file handed over, or a `data:` address.
@@ -1661,6 +1727,10 @@ object! {
         /// Texts to replace: every name is replaced by its value wherever
         /// it stands in the text of the slide, also in tables.
         pub replace: BTreeMap<String, String>,
+        /// Fills the placeholders `{{ ... }}` that stand in the text of the
+        /// slide with the data of the document, as in a new presentation.
+        /// Left without `slide`, on every slide.
+        pub fill: bool,
         /// A new title for the slide.
         pub title: Option<Lines>,
         /// A new subtitle for the slide.
@@ -1676,6 +1746,8 @@ object! {
         pub pictures: BTreeMap<String, NewPicture>,
         /// New speaker notes for the slide; they take the place of the old ones.
         pub notes: Option<Content>,
+        /// Comments to add to the slide; those it has stay.
+        pub comments: Vec<Comment>,
         /// Whether the slide is skipped when presenting.
         pub hidden: Option<bool>,
         /// Takes the slide out of the presentation.
@@ -1732,6 +1804,22 @@ pub fn schema() -> Value {
         json!("https://json-schema.org/draft/2020-12/schema"),
     );
     root.insert("title".into(), json!("Kheru presentation"));
+    // What the data words leave behind is described here: the schema is
+    // that of the filled document, and these three only announce it.
+    if let Some(Value::Object(properties)) = root.get_mut("properties") {
+        properties.insert(
+            "data".into(),
+            json!({"type": "object", "description": "Values for the placeholders `{{name}}` in the strings of the document. With `data`, `let` or `components` the document is filled first (`each`, `if`, `use`), and this schema describes what comes out; `kheru expand` prints it."}),
+        );
+        properties.insert(
+            "let".into(),
+            json!({"type": "object", "additionalProperties": {"type": "string"}, "description": "Names for values that are calculated once from the data, such as `{\"total\": \"sum(items.*.price)\"}`."}),
+        );
+        properties.insert(
+            "components".into(),
+            json!({"type": "object", "description": "Pieces written once and put in with `{\"type\": \"use\", \"component\": name, \"with\": {...}}`. A component has `content` and may have `params` with their defaults."}),
+        );
+    }
     root.insert("$defs".into(), Value::Object(defs.into_map()));
     Value::Object(root)
 }

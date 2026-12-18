@@ -30,6 +30,9 @@ pub const MAX_ADDED_NODES: usize = 2_000_000;
 /// The most elements the format of a paragraph or of a piece of text may
 /// have to be carried over to new text. Real ones have a few dozen.
 const MAX_FORMAT_NODES: usize = 200;
+/// How much text one request looks through for texts to replace: every
+/// byte counts once for every text looked for.
+const MAX_SCANNED: u64 = 4_000_000_000;
 
 /// What the changes of one request may still add to the file.
 struct Budget {
@@ -39,6 +42,8 @@ struct Budget {
     matches: usize,
     /// Elements of formatting copied for new text.
     nodes: usize,
+    /// Bytes of text looked through, once for every text looked for.
+    scan: u64,
     /// Which of them ran out, if any.
     spent: Option<&'static str>,
 }
@@ -178,6 +183,12 @@ fn names(root: &mut Element) -> Vec<String> {
 /// same place, the one that comes first in `pairs` is taken. What was put
 /// in for one text is not searched again for another.
 fn matches(all: &str, pairs: &[(&str, &str)], budget: &mut Budget) -> Vec<(usize, usize, usize)> {
+    let cost = (all.len() as u64).saturating_mul(pairs.len() as u64);
+    if cost > budget.scan {
+        budget.spent = Some("text to look through");
+        return Vec::new();
+    }
+    budget.scan -= cost;
     let mut next: Vec<Option<usize>> = pairs
         .iter()
         .map(|(old, _)| if old.is_empty() { None } else { all.find(old) })
@@ -212,6 +223,141 @@ fn matches(all: &str, pairs: &[(&str, &str)], budget: &mut Budget) -> Vec<(usize
     out
 }
 
+/// The pieces of text of a paragraph that stand together: a line break or
+/// a field parts them. Each is a list of the paragraph's children.
+fn stretches(para: &Element) -> Vec<Vec<usize>> {
+    let mut stretch: Vec<usize> = Vec::new();
+    let mut out: Vec<Vec<usize>> = Vec::new();
+    for (i, node) in para.children.iter().enumerate() {
+        match node {
+            Node::Element(e) if e.is(ns::A, "r") && e.child(ns::A, "t").is_some() => {
+                stretch.push(i)
+            }
+            Node::Element(e) if e.is(ns::A, "pPr") || e.is(ns::A, "endParaRPr") => {}
+            Node::Element(_) => out.push(std::mem::take(&mut stretch)),
+            Node::Text(_) => {}
+        }
+    }
+    out.push(stretch);
+    out.retain(|s| !s.is_empty());
+    out
+}
+
+/// The text of a stretch, piece by piece.
+fn stretch_texts(para: &Element, runs: &[usize]) -> Vec<String> {
+    runs.iter()
+        .map(|i| match &para.children[*i] {
+            Node::Element(r) => r.child(ns::A, "t").map(Element::text).unwrap_or_default(),
+            Node::Text(_) => String::new(),
+        })
+        .collect()
+}
+
+/// The most placeholders filled on one slide, and the longest.
+const MAX_PLACEHOLDERS: usize = 2000;
+const MAX_PLACEHOLDER_BYTES: usize = 1000;
+/// Two braces that are meant as text are written with a backslash.
+const ESCAPED: &str = "\\{{";
+
+/// Where the placeholders `{{ ... }}` of a text stand: start, end, and
+/// whether it is no placeholder but two braces written as text.
+fn spans(all: &str) -> Vec<(usize, usize, bool)> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(at) = all.get(from..).and_then(|r| r.find("{{")).map(|i| i + from) {
+        if all[..at].ends_with('\\') {
+            out.push((at - 1, at + 2, true));
+            from = at + 2;
+            continue;
+        }
+        let Some(end) = all[at..].find("}}").map(|i| i + at + 2) else {
+            break;
+        };
+        // The innermost pair of braces is the placeholder.
+        let start = all[at..end].rfind("{{").map_or(at, |i| at + i);
+        out.push((start, end, false));
+        from = end;
+    }
+    out
+}
+
+/// The placeholders in the text below an element. Says false if there are
+/// more of them, or longer ones, than are filled.
+fn placeholders(e: &Element, out: &mut BTreeSet<String>, depth: usize) -> bool {
+    if e.is(ns::A, "p") {
+        for runs in stretches(e) {
+            let all: String = stretch_texts(e, &runs).concat();
+            for (start, end, escaped) in spans(&all) {
+                if escaped {
+                    continue;
+                }
+                if end - start > MAX_PLACEHOLDER_BYTES
+                    || (out.len() >= MAX_PLACEHOLDERS && !out.contains(&all[start..end]))
+                {
+                    return false;
+                }
+                out.insert(all[start..end].to_owned());
+            }
+        }
+        return true;
+    }
+    depth >= 300 || e.elements().all(|c| placeholders(c, out, depth + 1))
+}
+
+/// Puts values in place of the placeholders below an element, and two
+/// braces in place of escaped ones. Counts the placeholders filled and
+/// says whether anything changed.
+fn fill_all(
+    e: &mut Element,
+    values: &BTreeMap<String, String>,
+    filled: &mut usize,
+    budget: &mut Budget,
+    depth: usize,
+) -> bool {
+    if e.is(ns::A, "p") {
+        // Only what stands in this paragraph is looked for in it.
+        let mut wanted: BTreeSet<&str> = BTreeSet::new();
+        let mut escaped = false;
+        let texts: Vec<String> = stretches(e)
+            .iter()
+            .map(|runs| stretch_texts(e, runs).concat())
+            .collect();
+        for all in &texts {
+            for (start, end, is_escape) in spans(all) {
+                if is_escape {
+                    escaped = true;
+                } else if values.contains_key(&all[start..end]) {
+                    wanted.insert(&all[start..end]);
+                }
+            }
+        }
+        if wanted.is_empty() && !escaped {
+            return false;
+        }
+        let mut pairs: Vec<(&str, &str)> = wanted
+            .iter()
+            .filter_map(|w| values.get_key_value(*w))
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        let placeholders = pairs.len();
+        if escaped {
+            pairs.push((ESCAPED, "{{"));
+        }
+        let mut counts = vec![0; pairs.len()];
+        let changed = replace_in_paragraph(e, &pairs, &mut counts, budget);
+        *filled += counts[..placeholders].iter().sum::<usize>();
+        return changed;
+    }
+    if depth > 300 || budget.spent.is_some() {
+        return false;
+    }
+    let mut changed = false;
+    for child in e.elements_mut() {
+        changed |= fill_all(child, values, filled, budget, depth + 1);
+    }
+    changed
+}
+
 /// Replaces texts in one paragraph, also where a text is split over several
 /// pieces with different formats: the new text takes the format of the
 /// piece the old one began in. Counts in `found` how often each was there.
@@ -221,33 +367,13 @@ fn replace_in_paragraph(
     found: &mut [usize],
     budget: &mut Budget,
 ) -> bool {
-    // Where the paragraph's runs are. A line break or a field ends a
-    // stretch: nothing is found across them.
-    let mut stretch: Vec<usize> = Vec::new();
-    let mut stretches: Vec<Vec<usize>> = Vec::new();
-    for (i, node) in para.children.iter().enumerate() {
-        match node {
-            Node::Element(e) if e.is(ns::A, "r") && e.child(ns::A, "t").is_some() => {
-                stretch.push(i)
-            }
-            Node::Element(e) if e.is(ns::A, "pPr") || e.is(ns::A, "endParaRPr") => {}
-            Node::Element(_) => stretches.push(std::mem::take(&mut stretch)),
-            Node::Text(_) => {}
-        }
-    }
-    stretches.push(stretch);
+    // Nothing is found across a line break or a field.
     let mut changed = false;
-    for runs in stretches.into_iter().filter(|r| !r.is_empty()) {
+    for runs in stretches(para) {
         if budget.spent.is_some() {
             break;
         }
-        let texts: Vec<String> = runs
-            .iter()
-            .map(|i| match &para.children[*i] {
-                Node::Element(r) => r.child(ns::A, "t").map(Element::text).unwrap_or_default(),
-                Node::Text(_) => String::new(),
-            })
-            .collect();
+        let texts = stretch_texts(para, &runs);
         let all: String = texts.concat();
         let places = matches(&all, pairs, budget);
         if places.is_empty() {
@@ -705,12 +831,14 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
     for (k, change) in changes.iter().enumerate() {
         let path = format!("/changes/{k}");
         let edits = !change.replace.is_empty()
+            || change.fill
             || change.title.is_some()
             || change.subtitle.is_some()
             || change.body.is_some()
             || !change.texts.is_empty()
             || !change.pictures.is_empty()
             || change.notes.is_some()
+            || !change.comments.is_empty()
             || change.hidden.is_some();
         if change.replace.len() + change.texts.len() + change.pictures.len() > MAX_PER_CHANGE {
             b.error(
@@ -747,13 +875,14 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
             continue;
         }
         let Some(n) = change.slide else {
-            let only_replace = !change.replace.is_empty()
+            let only_replace = (!change.replace.is_empty() || change.fill)
                 && change.title.is_none()
                 && change.subtitle.is_none()
                 && change.body.is_none()
                 && change.texts.is_empty()
                 && change.pictures.is_empty()
                 && change.notes.is_none()
+                && change.comments.is_empty()
                 && change.hidden.is_none()
                 && !change.remove
                 && change.move_after.is_none();
@@ -763,7 +892,7 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
                 b.error(
                     &path,
                     "the change does not say which slide it is for",
-                    Some("give \"slide\"; only \"replace\" can do without and is then done on every slide"),
+                    Some("give \"slide\"; only \"replace\" and \"fill\" can do without and are then done on every slide"),
                 );
             }
             continue;
@@ -920,6 +1049,36 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
             plan.notes.retain(|(part, _)| *part != parts[index]);
             plan.notes.push((parts[index].clone(), text));
         }
+        if !change.comments.is_empty() {
+            let at = format!("{path}/comments");
+            // The comments PowerPoint writes since 2021 are built in
+            // another way; one slide does not hold both kinds.
+            let modern = !file
+                .package
+                .targets_by_type(&parts[index], crate::pptx::REL_MODERN_COMMENTS)
+                .is_empty();
+            if modern {
+                b.error(
+                    &at,
+                    format!(
+                        "slide {n} has comments of the kind PowerPoint writes since 2021, and Kheru cannot add to those yet"
+                    ),
+                    Some("add the comment in PowerPoint, or to a slide without comments"),
+                );
+            } else {
+                let comments = b.comments_of(&change.comments, &at);
+                if !comments.is_empty() {
+                    match plan
+                        .comments
+                        .iter_mut()
+                        .find(|(part, _)| *part == parts[index])
+                    {
+                        Some((_, list)) => list.extend(comments),
+                        None => plan.comments.push((parts[index].clone(), comments)),
+                    }
+                }
+            }
+        }
     }
 
     // Which changes each slide gets, in their order.
@@ -932,6 +1091,7 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
         match change.slide {
             Some(n) => {
                 let works = !usable.pairs.is_empty()
+                    || change.fill
                     || change.title.is_some()
                     || change.subtitle.is_some()
                     || change.body.is_some()
@@ -942,7 +1102,7 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
                     for_slide[n as usize - 1].push(k);
                 }
             }
-            None if !usable.pairs.is_empty() => everywhere.push(k),
+            None if !usable.pairs.is_empty() || change.fill => everywhere.push(k),
             None => {}
         }
     }
@@ -953,10 +1113,23 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
         bytes: b.limits.max_input_bytes,
         matches: MAX_REPLACEMENTS,
         nodes: MAX_ADDED_NODES,
+        scan: MAX_SCANNED,
         spent: None,
     };
     let mut stored: BTreeMap<usize, String> = BTreeMap::new();
     let mut finished = true;
+    // How many placeholders each change filled.
+    let mut filled = vec![0usize; changes.len()];
+    let lang = doc.lang.clone();
+    for (k, change) in changes.iter().enumerate() {
+        if change.fill && replacing[k].is_some() && b.values.is_none() {
+            b.error(
+                &format!("/changes/{k}/fill"),
+                "there is no data to fill in",
+                Some("give the values as \"data\" at the top of the document"),
+            );
+        }
+    }
     for index in 0..count {
         if removed.contains(&index) {
             continue;
@@ -992,6 +1165,66 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
         };
         let mut changed = false;
         let bound = Bound::of(&root);
+        // Placeholders are filled first and once, in the slide as the file
+        // holds it: what the data or another change puts on the slide is
+        // never read as a placeholder.
+        let filling: Vec<usize> = ks.iter().copied().filter(|k| changes[*k].fill).collect();
+        if let Some(&k) = filling.first()
+            && let Some(values) = b.values.take()
+        {
+            let n = index + 1;
+            let at = format!("/changes/{k}/fill");
+            let mut found = BTreeSet::new();
+            if placeholders(&root, &mut found, 0) {
+                let found: Vec<String> = found.into_iter().collect();
+                let mut work = b.fill_work;
+                let outcome =
+                    crate::fill::texts(&values, lang.as_deref(), &found, &b.limits.data, &mut work);
+                b.fill_work = work;
+                match outcome {
+                    Ok(texts) => {
+                        // A value with a line end stays within its line.
+                        let values: BTreeMap<String, String> = found
+                            .into_iter()
+                            .zip(texts.into_iter().map(|t| t.replace(['\n', '\r'], " ")))
+                            .collect();
+                        let mut count = 0;
+                        changed |= fill_all(&mut root, &values, &mut count, &mut budget, 0);
+                        for k in &filling {
+                            filled[*k] += count;
+                        }
+                    }
+                    Err(problems) => {
+                        for p in problems.into_iter().take(20) {
+                            // The place is the number of the placeholder.
+                            let which = p
+                                .path
+                                .rsplit('/')
+                                .next()
+                                .and_then(|i| i.parse::<usize>().ok())
+                                .and_then(|i| found.get(i));
+                            let message = match which {
+                                Some(w) => {
+                                    let short: String = w.chars().take(80).collect();
+                                    format!("slide {n}, {short}: {}", p.message)
+                                }
+                                None => format!("slide {n}: {}", p.message),
+                            };
+                            b.error(&at, message, p.hint.as_deref());
+                        }
+                    }
+                }
+            } else {
+                b.error(
+                    &at,
+                    format!(
+                        "slide {n} holds more than {MAX_PLACEHOLDERS} placeholders, or one longer than {MAX_PLACEHOLDER_BYTES} bytes"
+                    ),
+                    Some("write \\{{ for two braces that are meant as text"),
+                );
+            }
+            b.values = Some(values);
+        }
         for k in ks {
             if b.spent() || budget.spent.is_some() {
                 finished = false;
@@ -1004,10 +1237,10 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
             {
                 changed |= replace_all(&mut root, &usable.pairs, &mut usable.found, &mut budget, 0);
             }
+            let n = index + 1;
             if change.slide.is_none() {
                 continue;
             }
-            let n = index + 1;
             let placeholders: [(&str, &Option<Lines>, &[&str]); 3] = [
                 ("title", &change.title, &["title", "ctrTitle"]),
                 ("subtitle", &change.subtitle, &["subTitle"]),
@@ -1206,10 +1439,31 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
 
     // What was looked for and is nowhere is worth a word.
     if finished {
+        for (k, change) in changes.iter().enumerate() {
+            let gone = change
+                .slide
+                .and_then(|n| (n as usize).checked_sub(1))
+                .is_some_and(|i| removed.contains(&i));
+            if change.fill
+                && replacing[k].is_some()
+                && !gone
+                && filled[k] == 0
+                && b.values.is_some()
+            {
+                b.warn(
+                    &format!("/changes/{k}/fill"),
+                    "no placeholder was found",
+                    Some("a placeholder stands in the text of a slide as {{name}}, within one paragraph"),
+                );
+            }
+        }
         for (k, usable) in replacing.iter().enumerate() {
             let Some(usable) = usable else { continue };
             let slide = changes[k].slide;
-            if slide.is_some_and(|n| removed.contains(&(n as usize - 1))) {
+            if slide
+                .and_then(|n| (n as usize).checked_sub(1))
+                .is_some_and(|i| removed.contains(&i))
+            {
                 continue;
             }
             for (((old, _), at), n) in usable.pairs.iter().zip(&usable.paths).zip(&usable.found) {
@@ -1252,6 +1506,7 @@ mod tests {
             bytes: 1 << 20,
             matches: 1000,
             nodes: 10_000,
+            scan: u64::MAX,
             spent: None,
         }
     }

@@ -18,7 +18,8 @@ use kheru_ooxml::{Error, ns};
 use crate::design::{Design, LayoutDef, PhDef};
 use crate::model::{Info, Mask, TransitionKind, VAlign};
 use crate::scene::{
-    Media, Ph, PhKind, PictureShape, Rect, SceneSlide, Shape, ShapeKind, TableShape, TextShape,
+    Comment, Media, Ph, PhKind, PictureShape, Rect, Remark, SceneSlide, Shape, ShapeKind,
+    TableShape, TextShape,
 };
 use crate::text::{LinkTarget, Text, level_props, to_body};
 
@@ -33,6 +34,16 @@ const CT_NOTES_MASTER: &str =
     "application/vnd.openxmlformats-officedocument.presentationml.notesMaster+xml";
 const CT_NOTES: &str =
     "application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml";
+const CT_COMMENTS: &str =
+    "application/vnd.openxmlformats-officedocument.presentationml.comments+xml";
+const CT_COMMENT_AUTHORS: &str =
+    "application/vnd.openxmlformats-officedocument.presentationml.commentAuthors+xml";
+/// The comments PowerPoint has written since 2021, which are built in
+/// another way.
+pub(crate) const REL_MODERN_COMMENTS: &str =
+    "http://schemas.microsoft.com/office/2018/10/relationships/comments";
+/// The most people a file may name as authors of comments.
+const MAX_AUTHORS: usize = 10_000;
 const CT_PRES_PROPS: &str =
     "application/vnd.openxmlformats-officedocument.presentationml.presProps+xml";
 const CT_VIEW_PROPS: &str =
@@ -87,6 +98,146 @@ pub struct Plan {
     /// Pictures that are already in the file: their number among the
     /// pictures of the scene, and the name of their part.
     pub media: Vec<(usize, String)>,
+    /// Comments to add to slides that stay, by the name of the slide's part.
+    pub comments: Vec<(String, Vec<Comment>)>,
+}
+
+/// One person who wrote comments, as a file lists them.
+#[derive(Debug, Clone, PartialEq)]
+struct Author {
+    id: u32,
+    name: String,
+    initials: String,
+    /// The number of the last comment of this person.
+    last: u32,
+    /// Whether the file listed the person before.
+    known: bool,
+}
+
+/// The people who wrote comments.
+#[derive(Debug, Default)]
+struct Authors {
+    list: Vec<Author>,
+    /// Whether anything was signed since the list was read.
+    used: bool,
+}
+
+impl Authors {
+    /// The list a file holds. What is not a sound entry is passed over.
+    fn read(root: &Element) -> Self {
+        let mut list: Vec<Author> = Vec::new();
+        for e in root.elements().filter(|e| e.is(ns::P, "cmAuthor")) {
+            let Some(id) = e.attr("id").and_then(|v| v.parse::<u32>().ok()) else {
+                continue;
+            };
+            if list.len() >= MAX_AUTHORS || list.iter().any(|a| a.id == id) {
+                continue;
+            }
+            list.push(Author {
+                id,
+                name: e.attr("name").unwrap_or_default().to_owned(),
+                initials: e.attr("initials").unwrap_or_default().to_owned(),
+                last: e.attr("lastIdx").and_then(|v| v.parse().ok()).unwrap_or(0),
+                known: true,
+            });
+        }
+        Self { list, used: false }
+    }
+
+    /// The place of a person in the list, who is added if new.
+    fn find(&mut self, name: &str, initials: &str) -> Result<usize, Error> {
+        if let Some(at) = self.list.iter().position(|a| a.name == name) {
+            return Ok(at);
+        }
+        if self.list.len() >= MAX_AUTHORS {
+            return Err(Error::Package(format!(
+                "more than {MAX_AUTHORS} people wrote comments"
+            )));
+        }
+        let id = self
+            .list
+            .iter()
+            .map(|a| a.id)
+            .max()
+            .map_or(Some(0), |m| m.checked_add(1))
+            .ok_or_else(|| Error::Package("no number is left for an author".into()))?;
+        self.list.push(Author {
+            id,
+            name: name.to_owned(),
+            initials: initials.to_owned(),
+            last: 0,
+            known: false,
+        });
+        Ok(self.list.len() - 1)
+    }
+
+    /// Signs one comment: the number of the person and of the comment.
+    fn sign(&mut self, remark: &Remark) -> Result<(u32, u32), Error> {
+        let at = self.find(&remark.author, &remark.initials)?;
+        let author = &mut self.list[at];
+        author.last = author
+            .last
+            .checked_add(1)
+            .filter(|n| *n < i32::MAX as u32)
+            .ok_or_else(|| Error::Package("no number is left for a comment".into()))?;
+        self.used = true;
+        Ok((author.id, author.last))
+    }
+
+    /// Takes note of a comment that is in the file already, so that no
+    /// number is given twice.
+    fn seen(&mut self, id: u32, idx: u32) {
+        if let Some(a) = self.list.iter_mut().find(|a| a.id == id) {
+            a.last = a.last.max(idx);
+        }
+    }
+}
+
+/// Writes one comment or one answer to a comment.
+fn write_comment(
+    w: &mut XmlWriter,
+    remark: &Remark,
+    (author, idx): (u32, u32),
+    at: (f64, f64),
+    parent: Option<(u32, u32)>,
+    declare: bool,
+) {
+    w.start("p:cm");
+    if declare {
+        w.attr("xmlns:p", ns::P);
+    }
+    w.attr("authorId", author);
+    // PowerPoint writes the moment without a zone.
+    if let Some(date) = &remark.date {
+        w.attr("dt", date.trim_end_matches('Z'));
+    }
+    w.attr("idx", idx);
+    // The place counts in 576ths of an inch.
+    let unit = |pt: f64| (pt * 8.0).round().clamp(0.0, 1_000_000.0) as i64;
+    w.start("p:pos")
+        .attr("x", unit(at.0))
+        .attr("y", unit(at.1))
+        .end();
+    w.text_elem("p:text", &remark.text);
+    w.start("p:extLst");
+    w.start("p:ext")
+        .attr("uri", "{C676402C-5697-4E1C-873F-D02D1690AC5C}");
+    w.start("p15:threadingInfo")
+        .attr(
+            "xmlns:p15",
+            "http://schemas.microsoft.com/office/powerpoint/2012/main",
+        )
+        .attr("timeZoneBias", 0);
+    if let Some((author, idx)) = parent {
+        w.start("p15:parentCm")
+            .attr("authorId", author)
+            .attr("idx", idx)
+            .end();
+    }
+    w.end();
+    w.end();
+    w.end();
+    w.end();
 }
 
 /// Refuses to go on when the time is up.
@@ -241,6 +392,8 @@ struct Writer<'a> {
     /// Whether the file is written from nothing, with names that follow
     /// from the order of the slides.
     fresh: bool,
+    /// The people who wrote comments.
+    authors: Authors,
 }
 
 impl Writer<'_> {
@@ -803,6 +956,146 @@ impl Writer<'_> {
             };
             self.notes_slide(&part, &notes_part, notes)?;
         }
+        self.comments(&part, index, &slide.comments)
+    }
+
+    /// Writes comments, each followed by its answers.
+    fn comment_list(
+        &mut self,
+        w: &mut XmlWriter,
+        comments: &[Comment],
+        declare: bool,
+    ) -> Result<(), Error> {
+        for c in comments {
+            let own = self.authors.sign(&c.remark)?;
+            write_comment(w, &c.remark, own, c.at, None, declare);
+            for reply in &c.replies {
+                let signed = self.authors.sign(reply)?;
+                write_comment(w, reply, signed, c.at, Some(own), declare);
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes the comments of a slide as a part of their own, or adds them
+    /// to the comments the slide has.
+    fn comments(&mut self, part: &str, index: usize, comments: &[Comment]) -> Result<(), Error> {
+        if comments.is_empty() {
+            return Ok(());
+        }
+        let limits = self.scene.limits;
+        let old = self
+            .pkg
+            .targets_by_type(part, ns::rel::COMMENTS)
+            .into_iter()
+            .find(|n| {
+                self.pkg
+                    .get(n)
+                    .is_some_and(|p| p.content_type == CT_COMMENTS)
+            });
+        if let Some(name) = old {
+            let mut root = self.pkg.xml(&name, limits)?;
+            if !root.is(ns::P, "cmLst") {
+                return Err(Error::Package(format!("{name} is not a list of comments")));
+            }
+            for e in root.elements().filter(|e| e.is(ns::P, "cm")) {
+                let number = |key: &str| e.attr(key).and_then(|v| v.parse::<u32>().ok());
+                if let (Some(id), Some(idx)) = (number("authorId"), number("idx")) {
+                    self.authors.seen(id, idx);
+                }
+            }
+            // Every new comment names its namespace itself, whatever the
+            // old list calls it.
+            let mut w = XmlWriter::document();
+            w.start("p:cmLst").attr("xmlns:p", ns::P);
+            self.comment_list(&mut w, comments, true)?;
+            let added = kheru_ooxml::xml::parse(w.finish().as_bytes(), limits)?;
+            root.children.extend(added.children);
+            self.pkg.put_xml(&name, CT_COMMENTS, root.to_document())?;
+            return Ok(());
+        }
+        let name = if self.fresh {
+            format!("/ppt/comments/comment{}.xml", index + 1)
+        } else {
+            self.pkg.free_name("/ppt/comments/comment", ".xml")
+        };
+        let mut w = open_root("p:cmLst");
+        self.comment_list(&mut w, comments, false)?;
+        self.pkg.put_xml(&name, CT_COMMENTS, w.finish())?;
+        self.pkg.relate(part, ns::rel::COMMENTS, &name);
+        Ok(())
+    }
+
+    /// Writes the list of the people who wrote comments, if any comment
+    /// was written: into the list the file has, or as a new part.
+    fn comment_authors(&mut self, presentation: &str) -> Result<(), Error> {
+        if !self.authors.used {
+            return Ok(());
+        }
+        let limits = self.scene.limits;
+        let old = self
+            .pkg
+            .targets_by_type(presentation, ns::rel::COMMENT_AUTHORS)
+            .into_iter()
+            .find(|n| {
+                self.pkg
+                    .get(n)
+                    .is_some_and(|p| p.content_type == CT_COMMENT_AUTHORS)
+            });
+        let entry = |w: &mut XmlWriter, a: &Author, at: usize, declare: bool| {
+            w.start("p:cmAuthor");
+            if declare {
+                w.attr("xmlns:p", ns::P);
+            }
+            w.attr("id", a.id)
+                .attr("name", &a.name)
+                .attr("initials", &a.initials)
+                .attr("lastIdx", a.last)
+                .attr("clrIdx", at % 10)
+                .end();
+        };
+        if let Some(name) = old {
+            let mut root = self.pkg.xml(&name, limits)?;
+            for e in root.elements_mut().filter(|e| e.is(ns::P, "cmAuthor")) {
+                let id = e.attr("id").and_then(|v| v.parse::<u32>().ok());
+                if let Some(a) = self
+                    .authors
+                    .list
+                    .iter()
+                    .find(|a| Some(a.id) == id && a.known)
+                {
+                    e.set_attr("lastIdx", a.last.to_string());
+                }
+            }
+            let mut w = XmlWriter::document();
+            w.start("p:cmAuthorLst").attr("xmlns:p", ns::P);
+            for (at, a) in self
+                .authors
+                .list
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| !a.known)
+            {
+                entry(&mut w, a, at, true);
+            }
+            let added = kheru_ooxml::xml::parse(w.finish().as_bytes(), limits)?;
+            root.children.extend(added.children);
+            return self
+                .pkg
+                .put_xml(&name, CT_COMMENT_AUTHORS, root.to_document());
+        }
+        let name = if self.fresh {
+            "/ppt/commentAuthors.xml".to_owned()
+        } else {
+            self.pkg.free_name("/ppt/commentAuthors", ".xml")
+        };
+        let mut w = open_root("p:cmAuthorLst");
+        for (at, a) in self.authors.list.iter().enumerate() {
+            entry(&mut w, a, at, false);
+        }
+        self.pkg.put_xml(&name, CT_COMMENT_AUTHORS, w.finish())?;
+        self.pkg
+            .relate(presentation, ns::rel::COMMENT_AUTHORS, &name);
         Ok(())
     }
 
@@ -1128,6 +1421,7 @@ pub fn write(scene: &Scene, package: Option<Package>) -> Result<Vec<u8>, Error> 
         notes_master: NOTES_MASTER.to_owned(),
         slide_parts: (0..scene.slides.len()).map(slide_name).collect(),
         fresh: true,
+        authors: Authors::default(),
     };
     let has_notes = scene.slides.iter().any(|s| s.notes.is_some());
     wr.pkg.relate(ROOT, ns::rel::OFFICE_DOCUMENT, PRESENTATION);
@@ -1148,6 +1442,7 @@ pub fn write(scene: &Scene, package: Option<Package>) -> Result<Vec<u8>, Error> 
         in_time(scene)?;
         wr.slide(i, slide, has_notes)?;
     }
+    wr.comment_authors(PRESENTATION)?;
 
     properties(scene, &mut wr.pkg)?;
     pack(scene, &wr.pkg)
@@ -1640,6 +1935,18 @@ fn write_into(
             pkg.get(n)
                 .is_some_and(|p| p.content_type == CT_NOTES_MASTER)
         });
+    // The people who wrote the comments the file has. A template has
+    // forgotten them by now.
+    let authors = pkg
+        .targets_by_type(pres_name, ns::rel::COMMENT_AUTHORS)
+        .into_iter()
+        .find(|n| {
+            pkg.get(n)
+                .is_some_and(|p| p.content_type == CT_COMMENT_AUTHORS)
+        })
+        .and_then(|n| pkg.xml(&n, limits).ok())
+        .map(|root| Authors::read(&root))
+        .unwrap_or_default();
     let mut wr = Writer {
         scene,
         notes_master: known_master
@@ -1660,6 +1967,7 @@ fn write_into(
         layout_parts,
         slide_parts,
         fresh: false,
+        authors,
     };
 
     let p = pres
@@ -1819,6 +2127,15 @@ fn write_into(
         let name = wr.pkg.free_name("/ppt/notesSlides/notesSlide", ".xml");
         wr.notes_slide(part, &name, notes)?;
     }
+    for (part, comments) in scene
+        .plan
+        .map(|p| p.comments.as_slice())
+        .unwrap_or_default()
+    {
+        in_time(scene)?;
+        wr.comments(part, 0, comments)?;
+    }
+    wr.comment_authors(pres_name)?;
     wr.pkg
         .put_xml(pres_name, CT_PRESENTATION, pres.to_document())?;
     if !editing {

@@ -17,6 +17,8 @@ pub mod check;
 pub mod decode;
 pub mod design;
 pub mod edit;
+pub mod fill;
+pub mod format;
 pub mod layout;
 mod metrics;
 pub mod model;
@@ -87,8 +89,12 @@ pub struct Limits {
     pub max_time: Option<std::time::Duration>,
     /// The most series of a chart.
     pub max_chart_series: usize,
+    /// The most comments and answers of a presentation.
+    pub max_comments: usize,
     /// The limits of the file that is written or read.
     pub package: kheru_ooxml::Limits,
+    /// What filling in data may cost.
+    pub data: fill::FillLimits,
 }
 
 impl Default for Limits {
@@ -114,7 +120,13 @@ impl Default for Limits {
             max_chart_label_chars: 255,
             max_time: Some(std::time::Duration::from_secs(60)),
             max_chart_series: 60,
+            max_comments: 2000,
             package: kheru_ooxml::Limits::default(),
+            data: fill::FillLimits {
+                max_nodes: 500_000,
+                max_bytes: 16 * 1024 * 1024,
+                max_work: 50_000_000,
+            },
         }
     }
 }
@@ -179,10 +191,35 @@ pub struct Laid {
 
 /// Reads the JSON into a presentation, or says everything that is wrong with it.
 pub fn parse(json: &[u8], limits: &Limits) -> Result<Document, Failure> {
-    read(json, limits).map(|(document, _)| document)
+    read(json, None, limits).map(|r| r.document)
 }
 
-fn read(json: &[u8], limits: &Limits) -> Result<(Document, serde_json::Value), Failure> {
+/// A document that was read.
+struct Read {
+    document: Document,
+    /// The JSON it was read from, with the data filled in.
+    value: serde_json::Value,
+    /// The values that were filled in, if the document asked for data.
+    values: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+/// The JSON of a document with its data filled in: repetitions, conditions
+/// and components are resolved, and placeholders stand as their values.
+/// A problem found after the filling names its place in this; one found
+/// while filling names its place in the document as written.
+pub fn expand(
+    json: &[u8],
+    data: Option<&serde_json::Value>,
+    limits: &Limits,
+) -> Result<serde_json::Value, Failure> {
+    read(json, data, limits)
+        .map(|r| r.value)
+        .map_err(|f| Failure {
+            problems: tidy_all(f.problems),
+        })
+}
+
+fn read(json: &[u8], data: Option<&serde_json::Value>, limits: &Limits) -> Result<Read, Failure> {
     if json.len() > limits.max_input_bytes {
         return Err(Failure::one(format!(
             "the input has {} bytes; {} is the most",
@@ -242,6 +279,20 @@ fn read(json: &[u8], limits: &Limits) -> Result<(Document, serde_json::Value), F
             });
         }
     }
+    // Data is filled in before anything is checked: what is checked is
+    // the document that results.
+    let mut values = None;
+    let value = if fill::is_template(map) || data.is_some() {
+        let (filled, used) = fill::expand_with_values(map, data, &limits.data)
+            .map_err(|problems| Failure { problems })?;
+        values = Some(used);
+        serde_json::Value::Object(filled)
+    } else {
+        value
+    };
+    let serde_json::Value::Object(map) = &value else {
+        return Err(Failure::one("the input could not be read"));
+    };
     if let Some(serde_json::Value::Array(slides)) = map.get("slides")
         && slides.len() > limits.max_slides
     {
@@ -256,7 +307,11 @@ fn read(json: &[u8], limits: &Limits) -> Result<(Document, serde_json::Value), F
     let document = Document::decode(&value, &mut cx);
     let problems = cx.finish();
     match document {
-        Some(d) if problems.is_empty() => Ok((d, value)),
+        Some(document) if problems.is_empty() => Ok(Read {
+            document,
+            value,
+            values,
+        }),
         _ if problems.is_empty() => Err(Failure::one("the input could not be read")),
         _ => Err(Failure { problems }),
     }
@@ -326,7 +381,35 @@ fn tidy_all(problems: Vec<Problem>) -> Vec<Problem> {
 
 /// Reads the JSON and places everything on slides.
 pub fn lay_out(json: &[u8], assets: &Assets, limits: &Limits) -> Result<Laid, Failure> {
-    match lay_out_raw(json, assets, limits) {
+    lay_out_with_data(json, None, assets, limits)
+}
+
+/// As [`lay_out`], with data that is laid over the `data` of the document.
+pub fn lay_out_with_data(
+    json: &[u8],
+    data: Option<&serde_json::Value>,
+    assets: &Assets,
+    limits: &Limits,
+) -> Result<Laid, Failure> {
+    lay_out_from(json, data, Files::Given(assets), limits)
+}
+
+/// Where the files a presentation names come from.
+#[derive(Clone, Copy)]
+enum Files<'a> {
+    /// They were handed over.
+    Given(&'a Assets),
+    /// They are looked up once the document is read and its data filled in.
+    Found(&'a dyn Fn(&serde_json::Value) -> Assets),
+}
+
+fn lay_out_from(
+    json: &[u8],
+    data: Option<&serde_json::Value>,
+    files: Files,
+    limits: &Limits,
+) -> Result<Laid, Failure> {
+    match lay_out_raw(json, data, files, limits) {
         Ok(mut laid) => {
             laid.warnings = tidy_all(laid.warnings);
             Ok(laid)
@@ -337,7 +420,12 @@ pub fn lay_out(json: &[u8], assets: &Assets, limits: &Limits) -> Result<Laid, Fa
     }
 }
 
-fn lay_out_raw(json: &[u8], assets: &Assets, limits: &Limits) -> Result<Laid, Failure> {
+fn lay_out_raw(
+    json: &[u8],
+    data: Option<&serde_json::Value>,
+    files: Files,
+    limits: &Limits,
+) -> Result<Laid, Failure> {
     let started = std::time::Instant::now();
     let late = || limits.max_time.is_some_and(|t| started.elapsed() > t);
     let too_late = || {
@@ -346,7 +434,19 @@ fn lay_out_raw(json: &[u8], assets: &Assets, limits: &Limits) -> Result<Laid, Fa
             limits.max_time.unwrap_or_default().as_secs_f64()
         ))
     };
-    let (mut document, value) = read(json, limits)?;
+    let Read {
+        mut document,
+        value,
+        values,
+    } = read(json, data, limits)?;
+    let found;
+    let assets: &Assets = match files {
+        Files::Given(assets) => assets,
+        Files::Found(look_up) => {
+            found = look_up(&value);
+            &found
+        }
+    };
     let mut problems = Vec::new();
     if let Some(lang) = &document.lang
         && !kheru_ooxml::text::is_lang(lang)
@@ -464,6 +564,7 @@ fn lay_out_raw(json: &[u8], assets: &Assets, limits: &Limits) -> Result<Laid, Fa
     let (slides, plan, media, errors, mut warnings) = {
         let mut builder = layout::Builder::new(&design, &document, assets, limits);
         builder.deadline = limits.max_time.map(|t| started + t);
+        builder.values = values.map(serde_json::Value::Object);
         let mut slides: Vec<SceneSlide> = Vec::new();
         let mut plan = None;
         match template.as_mut().filter(|_| editing) {
@@ -527,8 +628,41 @@ fn lay_out_raw(json: &[u8], assets: &Assets, limits: &Limits) -> Result<Laid, Fa
 /// `assets` holds the files the JSON refers to by name. Nothing is read from
 /// disk or from the network.
 pub fn render(json: &[u8], assets: &Assets, limits: &Limits) -> Result<Output, Failure> {
+    render_with_data(json, None, assets, limits)
+}
+
+/// As [`render`], with data that is laid over the `data` of the document:
+/// the same description gives another presentation for other data.
+pub fn render_with_data(
+    json: &[u8],
+    data: Option<&serde_json::Value>,
+    assets: &Assets,
+    limits: &Limits,
+) -> Result<Output, Failure> {
+    render_from(json, data, Files::Given(assets), limits)
+}
+
+/// As [`render_with_data`], for a caller that does not know which files a
+/// document names before its data is filled in: `files` is given the
+/// filled document and hands over the files it names. The data is filled
+/// in once.
+pub fn render_looking_up(
+    json: &[u8],
+    data: Option<&serde_json::Value>,
+    files: &dyn Fn(&serde_json::Value) -> Assets,
+    limits: &Limits,
+) -> Result<Output, Failure> {
+    render_from(json, data, Files::Found(files), limits)
+}
+
+fn render_from(
+    json: &[u8],
+    data: Option<&serde_json::Value>,
+    files: Files,
+    limits: &Limits,
+) -> Result<Output, Failure> {
     let started = std::time::Instant::now();
-    let mut laid = lay_out(json, assets, limits)?;
+    let mut laid = lay_out_from(json, data, files, limits)?;
     // The file of a template is written into, not copied.
     let package = laid
         .template
@@ -561,6 +695,27 @@ pub fn render(json: &[u8], assets: &Assets, limits: &Limits) -> Result<Output, F
 /// writing a file.
 pub fn check(json: &[u8], assets: &Assets, limits: &Limits) -> Result<Vec<Problem>, Failure> {
     lay_out(json, assets, limits).map(|l| l.warnings)
+}
+
+/// As [`check`], with data that is laid over the `data` of the document.
+pub fn check_with_data(
+    json: &[u8],
+    data: Option<&serde_json::Value>,
+    assets: &Assets,
+    limits: &Limits,
+) -> Result<Vec<Problem>, Failure> {
+    lay_out_with_data(json, data, assets, limits).map(|l| l.warnings)
+}
+
+/// As [`check_with_data`], with the files looked up as in
+/// [`render_looking_up`].
+pub fn check_looking_up(
+    json: &[u8],
+    data: Option<&serde_json::Value>,
+    files: &dyn Fn(&serde_json::Value) -> Assets,
+    limits: &Limits,
+) -> Result<Vec<Problem>, Failure> {
+    lay_out_from(json, data, Files::Found(files), limits).map(|l| l.warnings)
 }
 
 /// The JSON Schema of a presentation.

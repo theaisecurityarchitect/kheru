@@ -1,4 +1,5 @@
-//! The command line: `kheru render`, `kheru check`, `kheru schema`.
+//! The command line: `kheru render`, `kheru check`, `kheru expand`,
+//! `kheru schema`.
 
 use std::fs;
 use std::io::{Read, Write};
@@ -11,15 +12,20 @@ const USAGE: &str = "\
 Kheru writes PowerPoint presentations from JSON.
 
 Usage:
-  kheru render <in.json> -o <out.pptx> [--assets <dir>] [--strict]
-  kheru check  <in.json> [--assets <dir>] [--strict]
+  kheru render <in.json> -o <out.pptx> [--data <data.json>] [--assets <dir>] [--strict]
+  kheru check  <in.json> [--data <data.json>] [--assets <dir>] [--strict]
+  kheru expand <in.json> [--data <data.json>]
   kheru schema
 
 <in.json> may be - to read from standard input. Pictures, the template and
 the file to change that are named in the JSON are looked up in --assets, or next to the JSON file; with
 standard input only in --assets. Every file below that directory can end up
 in the presentation if the JSON names it, so hand over a directory that
-holds nothing else. --strict treats warnings as errors. Problems are printed one per line as
+holds nothing else. --data names a JSON object whose values are laid over
+the \"data\" of the document; expand prints the document with the data
+filled in. A problem found while filling names its place in the document
+as written, any other its place in the filled document. --strict
+treats warnings as errors. Problems are printed one per line as
 \"/path/in/json: what is wrong (how to fix it)\".
 
 Exit codes: 0 fine, 1 the presentation has problems, 2 wrong usage or a
@@ -31,6 +37,7 @@ struct Args {
     input: Option<String>,
     output: Option<PathBuf>,
     assets: Option<PathBuf>,
+    data: Option<PathBuf>,
     strict: bool,
 }
 
@@ -50,12 +57,14 @@ fn args() -> Result<Args, String> {
         input: None,
         output: None,
         assets: None,
+        data: None,
         strict: false,
     };
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "-o" | "--output" => out.output = Some(it.next().ok_or("-o needs a file name")?.into()),
             "--assets" => out.assets = Some(it.next().ok_or("--assets needs a directory")?.into()),
+            "--data" => out.data = Some(it.next().ok_or("--data needs a file name")?.into()),
             "--strict" => out.strict = true,
             a if a.starts_with('-') && a != "-" => return Err(format!("unknown option {a}")),
             _ if out.input.is_none() => out.input = Some(arg),
@@ -120,16 +129,13 @@ fn wanted(value: &serde_json::Value, depth: usize, out: &mut Vec<String>) {
 /// Reads the files the JSON names from the directory. Names that would
 /// leave the directory are not read: they stay missing and are reported
 /// like any other missing file.
-fn load_assets(json: &[u8], dir: &Path, limits: &Limits) -> Assets {
+fn load_assets(value: &serde_json::Value, dir: &Path, limits: &Limits) -> Assets {
     let mut assets = Assets::new();
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(json) else {
-        return assets;
-    };
     let Ok(root) = dir.canonicalize() else {
         return assets;
     };
     let mut names = Vec::new();
-    wanted(&value, 0, &mut names);
+    wanted(value, 0, &mut names);
     let templates: Vec<String> = ["template", "edit"]
         .iter()
         .filter_map(|key| value.get(key).and_then(|t| t.as_str()))
@@ -212,7 +218,7 @@ fn run() -> Result<bool, String> {
             let _ = writeln!(std::io::stdout().lock(), "{text}");
             Ok(true)
         }
-        "render" | "check" => {
+        "render" | "check" | "expand" => {
             let input = args.input.ok_or("no input file given")?;
             let max = limits.max_input_bytes as u64;
             let (json, base) = if input == "-" {
@@ -230,14 +236,41 @@ fn run() -> Result<bool, String> {
                     Some(dir.map_or_else(|| PathBuf::from("."), Path::to_path_buf)),
                 )
             };
-            // JSON from standard input has no place of its own: files are
-            // only read from a directory that was named.
-            let assets = match args.assets.as_deref().or(base.as_deref()) {
-                Some(dir) => load_assets(&json, dir, &limits),
+            let data: Option<serde_json::Value> = match &args.data {
+                Some(path) => {
+                    let name = path.display().to_string();
+                    let file = fs::File::open(path).map_err(|e| format!("{name}: {e}"))?;
+                    let bytes = read_bounded(file, max, &name)?;
+                    Some(serde_json::from_slice(&bytes).map_err(|e| format!("{name}: {e}"))?)
+                }
+                None => None,
+            };
+            let data = data.as_ref();
+            if args.command == "expand" {
+                return match kheru::expand(&json, data, &limits) {
+                    Ok(filled) => {
+                        let text =
+                            serde_json::to_string_pretty(&filled).map_err(|e| e.to_string())?;
+                        let _ = writeln!(std::io::stdout().lock(), "{text}");
+                        Ok(true)
+                    }
+                    Err(f) => {
+                        print("error", &f.problems);
+                        Ok(false)
+                    }
+                };
+            }
+            // The files a document names may come from its data, so they
+            // are looked for in the document with the data filled in. JSON
+            // from standard input has no place of its own: files are only
+            // read from a directory that was named.
+            let dir = args.assets.clone().or(base);
+            let files = |filled: &serde_json::Value| match &dir {
+                Some(dir) => load_assets(filled, dir, &limits),
                 None => Assets::new(),
             };
             if args.command == "check" {
-                return match kheru::check(&json, &assets, &limits) {
+                return match kheru::check_looking_up(&json, data, &files, &limits) {
                     Ok(warnings) => {
                         print("warning", &warnings);
                         Ok(warnings.is_empty() || !args.strict)
@@ -249,7 +282,7 @@ fn run() -> Result<bool, String> {
                 };
             }
             let output = args.output.ok_or("render needs -o <out.pptx>")?;
-            match kheru::render(&json, &assets, &limits) {
+            match kheru::render_looking_up(&json, data, &files, &limits) {
                 Ok(out) => {
                     print("warning", &out.warnings);
                     if args.strict && !out.warnings.is_empty() {

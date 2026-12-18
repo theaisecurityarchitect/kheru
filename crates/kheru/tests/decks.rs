@@ -17,6 +17,7 @@ const EXAMPLES: &[(&str, &str, usize)] = &[
         include_str!("../../../examples/business-figures.json"),
         11,
     ),
+    ("regions", include_str!("../../../examples/regions.json"), 7),
 ];
 
 fn make(json: &str) -> kheru::Output {
@@ -444,4 +445,60 @@ fn every_slide_size_gives_a_sound_file_without_warnings() {
     assert!(wrong.iter().any(|p| p.path == "/size"), "{wrong:?}");
     let wrong = problems(r#"{"kheru": 1, "size": "16:8", "slides": []}"#);
     assert!(wrong.iter().any(|p| p.path == "/size"), "{wrong:?}");
+}
+
+#[test]
+fn bars_start_at_zero_and_lines_need_not() {
+    let chart = |kind: &str, extra: &str| {
+        let json = format!(
+            r#"{{"kheru": 1, "slides": [{{"title": "x", "chart": {{"kind": "{kind}",
+                "series": [{{"name": "s", "values": [420, 400, 390]}}]{extra}}}}}]}}"#
+        );
+        let pkg = sound(&make(&json).pptx);
+        let name = pkg
+            .names()
+            .find(|n| n.contains("/charts/chart"))
+            .unwrap()
+            .to_owned();
+        common::text(&pkg, &name)
+    };
+    assert!(chart("column", "").contains(r#"<c:min val="0"/>"#));
+    assert!(chart("bar", "").contains(r#"<c:min val="0"/>"#));
+    assert!(chart("area", "").contains(r#"<c:min val="0"/>"#));
+    assert!(!chart("line", "").contains("<c:min "));
+    // The author's own lowest value is kept.
+    let own = chart("column", r#", "y_axis": {"min": 300}"#);
+    assert!(own.contains(r#"<c:min val="300"/>"#), "{own}");
+    // Bars below zero end at zero.
+    let json = r#"{"kheru": 1, "slides": [{"title": "x", "chart": {"kind": "column",
+        "series": [{"name": "s", "values": [-4, -2]}]}}]}"#;
+    let pkg = sound(&make(json).pptx);
+    let name = pkg
+        .names()
+        .find(|n| n.contains("/charts/chart"))
+        .unwrap()
+        .to_owned();
+    assert!(common::text(&pkg, &name).contains(r#"<c:max val="0"/>"#));
+    // The author's highest value of zero is kept, not dropped for a lowest of zero.
+    let own = chart("column", r#", "y_axis": {"max": 0}"#);
+    assert!(
+        own.contains(r#"<c:max val="0"/>"#) && !own.contains("<c:min "),
+        "{own}"
+    );
+    // A line on the second axis that dips below zero does not keep the bars from starting at zero.
+    let json = r#"{"kheru": 1, "slides": [{"title": "x", "chart": {"kind": "column", "series": [
+        {"name": "bars", "values": [420, 400]},
+        {"name": "line", "kind": "line", "axis": "secondary", "values": [-1, 2]}]}}]}"#;
+    let pkg = sound(&make(json).pptx);
+    let name = pkg
+        .names()
+        .find(|n| n.contains("/charts/chart"))
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        common::text(&pkg, &name)
+            .matches(r#"<c:min val="0"/>"#)
+            .count(),
+        1
+    );
 }

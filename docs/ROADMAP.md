@@ -39,13 +39,14 @@ brackets say how far an open item is.
 ## 4. Presenting
 - [x] Speaker notes, slide numbers, date, footer, sections
 - [ ] Transitions; animations: appear, emphasis, leave, paths, order and timing
-- [ ] Links between slides, comments, hidden slides, slide sizes
-      (done: links, hidden slides; the sizes 16:9, 4:3, 16:10, A4, letter and free ones, tested and looked at in PowerPoint, with layouts made for landscape. Open: comments)
+- [x] Links between slides, comments, hidden slides, slide sizes
+      (links, hidden slides; the sizes 16:9, 4:3, 16:10, A4, letter and free ones, tested and looked at in PowerPoint, with layouts made for landscape. Comments with authors, dates and answers, also added to a file: PowerPoint for Mac reads them and writes them back whole. Not looked at on screen: where the mark of a comment sits. Not yet: adding to comments in the newer form PowerPoint writes since 2021, and marking a comment as settled)
 
 ## 5. Templates and existing files
 - [x] Start from a given PPTX or POTX and use its layouts, colours and fonts
       (checked by hand with three templates made by PowerPoint for Mac, as .pptx and .potx. Not yet: several masters in one template, the first is used; decoration of the template is not known to the overlap and contrast checks)
-- [ ] Fill placeholders, repeat slides over supplied data, within limits
+- [x] Fill placeholders, repeat slides over supplied data, within limits
+      (`data`, `let`, `each`, `if`, components, formats by language, data from outside with `--data`; in a file that is changed, `fill` fills placeholders in the text of its slides. Looked at in PowerPoint with `examples/regions.json`. Not yet: repeating a slide of an existing file for every entry of a list)
 - [x] Change an existing PPTX by JSON instructions and leave everything else in it untouched
       (text, pictures, notes, hiding, removing, moving and adding slides; checked by hand with two files saved by PowerPoint for Mac. Not yet: the data of charts, rows and columns of tables, text in diagrams)
 - [ ] Good own templates: pitch, report, project status, training, company introduction

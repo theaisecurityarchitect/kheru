@@ -34,6 +34,14 @@ an AI agent that has been taken over.
   - What the changes may add is counted for one request: the text that
     replacing adds, the places at which text is replaced, and the
     formatting copied for new text. One slide is held in memory at a time.
+- Data that is filled into a document gives values, never parts of a
+  presentation: what it contains is not read as a placeholder, not in a new
+  presentation and not in a file that is changed; in a text it is text; and
+  an object of the data cannot be put into the document. Filling has a
+  budget of work that every repetition, condition and calculation counts
+  against, and the filled document is limited in values and bytes. A
+  document that is itself not trusted can still name any file handed over
+  and write any text, with or without data.
 - Links lead only to https, http, mailto and tel addresses and to other
   slides. In a template or a file that is changed, other links (to files,
   to programs, to other presentations) are taken out, and that is reported.

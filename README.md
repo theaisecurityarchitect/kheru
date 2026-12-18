@@ -49,7 +49,7 @@ kheru schema                          # the JSON Schema of the format
 A slide says what it is for and what it holds; where things go follows from
 that. The fields of a slide are shortcuts for the common cases (`bullets`,
 `chart`, `table`, `numbers`, `timeline`, `team`, `quote`, `left` and `right`,
-`takeaway`, `notes`); `content` takes any mix of elements, and each element
+`takeaway`, `notes`, `comments`); `content` takes any mix of elements, and each element
 can be placed by hand with `x`, `y`, `width` and `height`. The schema
 describes every field.
 
@@ -134,12 +134,38 @@ slides: a section starts where its first slide now stands.
   distorted. Give `{"src": ..., "alt": ...}` to describe the new picture;
   the description of the old one does not stay.
 - `notes` replaces the speaker notes, `hidden` hides or shows the slide.
+- `comments` adds comments to the slide; those it has stay.
 - `add` takes a slide as in a new presentation and lays it out with the
   layouts, colours and fonts of the file. `after` says behind which slide
   it goes (0 for the start); without it, it goes to the end.
 
 The data of charts and the rows and columns of tables in the file cannot be
 changed yet, only their text. Macros in the file are not carried over.
+
+## Data
+
+A presentation can be written once and filled many times. `data` holds the
+values, `{{ ... }}` in any string takes one, `each` repeats slides, rows or
+bullets over a list, `if` keeps or leaves out, `let` calculates:
+
+```json
+{"kheru": 1, "lang": "de",
+ "data": {"regions": [{"name": "Nord", "revenue": 1840000}, {"name": "Süd", "revenue": 1210000}]},
+ "let": {"total": "sum(regions.*.revenue)"},
+ "slides": [
+   {"title": "Umsatz", "subtitle": "{{ total | currency:EUR }}"},
+   {"type": "each", "in": "regions", "as": "r", "content": [
+     {"title": "{{r.name}}", "bullets": ["{{ r.revenue | currency:EUR }}"]}]}
+ ]}
+```
+
+`kheru render deck.json --data figures.json -o deck.pptx` lays data from
+another file over it; `kheru expand` prints the filled document. Numbers,
+money and dates read as the language of the presentation writes them. A
+file that is changed can hold placeholders in its own text; `{"fill":
+true}` among the changes fills them. Data gives values, never parts of a
+presentation, and filling is limited in size and work.
+See [the format](docs/FORMAT.md#data) and `examples/regions.json`.
 
 ## As a library
 
