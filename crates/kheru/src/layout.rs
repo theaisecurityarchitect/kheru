@@ -68,6 +68,10 @@ pub struct Builder<'a> {
     /// the element being laid out lies.
     pub(crate) pending: Vec<crate::draw::Pending>,
     pub(crate) group_depth: usize,
+    /// How slides appear that do not say it for themselves.
+    pub(crate) transition: Option<crate::motion::Transition>,
+    /// Counts the effects that were asked for, so that they play in that order.
+    pub(crate) effect_seq: u32,
     pub(crate) elements: usize,
     pub(crate) paragraphs: usize,
     pub(crate) run_count: usize,
@@ -283,6 +287,8 @@ impl<'a> Builder<'a> {
             groups: 0,
             pending: Vec::new(),
             group_depth: 0,
+            transition: doc.transition.clone(),
+            effect_seq: 0,
             elements: 0,
             paragraphs: 0,
             run_count: 0,
@@ -711,6 +717,7 @@ impl<'a> Builder<'a> {
         self.apply_para(&mut para, style);
         Para {
             level: 0,
+            depth: 0,
             style: para,
             runs: self.runs(inline, &chars, path),
             base,
@@ -869,6 +876,7 @@ impl<'a> Builder<'a> {
                     if item.is_empty() {
                         continue;
                     }
+                    let item_start = out.len();
                     for (j, inner) in item.0.iter().enumerate() {
                         let inner_path = format!("{item_path}/{j}");
                         match inner {
@@ -910,6 +918,15 @@ impl<'a> Builder<'a> {
                                 Some("place other elements next to the list"),
                             ),
                         }
+                    }
+                    // What follows the first paragraph of an item belongs
+                    // to that item.
+                    for (k, para) in out.iter_mut().skip(item_start).enumerate() {
+                        para.depth = if k == 0 {
+                            depth
+                        } else {
+                            para.depth.max(depth.saturating_add(1))
+                        };
                     }
                 }
             }
@@ -1402,6 +1419,42 @@ impl<'a> Builder<'a> {
         if !self.count_element(path) {
             return;
         }
+        let before = out.len();
+        self.element_shapes(block, frame, ink, path, ph, out);
+        let animate = match block {
+            Block::Line(e) => Some(&e.animate),
+            Block::Group(e) => Some(&e.animate),
+            other => other.place().map(|p| &p.animate),
+        };
+        let Some(animate) = animate.filter(|a| !a.0.is_empty()) else {
+            return;
+        };
+        let at = format!("{path}/animate");
+        if self.group_depth > 0 {
+            self.error(
+                &at,
+                "an element inside a group cannot be animated by itself",
+                Some("give \"animate\" to the group"),
+            );
+            return;
+        }
+        // What an element inside this one asked for stays as it is.
+        let which: Vec<usize> = (before..out.len())
+            .filter(|&i| out[i].effects.is_empty() && !out[i].unseen)
+            .collect();
+        self.animate(&animate.0, crate::motion::By::Whole, out, &which, &at);
+    }
+
+    /// The shapes of an element.
+    fn element_shapes(
+        &mut self,
+        block: &Block,
+        frame: Rect,
+        ink: Color,
+        path: &str,
+        ph: Option<Ph>,
+        out: &mut Vec<Shape>,
+    ) {
         if let Some(place) = block.place() {
             for (key, dim) in [("width", place.width), ("height", place.height)] {
                 if dim.is_some_and(|d| d.resolve(1.0) <= 0.0) {
@@ -2728,6 +2781,18 @@ impl<'a> Builder<'a> {
             list.into_iter().flatten().for_each(|p| rename(&mut p.path));
         }
 
+        if let Some(spec) = &slide.build {
+            self.build_up(spec, &mut shapes, &format!("{path}/build"));
+        }
+        self.settle_effects(&mut shapes, &path);
+        let transition = match &slide.transition {
+            Some(t) => self.transition(t, &format!("{path}/transition")),
+            None => self
+                .transition
+                .clone()
+                .and_then(|t| self.transition(&t, "/transition")),
+        };
+
         let mut all = Vec::new();
         crate::scene::flat(&shapes, &mut all);
         let count = all.len();
@@ -2751,7 +2816,7 @@ impl<'a> Builder<'a> {
             background,
             background_picture,
             hidden: slide.hidden,
-            transition: slide.transition,
+            transition,
             section: slide.section.clone().filter(|n| !n.trim().is_empty()),
             title: slide.title.to_plain(),
             path,

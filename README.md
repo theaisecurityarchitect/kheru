@@ -215,6 +215,19 @@ A `curve` takes a path as SVG writes it, or steps; a `polygon` corners or
 a number of equal sides; a `group` holds elements together. See [the
 format](docs/FORMAT.md#drawings) and `examples/drawings.json`.
 
+## Movement
+
+```json
+{"title": "Plan", "bullets": ["Hire", "Build", "Sell"],
+ "build": "fade", "transition": {"kind": "push", "from": "bottom"}}
+```
+
+A slide appears with a `transition`; `build` lets its body come step by
+step, and `animate` on an element lets it come, stand out, move along a
+path or leave. Each effect is written the way PowerPoint writes it, so it
+shows under its own name there and can be changed. See [the
+format](docs/FORMAT.md#movement) and `examples/motion.json`.
+
 ## Looking at the result
 
 `tools/preview.sh` renders every slide as a PNG with Quick Look, which is
@@ -225,3 +238,5 @@ once; `tools/resave.sh` lets PowerPoint save a file again, which shows
 what it understood of things a PDF does not show, such as comments.
 `tools/connection-points.sh` measures in PowerPoint where lines can be
 attached to each preset shape; the table in the code comes from it.
+`tools/effects.sh` asks PowerPoint which transitions and effects it sees
+in a file.

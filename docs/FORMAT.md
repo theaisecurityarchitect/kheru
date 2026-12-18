@@ -33,6 +33,7 @@ documents, are spelled the same: `type`, `text`, `content`, `items`, `size`,
 | `info` | `title`, `subject`, `author`, `keywords`, `date`: stored in the file. Without `date` no date is stored, so that the same input gives the same file. |
 | `footer` | `text`, `date` (shown as given) and `number` (slide numbers) at the bottom of the slides. |
 | `fit` | What happens to text that does not fit its box: `shrink` makes it smaller down to a readable size, `report` leaves it and warns, `grow` lets the box grow. |
+| `transition` | How every slide appears that does not say it for itself, see [Movement](#movement). |
 | `template` | A .pptx or .potx whose design is used, see [Templates](#templates). |
 | `edit`, `changes` | A .pptx that is changed, see [Changing a file](#changing-a-file). |
 
@@ -75,7 +76,8 @@ that.
 | `section` | Starts a section of this name at this slide. |
 | `hidden` | The slide is skipped when presenting. |
 | `footer` | `false` leaves footer and slide number off this slide. |
-| `transition` | `fade`, `push`, `wipe`, `cut` or `none`. |
+| `transition` | How the slide appears: `fade`, `push`, `wipe`, … or an object. See [Movement](#movement). |
+| `build` | An effect such as `fade` that builds the body up step by step. See [Movement](#movement). |
 | `layout_name` | With a template: the layout to use, by the name PowerPoint shows. |
 
 Without `layout`, a slide with a `chart` is a chart slide, one with `left`
@@ -202,6 +204,8 @@ values; elements under `elements` are always placed by hand.
 - `name` is the name PowerPoint shows in its selection pane. It is written
   as given, so that the shape can be found by it when the file is changed
   later.
+- `animate` is what the element does when the slide is presented, see
+  [Movement](#movement).
 
 Elements that reach beyond the slide or lie on top of each other are
 reported as warnings.
@@ -273,6 +277,87 @@ slide; its size is what they take together. PowerPoint moves and sizes
 the group as one, and `alt` describes it as a whole. What lies on top of
 each other inside a group gives no warning. Groups may lie in groups, up
 to 8 deep; a table cannot be part of one.
+
+## Movement
+
+```json
+{"kheru": 1, "transition": "fade", "slides": [
+  {"title": "Plan", "bullets": ["Hire", "Build", "Sell"], "build": "fade"},
+  {"layout": "title_only", "title": "The way", "transition": {"kind": "push", "from": "bottom", "duration": 1.2},
+   "elements": [
+     {"type": "shape", "content": "Start", "x": 80, "y": 200, "width": 160, "height": 80,
+      "animate": {"effect": "fly_in", "from": "left"}},
+     {"type": "shape", "content": "Goal", "x": 640, "y": 200, "width": 160, "height": 80,
+      "animate": ["zoom", {"effect": "pulse", "start": "after", "repeat": 2}]}
+   ]}
+]}
+```
+
+**How a slide appears.** `transition` is a word, or an object with `kind`
+and more. On the presentation it holds for every slide that does not say
+it for itself; `"none"` on a slide switches it off there.
+
+| Kind | Takes |
+|---|---|
+| `fade`, `cut` | `through_black` |
+| `push`, `wipe`, `cover`, `uncover`, `pan`, `cube` | `from`: the edge the new slide comes from, `left`, `right`, `top` or `bottom` |
+| `reveal`, `flip`, `gallery` | `from`: `left` or `right`; `reveal` also `through_black` |
+| `split` | `orientation` (`horizontal`, `vertical`) and `direction` (`out` from the middle, `in` to it) |
+| `bars` | `orientation` |
+| `dissolve`, `circle` | |
+| `morph` | `by`: `object`, `word` or `letter`. Things that are on this slide and the one before it move to their new place |
+
+All of them take `duration` (seconds), `after` (the slide moves on by
+itself after so many seconds) and `click` (`false`: a click does not move
+on). `reveal`, `pan`, `flip`, `gallery`, `cube` and `morph` are newer than
+the file format's first version; a program that does not know them fades.
+
+**What an element does.** `animate` on an element is an effect: a word, an
+object, or a list of them that play one after the other.
+
+| Effect | What happens | Takes |
+|---|---|---|
+| `appear`, `fade`, `zoom`, `dissolve`, `wheel` | The element comes | |
+| `fly_in` | It flies in from an edge of the slide | `from` (`bottom` by default) |
+| `float_in` | It fades in while it rises or sinks a little | `from`: `bottom` or `top` |
+| `wipe` | It is uncovered from one side | `from` (`left` by default) |
+| `split` | It opens from its middle, or closes to it | `orientation`, `direction` |
+| `grow` | It becomes larger or smaller | `amount`: the factor, 1.5 by default |
+| `spin` | It turns | `amount`: degrees, 360 by default; less than zero turns the other way |
+| `pulse`, `teeter` | It flashes softly; it rocks | |
+| `transparency` | It becomes see-through and stays so | `amount`: 0 to 1, 0.5 by default |
+| `move` | It moves along a way | `path`: an outline as a [curve](#drawings) has it, where `[0, 0]` is the place of the element: `"M 0 0 L 200 0"` moves it 200 points to the right |
+| `disappear`, `fade_out`, `zoom_out`, `dissolve_out` | The element leaves | |
+| `fly_out`, `float_out` | It leaves to a side | `to` |
+| `wipe_out`, `split_out` | It is covered | `from`; `orientation`, `direction` |
+
+Every effect takes:
+
+- `start`: `click` (the default), `with` the effect before it, or `after` it.
+  A slide whose first effect is not started by a click starts by itself.
+- `delay` and `duration` in seconds; `repeat` (how often it plays) and
+  `reverse` (it runs back to where it began each time).
+- `by`: `whole` (the default); `paragraph` lets text come one paragraph
+  after the other, and what lies below a list item comes with it; `item`
+  lets cards, figures, the steps of a timeline, the rows of a status and
+  people come one after the other.
+- `order`: effects play in the order of the elements on the slide; a
+  lower `order` plays earlier (0 when left out).
+
+An element that is made of several shapes, such as cards, moves as one. A
+group moves as one; what is inside a group cannot be animated by itself.
+
+**Building a slide up.** `build` on a slide is one effect for the whole
+body: text comes paragraph by paragraph, figures, cards and steps one
+after the other, everything else as a whole, each with a click. The title,
+the footer and decoration stay; an element with an `animate` of its own
+keeps it.
+
+Every effect is written the way PowerPoint writes it when it is chosen
+there, so the animation pane shows it under its own name and it can be
+changed afterwards. Not yet: sounds, effects started by a click on a
+shape, a chart that comes series by series, text by word or letter, and
+changing the movement of a file that is edited.
 
 ## Colours, fills and lines
 
@@ -541,6 +626,11 @@ it. Text that is not changed keeps the language it has, and so does the
 file as a whole. `info` does not change the file; its `author` and `date`
 sign comments that name nobody.
 
+A new slide may carry a `transition`, a `build` and elements with
+`animate`; `transition` at the top holds for the new slides only. The
+movement of the slides the file has stays as it is and cannot be changed
+yet.
+
 The changes themselves may use the data as well: `{"slide": 1, "notes":
 "For {{customer}}"}`, or an `each` in `changes` that adds a slide for every
 entry of a list.
@@ -620,7 +710,7 @@ text, pictures without a description, words that have no effect.
 
 Input is treated as hostile, so everything is limited: the size of the
 JSON (16 MB) and the number of values in it, slides (500), elements,
-shapes on a slide, paragraphs, comments, pictures and their size, the rows and
-columns of tables, the values of charts, the size of the file written, and
+shapes on a slide, the effects a slide plays (1000), paragraphs, comments,
+pictures and their size, the rows and columns of tables, the values of charts, the size of the file written, and
 the time the work may take (60 seconds). Reaching a limit is an error that
 names the limit. A library caller can set each one (`Limits`).

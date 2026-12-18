@@ -1410,7 +1410,8 @@ impl Builder<'_> {
                     detail.style.before = 6.0 * s;
                     paras.push(detail);
                 }
-                let shape = self.card("Key figure", cell, fill, paras, inset, &p);
+                let mut shape = self.card("Key figure", cell, fill, paras, inset, &p);
+                shape.item = Some((r * per_row + i) as u32);
                 out.push(shape);
             }
         }
@@ -1464,6 +1465,7 @@ impl Builder<'_> {
         }
         for (i, (item, col)) in items.iter().zip(&cols).enumerate() {
             let p = format!("{path}/{i}");
+            let first_of_item = out.len();
             let ring = Rect::new(col.x, line_y - dot / 2.0, dot, dot);
             let (fill, line) = match item.state {
                 State::Done | State::Good => (accent, Line::solid(accent, Emu::from_pt(2.0 * s))),
@@ -1541,6 +1543,9 @@ impl Builder<'_> {
                 shape.path = p;
                 out.push(shape);
             }
+            for shape in &mut out[first_of_item..] {
+                shape.item = Some(i as u32);
+            }
         }
         for shape in &mut out[before..] {
             shape.part_of = Some(group);
@@ -1573,6 +1578,7 @@ impl Builder<'_> {
         let lang = self.lang.clone();
         for (i, item) in e.items.iter().enumerate() {
             let p = format!("{path}/items/{i}");
+            let first_of_item = out.len();
             let row = Rect::new(frame.x, frame.y + row_h * i as f64, frame.w, row_h);
             if i > 0 {
                 out.push(Shape::block(
@@ -1671,6 +1677,9 @@ impl Builder<'_> {
                     t.text = text;
                 }
                 out.push(shape);
+            }
+            for shape in &mut out[first_of_item..] {
+                shape.item = Some(i as u32);
             }
         }
         for shape in &mut out[before..] {

@@ -807,6 +807,7 @@ impl Design {
                     text: Text {
                         paras: vec![Para {
                             level: 0,
+                            depth: 0,
                             style: level.para.clone(),
                             runs: vec![Run {
                                 kind: RunKind::Text,

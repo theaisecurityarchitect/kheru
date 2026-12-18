@@ -155,6 +155,9 @@ pub struct Run {
 pub struct Para {
     /// The list level, 0 for the top.
     pub level: u8,
+    /// How deep the paragraph lies below a list item, however that is
+    /// written: more than 0 means it belongs to the item before it.
+    pub depth: u8,
     /// The style.
     pub style: ParaStyle,
     /// The runs.
@@ -879,6 +882,7 @@ mod tests {
                 .iter()
                 .map(|l| Para {
                     level: 0,
+                    depth: 0,
                     style: base.para.clone(),
                     runs: vec![Run {
                         kind: RunKind::Text,

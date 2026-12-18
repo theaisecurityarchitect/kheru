@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 
 use crate::curve::CurvePath;
 use crate::decode::{Cx, Decode, Defs, Object, decode_map, object, object_body, suggest, words};
+use crate::motion::{Animate, EffectSpec, Transition};
 use crate::values::{Dim, Factor, FillSpec, Length, OneOrMany, Paint, StrokeSpec, Weight};
 
 words! {
@@ -423,6 +424,9 @@ object! {
         pub rotate: Option<f64>,
         /// A name for the element, shown in PowerPoint's selection pane.
         pub name: Option<String>,
+        /// What the element does when the slide is presented: an effect
+        /// such as "fade", an object, or several of them.
+        pub animate: Animate,
     }
 }
 
@@ -635,6 +639,8 @@ object! {
         pub alt: Option<String>,
         /// A name for the element, shown in PowerPoint's selection pane.
         pub name: Option<String>,
+        /// What the line does when the slide is presented.
+        pub animate: Animate,
     }
     required(from, to)
 }
@@ -704,6 +710,9 @@ object! {
         pub alt: Option<String>,
         /// A name for the group, shown in PowerPoint's selection pane.
         pub name: Option<String>,
+        /// What the group does when the slide is presented. The elements
+        /// inside a group cannot be animated by themselves.
+        pub animate: Animate,
     }
     required(elements)
 }
@@ -1541,11 +1550,6 @@ words! {
     }
 }
 
-words! {
-    /// How a slide appears.
-    pub enum TransitionKind { None = "none", Fade = "fade", Push = "push", Wipe = "wipe", Cut = "cut" }
-}
-
 object! {
     /// A slide.
     pub struct Slide {
@@ -1600,8 +1604,13 @@ object! {
         pub section: Option<String>,
         /// Whether the footer and slide number show on this slide.
         pub footer: Option<bool>,
-        /// How the slide appears when presenting.
-        pub transition: Option<TransitionKind>,
+        /// How the slide appears when presenting: a word such as "fade",
+        /// or an object. Without it the slide takes what the presentation says.
+        pub transition: Option<Transition>,
+        /// Builds the body of the slide up step by step: an effect such as
+        /// "fade". Text comes paragraph by paragraph, cards and figures one
+        /// after the other, everything else as a whole, each with a click.
+        pub build: Option<EffectSpec>,
         /// The name of a layout of the template to use for this slide,
         /// instead of the one Kheru would pick. Only with a template.
         pub layout_name: Option<String>,
@@ -2006,6 +2015,8 @@ object! {
         pub footer: Footer,
         /// What happens when text does not fit its box, unless a box says otherwise.
         pub fit: Fit,
+        /// How every slide appears that does not say it for itself.
+        pub transition: Option<Transition>,
         /// The slides. Required unless a file is changed with `edit`.
         pub slides: Vec<Slide>,
         /// The name of a PPTX among the files handed over that is changed

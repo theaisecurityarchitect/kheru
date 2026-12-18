@@ -24,6 +24,7 @@ pub mod format;
 pub mod layout;
 mod metrics;
 pub mod model;
+pub mod motion;
 mod parts;
 pub mod pptx;
 pub mod scene;

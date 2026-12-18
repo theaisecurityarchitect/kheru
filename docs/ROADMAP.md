@@ -39,7 +39,8 @@ brackets say how far an open item is.
 
 ## 4. Presenting
 - [x] Speaker notes, slide numbers, date, footer, sections
-- [ ] Transitions; animations: appear, emphasis, leave, paths, order and timing
+- [x] Transitions; animations: appear, emphasis, leave, paths, order and timing
+      (17 transitions with side, length and moving on by itself, also one for the whole presentation; 23 effects on any element, group, line, table or chart: start by click, with or after, delay, length, repeat, back and forth, order; text paragraph by paragraph, cards, figures and steps one after the other; `build` for a whole slide. How each one is written was read from files PowerPoint wrote, not assumed. Checked with `examples/motion.json` and `tools/effects.sh`: PowerPoint names every transition and effect as meant and writes the timelines back unchanged. Not looked at: each effect playing, frame by frame. Not yet: sounds; effects started by a click on a shape; a chart that comes series by series; text by word or letter; the other effects PowerPoint has, about 130; changing the movement of a file that is edited)
 - [x] Links between slides, comments, hidden slides, slide sizes
       (links, hidden slides; the sizes 16:9, 4:3, 16:10, A4, letter and free ones, tested and looked at in PowerPoint, with layouts made for landscape. Comments with authors, dates and answers, also added to a file: PowerPoint for Mac reads them and writes them back whole. Not looked at on screen: where the mark of a comment sits. Not yet: adding comments to a file that holds some in the newer form PowerPoint writes since 2021, and marking a comment as settled)
 

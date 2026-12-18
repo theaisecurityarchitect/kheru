@@ -9,7 +9,8 @@ use kheru_ooxml::color::Color;
 use kheru_ooxml::drawing::{Fill, Geometry, Line};
 use kheru_ooxml::image::Info;
 
-use crate::model::{Mask, TransitionKind};
+use crate::model::Mask;
+use crate::motion::{Effect, Shift};
 use crate::text::{LinkTarget, Text};
 
 /// A rectangle in points from the top left corner of the slide.
@@ -290,6 +291,12 @@ pub struct Shape {
     pub unseen: bool,
     /// A number lines use to say that they are attached to this shape.
     pub mark: Option<u32>,
+    /// What the shape does when the slide is presented.
+    pub effects: Vec<Effect>,
+    /// Which item of a composed element the shape belongs to (a figure,
+    /// a step of a timeline, a row of a status), so that the items can
+    /// come one after the other.
+    pub item: Option<u32>,
 }
 
 impl Shape {
@@ -308,6 +315,8 @@ impl Shape {
             decorative: false,
             unseen: false,
             mark: None,
+            effects: Vec::new(),
+            item: None,
         }
     }
 
@@ -391,7 +400,7 @@ pub struct SceneSlide {
     /// Skipped when presenting.
     pub hidden: bool,
     /// How the slide appears.
-    pub transition: Option<TransitionKind>,
+    pub transition: Option<Shift>,
     /// A section that starts here.
     pub section: Option<String>,
     /// The title as plain text, for the outline and for checks.

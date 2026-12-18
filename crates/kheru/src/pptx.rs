@@ -16,7 +16,7 @@ use kheru_ooxml::xml::{Attr, Element, Node, XmlWriter};
 use kheru_ooxml::{Error, ns};
 
 use crate::design::{Design, LayoutDef, PhDef};
-use crate::model::{Info, Mask, TransitionKind, VAlign};
+use crate::model::{Info, Mask, VAlign};
 use crate::scene::{
     Comment, Media, Ph, PhKind, PictureShape, Rect, Remark, SceneSlide, Shape, ShapeKind,
     TableShape, TextShape,
@@ -1058,16 +1058,18 @@ impl Writer<'_> {
         w.start("p:clrMapOvr");
         w.start("a:masterClrMapping").end();
         w.end();
-        if let Some(t) = slide.transition.filter(|t| *t != TransitionKind::None) {
-            w.start("p:transition").attr("spd", "med");
-            match t {
-                TransitionKind::Fade => w.start("p:fade").end(),
-                TransitionKind::Push => w.start("p:push").attr("dir", "l").end(),
-                TransitionKind::Wipe => w.start("p:wipe").attr("dir", "r").end(),
-                TransitionKind::Cut | TransitionKind::None => w.start("p:cut").end(),
-            };
-            w.end();
+        if let Some(t) = &slide.transition {
+            crate::motion::write_transition(&mut w, t);
         }
+        // The shapes that lie on the slide itself, with their numbers: a
+        // group counts as one, and takes a number for each shape in it.
+        let mut targets = Vec::new();
+        let mut next = 2;
+        for shape in &slide.shapes {
+            targets.push((next, shape));
+            number(std::slice::from_ref(shape), &mut next, &mut Vec::new());
+        }
+        crate::motion::write_timing(&mut w, &targets);
         self.pkg.put_xml(&part, CT_SLIDE, w.finish())?;
 
         if let Some(notes) = slide.notes.as_ref().filter(|_| has_notes_master) {
