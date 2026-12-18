@@ -247,8 +247,10 @@ impl Paint {
             "accent5" => scheme(SchemeColor::Accent(5)),
             "accent6" => scheme(SchemeColor::Accent(6)),
             "link" => scheme(SchemeColor::Hlink),
-            "muted" => scheme(SchemeColor::Tx1).lighter(0.35),
-            "subtle" => scheme(SchemeColor::Tx1).lighter(0.85),
+            // Shades of the text colour, see-through so that they work on
+            // light and on dark backgrounds alike.
+            "muted" => scheme(SchemeColor::Tx1).with_alpha(0.65),
+            "subtle" => scheme(SchemeColor::Tx1).with_alpha(0.12),
             "good" => Color::rgb(0x15, 0x80, 0x3D),
             "warning" => Color::rgb(0xB4, 0x53, 0x09),
             "bad" => Color::rgb(0xB9, 0x1C, 0x1C),

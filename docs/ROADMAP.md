@@ -27,10 +27,10 @@ brackets say how far an open item is.
 ## 3. Content
 - [ ] Text with levels, lists, links, columns, all character formats, right-to-left text
 - [ ] Pictures: cropping, masks, transparency, alternative text; SVG with a fallback
+      (done: PNG, JPEG and GIF with fit, masks, transparency, shadow, caption and alternative text. Open: SVG)
 - [ ] Shapes of all presets, own curves, lines, connectors that stay attached, groups, gradients, shadows
-- [ ] Tables with styles and merged cells
-- [ ] Charts that can be edited, with their data embedded: all common kinds
-      (done and seen in PowerPoint: column, bar, line, area, pie, doughnut, scatter, combined kinds, second axis, trend line. Open: bubble and radar are written but not yet looked at)
+- [x] Tables with styles and merged cells
+- [x] Charts that can be edited, with their data embedded: all common kinds
 - [ ] Diagrams from Iteru as editable shapes
 - [ ] Formulas, icons, code with highlighting
 - [ ] Sound and video handed over by the caller

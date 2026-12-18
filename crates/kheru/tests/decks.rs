@@ -97,6 +97,41 @@ fn the_examples_render_without_warnings() {
 }
 
 #[test]
+fn the_gallery_renders_without_warnings() {
+    let mut assets = Assets::new();
+    assets.insert(
+        "hills.png".into(),
+        include_bytes!("../../../examples/hills.png").to_vec(),
+    );
+    let json = include_str!("../../../examples/gallery.json");
+    let out =
+        render(json.as_bytes(), &assets, &Limits::default()).unwrap_or_else(|f| panic!("{f}"));
+    assert_eq!(out.warnings, Vec::new());
+    let pkg = sound(&out.pptx);
+    // One picture, used five times.
+    assert_eq!(
+        pkg.names().filter(|n| n.starts_with("/ppt/media/")).count(),
+        1
+    );
+    let pictures =
+        String::from_utf8(pkg.get("/ppt/slides/slide4.xml").unwrap().data.clone()).unwrap();
+    assert!(pictures.contains(r#"<a:alphaModFix amt="40000"/>"#));
+    assert!(pictures.contains(r#"prst="ellipse""#));
+    // Merged cells keep the grid whole: every row has five cells.
+    let table = String::from_utf8(pkg.get("/ppt/slides/slide6.xml").unwrap().data.clone()).unwrap();
+    assert_eq!(table.matches("<a:tr ").count(), 5);
+    assert_eq!(
+        table.matches("<a:tc>").count() + table.matches("<a:tc ").count(),
+        25
+    );
+    assert!(
+        table.contains(r#"gridSpan="2""#)
+            && table.contains(r#"rowSpan="2""#)
+            && table.contains(r#"vMerge="1""#)
+    );
+}
+
+#[test]
 fn charts_carry_their_data_as_a_workbook() {
     let out = make(EXAMPLES[2].1);
     let pkg = sound(&out.pptx);

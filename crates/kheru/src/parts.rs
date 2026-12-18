@@ -1034,6 +1034,43 @@ impl Builder<'_> {
                 p.labels = Some(labels);
             }
         }
+        // Labels inside bars are light or dark, whichever reads better on
+        // the bar they sit on.
+        let back = self.design.rgb(&Color::scheme(SchemeColor::Bg1));
+        let mut index = 0;
+        for p in &mut plots {
+            for series in &mut p.series {
+                let fill = series.color.or_else(|| {
+                    style
+                        .palette
+                        .get(index % style.palette.len().max(1))
+                        .copied()
+                });
+                index += 1;
+                let inside = |l: &c::DataLabels| {
+                    matches!(l.position, Some("ctr" | "inEnd")) && l.text.is_none()
+                };
+                let labels = series.labels.clone().or_else(|| p.labels.clone());
+                if let (PlotKind::Bar { .. }, Some(mut labels), Some(fill)) = (p.kind, labels, fill)
+                    && inside(&labels)
+                {
+                    let on = self.design.rgb_over(&fill, back);
+                    let (light, dark) = ([255, 255, 255], [17, 24, 39]);
+                    let pick = if kheru_ooxml::color::contrast(light, on)
+                        >= kheru_ooxml::color::contrast(dark, on)
+                    {
+                        light
+                    } else {
+                        dark
+                    };
+                    let mut text = style.text.clone();
+                    text.fill = Some(Fill::Solid(Color::rgb(pick[0], pick[1], pick[2])));
+                    labels.text = Some(text);
+                    series.labels = Some(labels);
+                }
+            }
+        }
+
         let legend = match e.legend {
             LegendPos::None => None,
             LegendPos::Auto => {

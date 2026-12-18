@@ -67,8 +67,8 @@ Errors stop the file from being written. Warnings do not: they point at text
 that does not fit, elements that overlap or leave the slide, weak contrast,
 small text and pictures without a description.
 
-Three larger examples are in [`examples`](examples): a pitch, a project status
-and business figures. Themes: `kheru`, `midnight`, `paper`, `slate`, `forest`
+Larger examples are in [`examples`](examples): a pitch, a project status,
+business figures, and a gallery of everything a slide can hold. Themes: `kheru`, `midnight`, `paper`, `slate`, `forest`
 and `ember`; colours and fonts of each can be replaced.
 
 ## As a library

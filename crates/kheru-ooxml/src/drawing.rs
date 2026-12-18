@@ -436,7 +436,7 @@ impl PictureFill {
         w.start(tag);
         w.start("a:blip").attr("r:embed", &self.rel_id);
         if let Some(a) = self.alpha {
-            w.val("a:alphaModFix", a.min(100_000));
+            w.start("a:alphaModFix").attr("amt", a.min(100_000)).end();
         }
         if let Some(svg) = &self.svg_rel_id {
             w.start("a:extLst");
