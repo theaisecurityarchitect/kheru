@@ -230,16 +230,33 @@ pub enum ShapeKind {
     Table(TableShape),
     /// A chart, and the placeholder it fills, if any.
     Chart(Box<Chart>, Option<Ph>),
-    /// A straight line from the top left to the bottom right of the frame,
-    /// or mirrored.
+    /// A line from the top left to the bottom right of the frame, or
+    /// mirrored.
     Line {
         /// The line.
         line: Line,
+        /// The way it takes: a preset such as `line` or `bentConnector3`.
+        preset: &'static str,
         /// Runs from the right to the left.
         flip_h: bool,
         /// Runs from the bottom to the top.
         flip_v: bool,
+        /// The shapes the start and the end are attached to: the mark of
+        /// the shape and the number of its connection point.
+        ends: [Option<(u32, u32)>; 2],
     },
+    /// Shapes that are moved and sized as one.
+    Group(Vec<Shape>),
+}
+
+/// All shapes below `shapes` that are not groups, in the order of the file.
+pub fn flat<'a>(shapes: &'a [Shape], out: &mut Vec<&'a Shape>) {
+    for shape in shapes {
+        match &shape.kind {
+            ShapeKind::Group(inner) => flat(inner, out),
+            _ => out.push(shape),
+        }
+    }
 }
 
 /// A shape on a slide.
@@ -271,6 +288,8 @@ pub struct Shape {
     /// Whether the shape is kept above the slide on purpose: it is read
     /// out and names the slide, but is not seen.
     pub unseen: bool,
+    /// A number lines use to say that they are attached to this shape.
+    pub mark: Option<u32>,
 }
 
 impl Shape {
@@ -288,6 +307,7 @@ impl Shape {
             part_of: None,
             decorative: false,
             unseen: false,
+            mark: None,
         }
     }
 

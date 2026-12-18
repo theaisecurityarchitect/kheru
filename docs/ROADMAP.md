@@ -29,7 +29,8 @@ brackets say how far an open item is.
       (looked at in PowerPoint: Arabic and Hebrew, every character format, numbered lists, three columns)
 - [ ] Pictures: cropping, masks, transparency, alternative text; SVG with a fallback
       (done: PNG, JPEG and GIF with fit, masks, transparency, shadow, caption and alternative text. Open: SVG)
-- [ ] Shapes of all presets, own curves, lines, connectors that stay attached, groups, gradients, shadows
+- [x] Shapes of all presets, own curves, lines, connectors that stay attached, groups, gradients, shadows
+      (all 187 presets by name; curves from SVG paths or steps, polygons; lines attached to elements by name, straight, with corners or curved; groups, also nested. Looked at in PowerPoint with `examples/drawings.json`; that lines follow was tried by moving shapes in PowerPoint by script. Where PowerPoint attaches lines to each preset was measured in PowerPoint, not assumed. Not yet: the handles that change a preset, such as how far an arrow's head reaches; mirroring; a rule for what is inside an outline that crosses itself; turning or scaling a group as a whole)
 - [x] Tables with styles and merged cells
 - [x] Charts that can be edited, with their data embedded: all common kinds
 - [ ] Diagrams from Iteru as editable shapes

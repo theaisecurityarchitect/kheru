@@ -18,6 +18,11 @@ const EXAMPLES: &[(&str, &str, usize)] = &[
         11,
     ),
     ("regions", include_str!("../../../examples/regions.json"), 7),
+    (
+        "drawings",
+        include_str!("../../../examples/drawings.json"),
+        4,
+    ),
 ];
 
 fn make(json: &str) -> kheru::Output {

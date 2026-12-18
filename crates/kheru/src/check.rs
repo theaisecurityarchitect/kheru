@@ -38,7 +38,7 @@ pub fn close(out: &mut Vec<Problem>) {
 fn has_content(shape: &Shape) -> bool {
     match &shape.kind {
         ShapeKind::Text(t) => !t.text.is_blank(),
-        ShapeKind::Line { .. } => false,
+        ShapeKind::Line { .. } | ShapeKind::Group(_) => false,
         _ => true,
     }
 }
@@ -57,7 +57,7 @@ fn fill_color(fill: &Fill) -> Option<Color> {
 fn backdrop(
     design: &Design,
     slide: &SceneSlide,
-    below: &[Shape],
+    below: &[&Shape],
     own: Option<&Fill>,
     at: Rect,
 ) -> Option<Rgb> {
@@ -76,7 +76,7 @@ fn backdrop(
         .get(slide.layout)
         .map(|l| l.decor.as_slice())
         .unwrap_or_default();
-    for shape in decor.iter().chain(below) {
+    for shape in decor.iter().chain(below.iter().copied()) {
         if !covers(&shape.frame) {
             continue;
         }
@@ -99,12 +99,14 @@ fn backdrop(
 pub fn slide(design: &Design, slide: &SceneSlide, out: &mut Vec<Problem>) {
     let (width, height) = (design.size.width, design.size.height);
     // Looked at once per shape, not once per pair of shapes.
-    let solid: Vec<bool> = slide
-        .shapes
+    // Groups are looked into: what counts is what they hold.
+    let mut shapes: Vec<&Shape> = Vec::new();
+    crate::scene::flat(&slide.shapes, &mut shapes);
+    let solid: Vec<bool> = shapes
         .iter()
         .map(|s| has_content(s) && !s.decorative && !s.unseen)
         .collect();
-    for (i, shape) in slide.shapes.iter().enumerate() {
+    for (i, shape) in shapes.iter().copied().enumerate() {
         // What is kept above the slide on purpose is not looked at.
         if shape.unseen {
             continue;
@@ -133,7 +135,7 @@ pub fn slide(design: &Design, slide: &SceneSlide, out: &mut Vec<Problem>) {
         }
 
         if solid[i] {
-            for (other, _) in slide.shapes[..i].iter().zip(&solid).filter(|(_, s)| **s) {
+            for (other, _) in shapes[..i].iter().zip(&solid).filter(|(_, s)| **s) {
                 if shape.part_of.is_some() && shape.part_of == other.part_of {
                     continue;
                 }
@@ -173,7 +175,7 @@ pub fn slide(design: &Design, slide: &SceneSlide, out: &mut Vec<Problem>) {
                 },
             );
         }
-        let Some(back) = backdrop(design, slide, &slide.shapes[..i], t.fill.as_ref(), f) else {
+        let Some(back) = backdrop(design, slide, &shapes[..i], t.fill.as_ref(), f) else {
             continue;
         };
         let mut worst: Option<(f64, f64)> = None;

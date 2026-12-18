@@ -1,0 +1,59 @@
+{"kheru": 1,
+ "info": {"title": "Drawings", "author": "Kheru"},
+ "lang": "en-GB",
+ "slides": [
+  {"title": "Drawings", "subtitle": "Lines that hold on, outlines of your own, groups"},
+
+  {"layout": "title_only", "title": "How an order runs",
+   "notes": "Every line is attached: move a box in PowerPoint and the lines follow.",
+   "elements": [
+    {"type": "shape", "shape": "rounded", "name": "Order", "content": "Order comes in", "x": 70, "y": 170, "width": 170, "height": 64},
+    {"type": "shape", "shape": "diamond", "name": "Stock", "content": "In stock?", "x": 395, "y": 152, "width": 170, "height": 100, "fill": "accent2"},
+    {"type": "shape", "shape": "rounded", "name": "Ship", "content": "Ship today", "x": 720, "y": 170, "width": 170, "height": 64},
+    {"type": "shape", "shape": "rounded", "name": "Make", "content": "Make it", "x": 395, "y": 370, "width": 170, "height": 64, "fill": "surface", "stroke": "accent1"},
+    {"type": "line", "from": "Order", "to": "Stock", "end": "triangle"},
+    {"type": "line", "from": "Stock", "to": "Ship", "end": "triangle", "alt": "If it is in stock, it ships today"},
+    {"type": "line", "from": "Stock", "to": "Make", "end": "triangle", "alt": "If not, it is made first"},
+    {"type": "line", "from": {"shape": "Make", "side": "right"}, "to": {"shape": "Ship", "side": "bottom"},
+     "route": "elbow", "end": "triangle", "alt": "What was made ships too"},
+    {"type": "text", "content": "yes", "size": 12, "color": "muted", "x": 600, "y": 176, "width": 60, "height": 22},
+    {"type": "text", "content": "no", "size": 12, "color": "muted", "x": 490, "y": 290, "width": 60, "height": 22}
+   ]},
+
+  {"layout": "title_only", "title": "Outlines of your own",
+   "elements": [
+    {"type": "curve", "view": [24, 24], "x": 80, "y": 170, "width": 110, "fill": "accent2", "alt": "A star",
+     "path": "M12 2l3.1 6.3L22 9.3l-5 4.9 1.2 6.9L12 17.8l-6.2 3.2L7 14.1 2 9.3l6.9-1z"},
+    {"type": "polygon", "sides": 6, "x": 260, "y": 170, "width": 124, "content": "Six"},
+    {"type": "polygon", "points": [[450, 170], [600, 190], [580, 276], [430, 256]], "fill": "accent3", "content": "Points"},
+    {"type": "curve", "x": 670, "y": 160, "width": 130, "height": 130, "alt": "A drop",
+     "fill": {"kind": "linear", "angle": 90, "stops": ["accent1", "accent4"]},
+     "path": [{"move": [0, 50]}, {"quad": [50, 0], "control": [0, 0]}, {"quad": [100, 50], "control": "auto"},
+              {"line": [50, 100]}, {"close": "smooth"}]},
+    {"type": "curve", "alt": "A curve that rises to the right",
+     "path": "M 80 450 C 220 330 340 480 470 380 S 700 330 860 350",
+     "stroke": {"paint": "accent1", "thickness": 3}},
+    {"type": "text", "content": "A path as SVG writes it", "size": 12, "color": "muted", "x": 80, "y": 300, "width": 170, "height": 22},
+    {"type": "text", "content": "Equal sides", "size": 12, "color": "muted", "x": 260, "y": 300, "width": 130, "height": 22},
+    {"type": "text", "content": "Corners", "size": 12, "color": "muted", "x": 450, "y": 300, "width": 130, "height": 22},
+    {"type": "text", "content": "Steps", "size": 12, "color": "muted", "x": 670, "y": 300, "width": 130, "height": 22}
+   ]},
+
+  {"layout": "title_only", "title": "What belongs together",
+   "notes": "Each of the two is a group: PowerPoint moves and sizes it as one.",
+   "elements": [
+    {"type": "group", "name": "Legend", "alt": "Legend: blue is the plan, green is what happened", "elements": [
+      {"type": "shape", "shape": "rounded", "x": 80, "y": 180, "width": 300, "height": 150, "fill": "surface"},
+      {"type": "shape", "shape": "ellipse", "x": 106, "y": 206, "width": 28, "height": 28, "fill": "accent1"},
+      {"type": "text", "content": "Plan", "x": 150, "y": 204, "width": 200, "height": 32},
+      {"type": "shape", "shape": "ellipse", "x": 106, "y": 270, "width": 28, "height": 28, "fill": "accent2"},
+      {"type": "text", "content": "What happened", "x": 150, "y": 268, "width": 200, "height": 32}
+    ]},
+    {"type": "group", "name": "Two steps", "elements": [
+      {"type": "shape", "name": "First", "content": "First", "x": 520, "y": 180, "width": 130, "height": 60},
+      {"type": "shape", "name": "Then", "content": "Then", "x": 730, "y": 300, "width": 130, "height": 60},
+      {"type": "line", "from": {"shape": "First", "side": "bottom"}, "to": {"shape": "Then", "side": "left"},
+       "route": "curved", "end": "triangle", "alt": "First comes before then"}
+    ]}
+   ]}
+ ]}

@@ -195,6 +195,26 @@ The library reads no files and opens no connections: what a presentation may
 use is handed over in `assets`. The command line program reads pictures from
 the folder of the JSON file, or from `--assets`, and never from outside it.
 
+## Drawings
+
+Shapes, lines that stay attached to the shapes they join, outlines of your
+own, and groups:
+
+```json
+{"layout": "title_only", "title": "How an order runs", "elements": [
+  {"type": "shape", "shape": "rounded", "name": "Order", "content": "Order comes in",
+   "x": 70, "y": 170, "width": 170, "height": 64},
+  {"type": "shape", "shape": "diamond", "name": "Stock", "content": "In stock?",
+   "x": 395, "y": 152, "width": 170, "height": 100},
+  {"type": "line", "from": "Order", "to": "Stock", "end": "triangle"}
+]}
+```
+
+A line that names elements follows them when they are moved in PowerPoint.
+A `curve` takes a path as SVG writes it, or steps; a `polygon` corners or
+a number of equal sides; a `group` holds elements together. See [the
+format](docs/FORMAT.md#drawings) and `examples/drawings.json`.
+
 ## Looking at the result
 
 `tools/preview.sh` renders every slide as a PNG with Quick Look, which is
@@ -203,3 +223,5 @@ open a file and save it as PDF and PNGs: the test that counts.
 `tools/sheet.js` puts those PNGs on one sheet, to see a whole deck at
 once; `tools/resave.sh` lets PowerPoint save a file again, which shows
 what it understood of things a PDF does not show, such as comments.
+`tools/connection-points.sh` measures in PowerPoint where lines can be
+attached to each preset shape; the table in the code comes from it.

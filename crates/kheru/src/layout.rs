@@ -4,14 +4,14 @@
 use std::collections::BTreeMap;
 
 use kheru_ooxml::color::{Color, SchemeColor};
-use kheru_ooxml::drawing::{Fill, Geometry, Gradient, GradientKind, Line, LineEnd};
+use kheru_ooxml::drawing::{Fill, Geometry, Gradient, GradientKind, Line};
 use kheru_ooxml::units::{Emu, angle};
 
 use crate::decode::Problem;
 use crate::design::{Design, LayoutDef, PhDef};
 use crate::model::{
-    Align, Arrow, Block, Case, Comment, Content, Dir, Document, Fit, Inline, Layout, LineEl, Mask,
-    Place, ShapeEl, Slide, Span, TextBox, TextStyle, VAlign,
+    Align, Block, Case, Comment, Content, Dir, Document, Fit, Inline, Layout, Mask, Place, ShapeEl,
+    Slide, Span, TextBox, TextStyle, VAlign,
 };
 use crate::scene::{
     self, Media, Ph, PhKind, Rect, Remark, SceneSlide, Shape, ShapeKind, TextShape,
@@ -64,6 +64,10 @@ pub struct Builder<'a> {
     pub(crate) signed: Option<String>,
     pub(crate) comments: usize,
     pub(crate) groups: usize,
+    /// Lines that wait for the elements they join, and how deep in groups
+    /// the element being laid out lies.
+    pub(crate) pending: Vec<crate::draw::Pending>,
+    pub(crate) group_depth: usize,
     pub(crate) elements: usize,
     pub(crate) paragraphs: usize,
     pub(crate) run_count: usize,
@@ -277,6 +281,8 @@ impl<'a> Builder<'a> {
             signed: doc.info.date.as_deref().and_then(moment),
             comments: 0,
             groups: 0,
+            pending: Vec::new(),
+            group_depth: 0,
             elements: 0,
             paragraphs: 0,
             run_count: 0,
@@ -364,6 +370,7 @@ impl<'a> Builder<'a> {
     pub(crate) fn trial<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
         let (errors, warnings, dropped) = (self.errors.len(), self.warnings.len(), self.dropped);
         let tried = self.tried.len();
+        let pending = self.pending.len();
         let (elements, paragraphs, runs, points) = (
             self.elements,
             self.paragraphs,
@@ -371,6 +378,7 @@ impl<'a> Builder<'a> {
             self.chart_points,
         );
         let out = run(self);
+        self.pending.truncate(pending);
         if !self.stopped {
             self.errors.truncate(errors);
             self.warnings.truncate(warnings);
@@ -1117,7 +1125,7 @@ impl<'a> Builder<'a> {
         frame
     }
 
-    fn finish_place(shape: &mut Shape, place: &Place) {
+    pub(crate) fn finish_place(shape: &mut Shape, place: &Place) {
         if let Some(r) = place.rotate.filter(|r| r.is_finite()) {
             shape.rotate = r;
         }
@@ -1245,116 +1253,24 @@ impl<'a> Builder<'a> {
             ("roundRect", None, _) => rounded(frame, self.design.tokens.radius),
             (p, _, _) => Geometry::Preset(p, Vec::new()),
         };
-        let fill = e
-            .fill
-            .as_ref()
-            .map_or(Fill::Solid(self.design.panel), fill_of);
-        // Text on the shape contrasts with its fill.
-        let ink = match &fill {
-            Fill::Solid(c) => {
-                let bg = self.design.rgb(c);
-                let dark = self.design.slot(SchemeColor::Tx1);
-                let light = self.design.slot(SchemeColor::Bg1);
-                if kheru_ooxml::color::contrast(dark, bg) >= kheru_ooxml::color::contrast(light, bg)
-                {
-                    Color::scheme(SchemeColor::Tx1)
-                } else {
-                    Color::scheme(SchemeColor::Bg1)
-                }
-            }
-            _ => Color::scheme(SchemeColor::Tx1),
-        };
-        let blocks: Vec<(&Block, usize)> = e.content.0.iter().zip(0..).collect();
-        let size = self.pt(16.0);
-        let mut style = e.style.clone();
-        if style.align.is_none() {
-            style.align = Some(Align::Center);
-        }
-        let mut text = self.free_text(&blocks, size, ink, &style, &format!("{path}/content"));
-        let inset = e
-            .inset
-            .map_or(8.0 * self.scale(), |l| l.0.clamp(0.0, 200.0));
-        text.insets = [inset; 4];
-        text.anchor = e.valign.unwrap_or(VAlign::Middle);
-        self.fit_text(&mut text, frame.w, frame.h, path);
-        let mut shape = Shape::new(
-            "Shape",
-            frame,
-            ShapeKind::Text(Box::new(TextShape {
-                text,
-                ph: None,
-                inherit_frame: false,
-                geometry,
-                fill: Some(fill),
-                line: Some(
-                    e.stroke
-                        .as_ref()
-                        .map_or_else(Line::none, |s| line_of(s, ink, 1.0)),
-                ),
+        self.outline(
+            &crate::draw::Look {
+                name: "Shape",
+                content: &e.content,
+                fill: e.fill.as_ref(),
+                stroke: e.stroke.as_ref(),
+                inset: e.inset,
+                valign: e.valign,
                 shadow: e.shadow,
-            })),
-        );
-        shape.path = path.to_owned();
-        // A shape that says nothing, in text or in a description, is
-        // decoration: a screen reader passes it over.
-        let silent = matches!(&shape.kind, ShapeKind::Text(t) if t.text.is_blank());
-        match self.described(e.alt.as_deref(), path) {
-            Some(alt) if !alt.is_empty() => shape.alt = Some(alt),
-            _ if silent => shape.alt = Some(String::new()),
-            // A shape with text is read out as its text.
-            _ => {}
-        }
-        Self::finish_place(&mut shape, &e.place);
-        shape
-    }
-
-    fn line_el(&mut self, e: &LineEl, ink: Color, path: &str) -> Option<Shape> {
-        if e.from.len() != 2 || e.to.len() != 2 {
-            self.error(
-                path,
-                "\"from\" and \"to\" are points: [x, y]",
-                Some("for example \"from\": [\"10%\", \"50%\"]"),
-            );
-            return None;
-        }
-        let (sw, sh) = (self.design.size.width, self.design.size.height);
-        let (x1, y1) = (e.from[0].resolve(sw), e.from[1].resolve(sh));
-        let (x2, y2) = (e.to[0].resolve(sw), e.to[1].resolve(sh));
-        let frame = Rect::new(x1.min(x2), y1.min(y2), (x1 - x2).abs(), (y1 - y2).abs());
-        let end = |a: Arrow| -> Option<LineEnd> {
-            let kind = match a {
-                Arrow::None => return None,
-                Arrow::Arrow => "arrow",
-                Arrow::Triangle => "triangle",
-                Arrow::Circle => "oval",
-                Arrow::Diamond => "diamond",
-            };
-            Some(LineEnd { kind, size: "med" })
-        };
-        let mut line = e.stroke.as_ref().map_or_else(
-            || Line::solid(ink, Emu::from_pt(1.5)),
-            |s| line_of(s, ink, 1.5),
-        );
-        line.head = end(e.start);
-        line.tail = end(e.end);
-        line.cap = Some("rnd");
-        let mut shape = Shape::new(
-            "Line",
-            frame,
-            ShapeKind::Line {
-                line,
-                flip_h: x2 < x1,
-                flip_v: y2 < y1,
+                alt: e.alt.as_deref(),
+                place: &e.place,
+                style: &e.style,
+                filled: true,
             },
-        );
-        shape.path = path.to_owned();
-        shape.decorative = true;
-        shape.alt = Some(String::new());
-        if let Some(n) = e.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
-            shape.name = n.chars().take(120).collect();
-            shape.named = true;
-        }
-        Some(shape)
+            geometry,
+            frame,
+            path,
+        )
     }
 
     /// How much room an element wants in a column of the given width.
@@ -1446,7 +1362,22 @@ impl<'a> Builder<'a> {
                     grows: false,
                 }
             }
+            Block::Curve(_) | Block::Polygon(_) => {
+                let (w, h) = self.drawing_size(block, "");
+                // Wider than the column, it is made smaller as a whole.
+                let h = if w > width {
+                    h * width / w.max(1.0e-9)
+                } else {
+                    h
+                };
+                Want {
+                    min: h.min(30.0 * s),
+                    pref: h,
+                    grows: false,
+                }
+            }
             Block::Line(_)
+            | Block::Group(_)
             | Block::Par(_)
             | Block::Heading(_)
             | Block::List(_)
@@ -1493,6 +1424,11 @@ impl<'a> Builder<'a> {
                 out.push(s);
             }
             Block::Line(e) => out.extend(self.line_el(e, ink, path)),
+            Block::Curve(_) | Block::Polygon(_) => {
+                let room = (!block.places_itself()).then_some(frame);
+                out.extend(self.drawing(block, room, path));
+            }
+            Block::Group(e) => self.group_el(e, ink, path, out),
             Block::Picture(e) => self.picture(e, frame, path, ph, out),
             Block::Table(e) => self.table(e, frame, ink, path, ph, out),
             Block::Chart(e) => self.chart(e, frame, ink, path, ph, out),
@@ -1552,10 +1488,16 @@ impl<'a> Builder<'a> {
     }
 
     /// Places an element that carries its own position.
-    fn place_explicit(&mut self, block: &Block, ink: Color, path: &str, out: &mut Vec<Shape>) {
+    pub(crate) fn place_explicit(
+        &mut self,
+        block: &Block,
+        ink: Color,
+        path: &str,
+        out: &mut Vec<Shape>,
+    ) {
         let s = self.scale();
         let content = self.design.content();
-        if let Block::Line(_) = block {
+        if block.places_itself() {
             self.element(block, Rect::default(), ink, path, None, out);
             return;
         }
@@ -1575,6 +1517,7 @@ impl<'a> Builder<'a> {
         let default = match block {
             Block::Text(_) => (content.w / 2.0, 80.0 * s),
             Block::Shape(_) => (160.0 * s, 100.0 * s),
+            Block::Curve(_) | Block::Polygon(_) => self.drawing_size(block, path),
             Block::Picture(p) => {
                 let aspect = self.aspect(&p.src).unwrap_or(1.5);
                 let w = place.width.map(|d| d.resolve(self.design.size.width));
@@ -1618,7 +1561,7 @@ impl<'a> Builder<'a> {
     ) {
         let mut segments: Vec<Segment> = Vec::new();
         for (i, block) in content.0.iter().enumerate() {
-            if block.place().is_some_and(Place::is_explicit) || matches!(block, Block::Line(_)) {
+            if block.place().is_some_and(Place::is_explicit) || block.places_itself() {
                 self.place_explicit(block, ink, &format!("{path}/{i}"), out);
             } else if block.is_text() {
                 match segments.last_mut() {
@@ -2650,7 +2593,7 @@ impl<'a> Builder<'a> {
         for (i, block) in slide.elements.0.iter().enumerate() {
             let p = format!("{path}/elements/{i}");
             if block.place().is_some_and(Place::is_explicit)
-                || matches!(block, Block::Line(_))
+                || block.places_itself()
                 || block.is_text()
             {
                 self.place_explicit(block, ink, &p, &mut shapes);
@@ -2733,6 +2676,9 @@ impl<'a> Builder<'a> {
             );
         }
 
+        // Lines that name elements find them now.
+        self.attach(&mut shapes);
+
         // Shortcuts of the slide are laid out as if they stood in "content".
         // Problems and shapes are told by the name the author used.
         let mut renames: Vec<(String, String)> = Vec::new();
@@ -2766,7 +2712,15 @@ impl<'a> Builder<'a> {
                 }
             }
         };
-        shapes.iter_mut().for_each(|sh| rename(&mut sh.path));
+        fn each(shapes: &mut [Shape], f: &dyn Fn(&mut String)) {
+            for shape in shapes {
+                f(&mut shape.path);
+                if let ShapeKind::Group(inner) = &mut shape.kind {
+                    each(inner, f);
+                }
+            }
+        }
+        each(&mut shapes, &rename);
         for list in [
             self.errors.get_mut(first_error..),
             self.warnings.get_mut(first_warning..),
@@ -2774,13 +2728,15 @@ impl<'a> Builder<'a> {
             list.into_iter().flatten().for_each(|p| rename(&mut p.path));
         }
 
-        if shapes.len() > self.limits.max_shapes_per_slide {
+        let mut all = Vec::new();
+        crate::scene::flat(&shapes, &mut all);
+        let count = all.len();
+        if count > self.limits.max_shapes_per_slide {
             self.error(
                 &path,
                 format!(
                     "the slide has {} shapes; {} is the most",
-                    shapes.len(),
-                    self.limits.max_shapes_per_slide
+                    count, self.limits.max_shapes_per_slide
                 ),
                 Some("spread the content over several slides"),
             );

@@ -331,7 +331,20 @@ impl Geometry {
                 w.start("a:avLst").end();
                 w.start("a:gdLst").end();
                 w.start("a:ahLst").end();
-                w.start("a:cxnLst").end();
+                // Lines can be attached to the middle of each side, in
+                // the order of a rectangle: top, left, bottom, right.
+                w.start("a:cxnLst");
+                for (ang, x, y) in [
+                    (16_200_000, "hc", "t"),
+                    (10_800_000, "l", "vc"),
+                    (5_400_000, "hc", "b"),
+                    (0, "r", "vc"),
+                ] {
+                    w.start("a:cxn").attr("ang", ang);
+                    w.start("a:pos").attr("x", x).attr("y", y).end();
+                    w.end();
+                }
+                w.end();
                 w.start("a:rect")
                     .attr("l", 0)
                     .attr("t", 0)

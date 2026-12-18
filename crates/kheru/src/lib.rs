@@ -14,8 +14,10 @@
 //! [`edit`] changes a presentation that exists.
 
 pub mod check;
+mod curve;
 pub mod decode;
 pub mod design;
+mod draw;
 pub mod edit;
 pub mod fill;
 pub mod format;

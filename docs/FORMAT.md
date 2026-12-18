@@ -165,7 +165,10 @@ one paragraph made of pieces.
 | `table` | See [Tables](#tables). |
 | `chart` | See [Charts](#charts). |
 | `shape` | A shape, optionally with text: `shape`, `content`, `fill`, `stroke`, `radius`, `shadow`, `alt`. Shapes: `rect`, `rounded`, `ellipse`, `triangle`, `diamond`, `arrow_right`, `arrow_left`, `arrow_up`, `arrow_down`, `chevron`, `pentagon`, `star`, `hexagon`, `cloud`, `callout`, `heart`, `plus`, `pill`, or a preset name of DrawingML such as `flowChartDecision`. |
-| `line` | A line or arrow: `from` and `to` as `[x, y]`, `stroke`, `start` and `end` (`arrow`, `triangle`, `circle`, `diamond`). |
+| `line` | A line or arrow: `from` and `to`, each a point `[x, y]` or the name of an element; `route`, `stroke`, `start` and `end` (`arrow`, `triangle`, `circle`, `diamond`), `alt`. See [Drawings](#drawings). |
+| `curve` | An outline of your own: `path`, `view`, and what a shape has. See [Drawings](#drawings). |
+| `polygon` | A closed outline with straight sides: `points` or `sides`, and what a shape has. See [Drawings](#drawings). |
+| `group` | Elements that PowerPoint moves and sizes as one: `elements`, `name`, `alt`. See [Drawings](#drawings). |
 | `numbers` | Key figures, up to six: `items` with `value`, `label`, `detail`, `trend` (`up`, `down`, `flat`), `state`, `color`; `cards`. |
 | `timeline` | Steps along a line, up to eight: `items` with `when`, `title`, `text`, `state`. |
 | `status` | One line per topic with a coloured badge, up to ten: `items` with `label`, `state`, `text`, `badge`. |
@@ -202,6 +205,74 @@ values; elements under `elements` are always placed by hand.
 
 Elements that reach beyond the slide or lie on top of each other are
 reported as warnings.
+
+## Drawings
+
+```json
+{"layout": "title_only", "title": "How an order runs", "elements": [
+  {"type": "shape", "shape": "rounded", "name": "Order", "content": "Order comes in",
+   "x": 70, "y": 170, "width": 170, "height": 64},
+  {"type": "shape", "shape": "diamond", "name": "Stock", "content": "In stock?",
+   "x": 395, "y": 152, "width": 170, "height": 100},
+  {"type": "line", "from": "Order", "to": "Stock", "end": "triangle"},
+  {"type": "curve", "view": [24, 24], "x": 700, "y": 170, "width": 96, "fill": "accent2",
+   "alt": "A star", "path": "M12 2l3.1 6.3L22 9.3l-5 4.9 1.2 6.9L12 17.8l-6.2 3.2L7 14.1 2 9.3l6.9-1z"}
+]}
+```
+
+**Lines that hold on.** An end of a line is a point `[x, y]`, or the
+`name` of an element of the same slide. A line that names an element is
+attached to it: when the element is moved in PowerPoint, the line follows.
+It may stand before the element in the JSON, and reach into a group.
+
+- The line ends in the middle of a side. Left alone it takes the side
+  that faces its other end; `{"shape": "Order", "side": "bottom"}` names
+  the side (`top`, `right`, `bottom`, `left`).
+- `route` is `straight`, `elbow` (with right angles) or `curved`. A line
+  leaves a left or right side level and a top or bottom side upright, so
+  sides that face each other give the calmest way.
+- Lines hold on to text boxes, pictures, curves, polygons and shapes. Not
+  every shape has a point to hold on to in the middle of every side: a
+  rectangle, a diamond or an ellipse has four, an arrow only at its tip
+  and tail, a star only at its top. Left alone, a line takes a side that
+  has one. Where the side that was asked for has none, and at a table or
+  chart, the line is drawn to the side and a warning says that it does
+  not follow. Which shape has which points was measured in PowerPoint
+  (`tools/connection-points.sh`).
+- A line is decoration for a screen reader unless `alt` says what it
+  means, as an arrow between two steps does.
+- More than one element of a name: the line goes to the first, with a
+  warning. A name that no element has is an error.
+
+**Outlines of your own.** A `curve` takes a `path`: a string in the
+notation of SVG paths (`M`, `L`, `H`, `V`, `C`, `S`, `Q`, `T`, `A`, `Z`, in
+capitals or relative in small letters), or a list of steps: `{"move": [x,
+y]}`, `{"line": [x, y]}`, `{"quad": [x, y], "control": [x, y]}`,
+`{"cubic": [x, y], "from": [x, y], "to": [x, y]}` and `{"close": true}`
+(`"smooth"` for a curve back to the start). `"auto"` as `control` or
+`from` goes on from the last curve without a corner; `"relative": true`
+counts from where the last step ended. A `polygon` takes its corners as
+`points`, or a number of equal `sides` (3 to 100).
+
+- Without a place of its own (`x`, `y`, `area`, `width`, `height`) and
+  without `view`, the numbers are points of the slide, as for a line: the
+  outline lies where its points are.
+- With a place, the outline is brought to that size. `view` is the width
+  and height of the area it was drawn in, such as `[24, 24]` for an icon;
+  without it the outline is as large as its points reach. With only
+  `width` or only `height` it keeps its proportions; with both it is
+  stretched. Among the content of a body it stands in the column like
+  any other element.
+- `fill`, `stroke`, `shadow`, `content`, `alt`, `rotate` and `name` work
+  as for a shape. A curve without `fill` is a line of 1.5 points; a
+  polygon is filled like a shape.
+- An outline has up to 5000 steps, and numbers up to 100 000.
+
+**Groups.** A `group` holds `elements`, each with its own place on the
+slide; its size is what they take together. PowerPoint moves and sizes
+the group as one, and `alt` describes it as a whole. What lies on top of
+each other inside a group gives no warning. Groups may lie in groups, up
+to 8 deep; a table cannot be part of one.
 
 ## Colours, fills and lines
 

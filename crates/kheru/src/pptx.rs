@@ -444,6 +444,9 @@ struct Writer<'a> {
     fresh: bool,
     /// The people who wrote comments.
     authors: Authors,
+    /// On the slide being written: the mark of a shape that lines are
+    /// attached to, and the number the shape has in the file.
+    marks: Vec<(u32, u32)>,
 }
 
 impl Writer<'_> {
@@ -726,13 +729,24 @@ impl Writer<'_> {
             }
             ShapeKind::Line {
                 line,
+                preset,
                 flip_h,
                 flip_v,
+                ends,
             } => {
                 w.start("p:cxnSp");
                 w.start("p:nvCxnSpPr");
                 self.c_nv_pr(w, shape, id, part);
-                w.start("p:cNvCxnSpPr").end();
+                w.start("p:cNvCxnSpPr");
+                // The shapes the line is attached to, and where.
+                for (tag, end) in [("a:stCxn", ends[0]), ("a:endCxn", ends[1])] {
+                    if let Some((mark, site)) = end
+                        && let Some((_, to)) = self.marks.iter().find(|(m, _)| *m == mark)
+                    {
+                        w.start(tag).attr("id", *to).attr("idx", site).end();
+                    }
+                }
+                w.end();
                 w.start("p:nvPr").end();
                 w.end();
                 ShapeProps {
@@ -741,7 +755,7 @@ impl Writer<'_> {
                         flip_v: *flip_v,
                         ..transform(shape.frame, shape.rotate)
                     }),
-                    geometry: Some(Geometry::Preset("line", Vec::new())),
+                    geometry: Some(Geometry::Preset(preset, Vec::new())),
                     fill: None,
                     line: Some(line.clone()),
                     effects: None,
@@ -749,6 +763,49 @@ impl Writer<'_> {
                 .write(w, "p:spPr");
                 w.end();
             }
+            ShapeKind::Group(_) => {}
+        }
+        Ok(())
+    }
+
+    /// Writes shapes in their order, groups with what they hold. Every
+    /// shape takes the next number.
+    fn shapes(
+        &mut self,
+        w: &mut XmlWriter,
+        shapes: &[Shape],
+        next: &mut u32,
+        part: &str,
+    ) -> Result<(), Error> {
+        for shape in shapes {
+            let id = *next;
+            *next += 1;
+            let ShapeKind::Group(inner) = &shape.kind else {
+                self.shape(w, shape, id, part)?;
+                continue;
+            };
+            w.start("p:grpSp");
+            w.start("p:nvGrpSpPr");
+            self.c_nv_pr(w, shape, id, part);
+            w.start("p:cNvGrpSpPr").end();
+            w.start("p:nvPr").end();
+            w.end();
+            // What the group holds keeps its place on the slide: the
+            // group's own measure is the slide's.
+            let frame = transform(shape.frame, 0.0);
+            w.start("p:grpSpPr");
+            w.start("a:xfrm");
+            for (off, ext) in [("a:off", "a:ext"), ("a:chOff", "a:chExt")] {
+                w.start(off).attr("x", frame.x.0).attr("y", frame.y.0).end();
+                w.start(ext)
+                    .attr("cx", frame.w.0)
+                    .attr("cy", frame.h.0)
+                    .end();
+            }
+            w.end();
+            w.end();
+            self.shapes(w, inner, next, part)?;
+            w.end();
         }
         Ok(())
     }
@@ -979,9 +1036,23 @@ impl Writer<'_> {
             write_background(&mut w, bg);
         }
         tree_start(&mut w);
-        for (i, shape) in slide.shapes.iter().enumerate() {
-            self.shape(&mut w, shape, i as u32 + 2, &part)?;
+        // The numbers the shapes get, for the lines attached to them.
+        fn number(shapes: &[Shape], next: &mut u32, marks: &mut Vec<(u32, u32)>) {
+            for shape in shapes {
+                if let Some(mark) = shape.mark {
+                    marks.push((mark, *next));
+                }
+                *next += 1;
+                if let ShapeKind::Group(inner) = &shape.kind {
+                    number(inner, next, marks);
+                }
+            }
         }
+        self.marks.clear();
+        let mut marks = Vec::new();
+        number(&slide.shapes, &mut 2, &mut marks);
+        self.marks = marks;
+        self.shapes(&mut w, &slide.shapes, &mut 2, &part)?;
         w.end();
         w.end();
         w.start("p:clrMapOvr");
@@ -1468,6 +1539,7 @@ pub fn write(scene: &Scene, package: Option<Package>) -> Result<Vec<u8>, Error> 
         slide_parts: (0..scene.slides.len()).map(slide_name).collect(),
         fresh: true,
         authors: Authors::default(),
+        marks: Vec::new(),
     };
     let has_notes = scene.slides.iter().any(|s| s.notes.is_some());
     wr.pkg.relate(ROOT, ns::rel::OFFICE_DOCUMENT, PRESENTATION);
@@ -2033,6 +2105,7 @@ fn write_into(
         slide_parts,
         fresh: false,
         authors,
+        marks: Vec::new(),
     };
 
     let p = pres

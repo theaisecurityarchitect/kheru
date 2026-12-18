@@ -8,6 +8,7 @@
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
+use crate::curve::CurvePath;
 use crate::decode::{Cx, Decode, Defs, Object, decode_map, object, object_body, suggest, words};
 use crate::values::{Dim, Factor, FillSpec, Length, OneOrMany, Paint, StrokeSpec, Weight};
 
@@ -501,23 +502,210 @@ words! {
     pub enum Arrow { None = "none", Arrow = "arrow", Triangle = "triangle", Circle = "circle", Diamond = "diamond" }
 }
 
+words! {
+    /// A side of an element.
+    pub enum Side { Auto = "auto", Top = "top", Right = "right", Bottom = "bottom", Left = "left" }
+}
+
+words! {
+    /// The way a line takes between its ends.
+    pub enum Route {
+        /// Straight.
+        Straight = "straight",
+        /// With right angles.
+        Elbow = "elbow",
+        /// In a curve.
+        Curved = "curved",
+    }
+}
+
+/// An end of a line.
+///
+/// In JSON: a point `[x, y]`; the name of an element, to which the line
+/// then stays attached; or `{"shape": "Name", "side": "right"}`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum End {
+    /// A point of the slide.
+    At(Dim, Dim),
+    /// The middle of a side of the element of this name.
+    Shape(String, Side),
+}
+
+impl Default for End {
+    fn default() -> Self {
+        Self::At(Dim::Pt(0.0), Dim::Pt(0.0))
+    }
+}
+
+impl Decode for End {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        match v {
+            Value::Array(a) if a.len() == 2 => {
+                let x = cx.index(0, |cx| Dim::decode(&a[0], cx));
+                let y = cx.index(1, |cx| Dim::decode(&a[1], cx));
+                Some(Self::At(x?, y?))
+            }
+            Value::String(name) if !name.trim().is_empty() => Some(Self::Shape(
+                name.trim().chars().take(120).collect(),
+                Side::Auto,
+            )),
+            Value::Object(m) => {
+                let mut name = None;
+                let mut side = Side::Auto;
+                for (key, value) in m {
+                    match key.as_str() {
+                        "shape" => {
+                            name = cx.key("shape", |cx| String::decode(value, cx));
+                        }
+                        "side" => {
+                            side = cx
+                                .key("side", |cx| Side::decode(value, cx))
+                                .unwrap_or_default();
+                        }
+                        _ => {
+                            let shown: String = key.chars().take(64).collect();
+                            cx.error(
+                                format!("\"{shown}\" is not known in the end of a line"),
+                                crate::decode::suggest(&shown, &["shape", "side"]),
+                            );
+                        }
+                    }
+                }
+                match name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+                    Some(n) => Some(Self::Shape(n.chars().take(120).collect(), side)),
+                    None => {
+                        cx.error(
+                            "the end of a line names its element with \"shape\"",
+                            Some(
+                                "for example {\"shape\": \"Start\", \"side\": \"right\"}"
+                                    .to_owned(),
+                            ),
+                        );
+                        None
+                    }
+                }
+            }
+            _ => {
+                cx.error(
+                    "the end of a line is a point [x, y] or the name of an element",
+                    Some(
+                        "for example \"from\": [\"10%\", \"50%\"] or \"from\": \"Start\""
+                            .to_owned(),
+                    ),
+                );
+                None
+            }
+        }
+    }
+
+    fn schema(defs: &mut Defs) -> Value {
+        let dim = Dim::schema(defs);
+        let side = Side::schema(defs);
+        defs.named("End", |_| {
+            json!({
+                "description": "An end of a line: a point [x, y], the name of an element, or an element and one of its sides.",
+                "anyOf": [
+                    { "type": "array", "items": dim, "minItems": 2, "maxItems": 2 },
+                    { "type": "string" },
+                    { "type": "object", "properties": { "shape": { "type": "string" }, "side": side },
+                      "required": ["shape"], "additionalProperties": false }
+                ]
+            })
+        })
+    }
+}
+
 object! {
-    /// A straight line or arrow between two points of the slide.
+    /// A line or arrow between two points of the slide or two elements.
     pub struct LineEl {
-        /// Where the line starts: [x, y].
-        pub from: Vec<Dim>,
-        /// Where the line ends: [x, y].
-        pub to: Vec<Dim>,
+        /// Where the line starts: [x, y], or the name of an element.
+        pub from: End,
+        /// Where the line ends: [x, y], or the name of an element.
+        pub to: End,
+        /// The way the line takes: "straight", "elbow" or "curved".
+        pub route: Route,
         /// The colour, width and pattern.
         pub stroke: Option<StrokeSpec>,
         /// What the start looks like.
         pub start: Arrow,
         /// What the end looks like.
         pub end: Arrow,
+        /// A description for people who cannot see the line, if it means
+        /// something. Without one the line is decoration.
+        pub alt: Option<String>,
         /// A name for the element, shown in PowerPoint's selection pane.
         pub name: Option<String>,
     }
     required(from, to)
+}
+
+object! {
+    /// An outline of the author's own.
+    pub struct CurveEl {
+        /// The outline: steps such as {"move": [0, 30]}, {"line": [50, 30]},
+        /// {"quad": [50, 0], "control": [25, 0]}, {"cubic": [9, 9], "from":
+        /// [3, 0], "to": [6, 9]} and {"close": true}, or a string in the
+        /// notation of SVG paths.
+        pub path: CurvePath,
+        /// The size of the area the outline was drawn in, such as [24, 24]
+        /// for an icon. Without it the outline is as large as its points
+        /// reach.
+        pub view: Option<Vec<f64>>,
+        /// Text inside the outline.
+        pub content: Content,
+        /// The fill. None by default.
+        pub fill: Option<FillSpec>,
+        /// The line. The colour of the text by default, unless there is a fill.
+        pub stroke: Option<StrokeSpec>,
+        /// The space between the edge and the text.
+        pub inset: Option<Length>,
+        /// The vertical position of the text.
+        pub valign: Option<VAlign>,
+        /// Whether the outline casts a soft shadow.
+        pub shadow: bool,
+        /// A description for people who cannot see the drawing.
+        pub alt: Option<String>,
+    }
+    flatten(place: Place, style: TextStyle)
+    required(path)
+}
+
+object! {
+    /// A closed outline with straight sides.
+    pub struct PolygonEl {
+        /// The corners, each as [x, y].
+        pub points: Vec<Vec<f64>>,
+        /// Instead of points: the number of equal sides.
+        pub sides: Option<u32>,
+        /// Text inside the polygon.
+        pub content: Content,
+        /// The fill. The theme's first accent colour by default.
+        pub fill: Option<FillSpec>,
+        /// The outline. None by default.
+        pub stroke: Option<StrokeSpec>,
+        /// The space between the edge and the text.
+        pub inset: Option<Length>,
+        /// The vertical position of the text.
+        pub valign: Option<VAlign>,
+        /// Whether the polygon casts a soft shadow.
+        pub shadow: bool,
+        /// A description for people who cannot see the polygon.
+        pub alt: Option<String>,
+    }
+    flatten(place: Place, style: TextStyle)
+}
+
+object! {
+    /// Elements that belong together: PowerPoint moves and sizes them as one.
+    pub struct GroupEl {
+        /// The elements, each with a place of its own on the slide.
+        pub elements: Content,
+        /// A description of the whole group for people who cannot see it.
+        pub alt: Option<String>,
+        /// A name for the group, shown in PowerPoint's selection pane.
+        pub name: Option<String>,
+    }
+    required(elements)
 }
 
 words! {
@@ -1038,6 +1226,9 @@ pub const ELEMENT_KINDS: &[&str] = &[
     "chart",
     "shape",
     "line",
+    "curve",
+    "polygon",
+    "group",
     "numbers",
     "timeline",
     "status",
@@ -1070,6 +1261,12 @@ pub enum Block {
     Shape(Box<ShapeEl>),
     /// A line.
     Line(Box<LineEl>),
+    /// An outline of the author's own.
+    Curve(Box<CurveEl>),
+    /// A polygon.
+    Polygon(Box<PolygonEl>),
+    /// A group.
+    Group(Box<GroupEl>),
     /// Key figures.
     Numbers(Box<Numbers>),
     /// A timeline.
@@ -1095,6 +1292,19 @@ impl Block {
         )
     }
 
+    /// Whether the element says by itself where on the slide it is: a
+    /// line, a group, and a curve or polygon whose numbers are points of
+    /// the slide.
+    pub fn places_itself(&self) -> bool {
+        let free = |p: &Place| !p.is_explicit() && p.width.is_none() && p.height.is_none();
+        match self {
+            Self::Line(_) | Self::Group(_) => true,
+            Self::Curve(e) => e.view.is_none() && free(&e.place),
+            Self::Polygon(e) => e.sides.is_none() && free(&e.place),
+            _ => false,
+        }
+    }
+
     /// The placement of an element that can be placed.
     pub fn place(&self) -> Option<&Place> {
         Some(match self {
@@ -1103,6 +1313,8 @@ impl Block {
             Self::Table(e) => &e.place,
             Self::Chart(e) => &e.place,
             Self::Shape(e) => &e.place,
+            Self::Curve(e) => &e.place,
+            Self::Polygon(e) => &e.place,
             Self::Numbers(e) => &e.place,
             Self::Timeline(e) => &e.place,
             Self::Status(e) => &e.place,
@@ -1110,7 +1322,12 @@ impl Block {
             Self::Team(e) => &e.place,
             Self::Quote(e) => &e.place,
             Self::Columns(e) => &e.place,
-            Self::Par(_) | Self::Heading(_) | Self::List(_) | Self::Enum(_) | Self::Line(_) => {
+            Self::Par(_)
+            | Self::Heading(_)
+            | Self::List(_)
+            | Self::Enum(_)
+            | Self::Line(_)
+            | Self::Group(_) => {
                 return None;
             }
         })
@@ -1142,6 +1359,9 @@ impl Block {
                 "chart" => Self::Chart(Box::new(decode_map(m, cx, t))),
                 "shape" => Self::Shape(Box::new(decode_map(m, cx, t))),
                 "line" => Self::Line(Box::new(decode_map(m, cx, t))),
+                "curve" => Self::Curve(Box::new(decode_map(m, cx, t))),
+                "polygon" => Self::Polygon(Box::new(decode_map(m, cx, t))),
+                "group" => Self::Group(Box::new(decode_map(m, cx, t))),
                 "numbers" => Self::Numbers(Box::new(decode_map(m, cx, t))),
                 "timeline" => Self::Timeline(Box::new(decode_map(m, cx, t))),
                 "status" => Self::Status(Box::new(decode_map(m, cx, t))),
@@ -1253,6 +1473,9 @@ impl Decode for Content {
                 tagged_schema::<ChartEl>(defs, "chart", &[]),
                 tagged_schema::<ShapeEl>(defs, "shape", &[]),
                 tagged_schema::<LineEl>(defs, "line", &[]),
+                tagged_schema::<CurveEl>(defs, "curve", &[]),
+                tagged_schema::<PolygonEl>(defs, "polygon", &[]),
+                tagged_schema::<GroupEl>(defs, "group", &[]),
                 tagged_schema::<Numbers>(defs, "numbers", &[]),
                 tagged_schema::<Timeline>(defs, "timeline", &[]),
                 tagged_schema::<Status>(defs, "status", &[]),
