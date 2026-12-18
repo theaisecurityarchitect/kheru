@@ -1,0 +1,62 @@
+{
+  "kheru": 1,
+  "info": {"title": "Northwind Energy – Seed pitch", "author": "Northwind Energy", "date": "2026-12-18"},
+  "lang": "en-US",
+  "theme": "midnight",
+  "footer": {"text": "Northwind Energy · Confidential"},
+  "slides": [
+    {"layout": "title", "title": "Heat pumps that pay for themselves", "subtitle": "Seed round · December 2026",
+     "notes": "Welcome everyone. Keep this slide up while people arrive."},
+    {"title": "The problem", "bullets": [
+      "Small factories burn gas for process heat below 150 °C",
+      "Energy is their second largest cost, and it moves with the gas price",
+      ["Industrial heat pumps exist, but ", {"type": "strong", "text": "planning one takes nine months"}],
+      "Most owners give up before the first offer arrives"],
+     "takeaway": "The technology is ready. The way to buy it is not."},
+    {"title": "Our answer: a heat pump in six weeks", "layout": "two_columns",
+     "left": [{"type": "heading", "text": "What we do"}, {"type": "list", "items": [
+        "Measure the plant with clip-on sensors in one day",
+        "Size the system automatically from the data",
+        "Deliver a pre-built module on a truck"]}],
+     "right": [{"type": "heading", "text": "What the customer gets"}, {"type": "list", "items": [
+        "A fixed price before signing",
+        "40 % lower heat cost from the first month",
+        "One contract for hardware, service and monitoring"]}]},
+    {"title": "Traction after 18 months", "numbers": [
+      {"value": "31", "label": "plants running", "detail": "12 a year ago", "trend": "up", "state": "good"},
+      {"value": "4.2 M€", "label": "revenue 2026", "detail": "+160 % year on year", "trend": "up", "state": "good"},
+      {"value": "38 %", "label": "gross margin", "detail": "target 45 % in 2027", "trend": "flat"},
+      {"value": "0", "label": "customers lost", "detail": "since the first delivery", "state": "good"}]},
+    {"title": "Revenue is growing with every quarter",
+     "chart": {"kind": "column", "categories": ["Q1 25", "Q2 25", "Q3 25", "Q4 25", "Q1 26", "Q2 26", "Q3 26", "Q4 26"],
+       "series": [{"name": "Hardware", "values": [0.1, 0.2, 0.3, 0.4, 0.5, 0.7, 0.9, 1.2]},
+                  {"name": "Service", "values": [0.0, 0.02, 0.05, 0.08, 0.12, 0.18, 0.25, 0.35]}],
+       "stacking": "stacked", "format": "0.0", "y_axis": {"title": "Million €"}},
+     "takeaway": "Service revenue repeats every year and already covers a fifth of our costs."},
+    {"title": "A market that has to change", "layout": "two_columns",
+     "left": {"type": "chart", "kind": "doughnut", "title": "Process heat in Europe by source",
+       "categories": ["Gas", "Oil", "Coal", "Electric", "Other"],
+       "series": [{"name": "Share", "values": [52, 14, 11, 15, 8]}], "labels": {"percent": true, "value": false}},
+     "right": [{"type": "list", "items": [
+        "190,000 plants in our temperature range",
+        "Carbon price doubles by 2030",
+        "Subsidies cover up to 40 % of the investment"]},
+        {"type": "paragraph", "text": "Reachable market: 11 bn € a year", "weight": "bold", "color": "accent1"}]},
+    {"title": "Roadmap", "timeline": [
+      {"when": "2025", "title": "First plant", "text": "Pilot with a dairy in Bavaria", "state": "done"},
+      {"when": "2026", "title": "Series product", "text": "31 plants, one module design", "state": "done"},
+      {"when": "2027", "title": "Second country", "text": "Austria and the Netherlands", "state": "active"},
+      {"when": "2028", "title": "200 plants a year", "text": "Own assembly line", "state": "planned"}]},
+    {"title": "The team", "team": [
+      {"name": "Mara Lindqvist", "role": "CEO", "text": "Built two energy service companies"},
+      {"name": "Jonas Behrendt", "role": "CTO", "text": "15 years of heat pump design"},
+      {"name": "Aylin Demir", "role": "Sales", "text": "Sold plant equipment across Europe"},
+      {"name": "Tom Okafor", "role": "Operations", "text": "Ran logistics for a wind turbine maker"}]},
+    {"layout": "quote", "title": "A customer's view",
+     "quote": {"text": "We signed in March and switched off the gas boiler in May. I did not think that was possible.", "by": "Helga Brandt", "role": "Owner, Brandt Dairy"}},
+    {"title": "What we ask for", "layout": "comparison", "left_title": "We raise", "right_title": "We deliver by 2028",
+     "left": ["3.5 M€ seed round", "18 months of runway", "Lead investor with industrial reach"],
+     "right": ["120 plants a year", "Gross margin of 45 %", "Break-even on operations"]},
+    {"layout": "closing", "title": "Thank you", "subtitle": "mara@northwind.example · northwind.example"}
+  ]
+}

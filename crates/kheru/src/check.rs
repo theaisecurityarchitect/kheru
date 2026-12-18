@@ -1,0 +1,187 @@
+//! Looks at the laid out slides the way a careful reader would: is anything
+//! off the slide, on top of something else, too small or too pale to read?
+
+use kheru_ooxml::color::{Color, Rgb, contrast};
+use kheru_ooxml::drawing::Fill;
+
+use crate::decode::{MAX_PROBLEMS, Problem};
+use crate::design::Design;
+use crate::scene::{Rect, SceneSlide, Shape, ShapeKind};
+
+/// Text below this size in points is hard to read from the back of a room.
+pub const MIN_READABLE_PT: f64 = 10.0;
+/// The contrast text needs against its background.
+pub const MIN_CONTRAST: f64 = 4.5;
+/// The contrast large text (from 18 pt, or bold from 14 pt) needs.
+pub const MIN_CONTRAST_LARGE: f64 = 3.0;
+
+fn push(out: &mut Vec<Problem>, path: &str, message: String, hint: &str) {
+    if out.len() < MAX_PROBLEMS {
+        out.push(Problem::new(path, message).hint(hint));
+    }
+}
+
+/// Whether the shape shows something a reader is meant to take in.
+fn has_content(shape: &Shape) -> bool {
+    match &shape.kind {
+        ShapeKind::Text(t) => !t.text.is_blank(),
+        ShapeKind::Line { .. } => false,
+        _ => true,
+    }
+}
+
+/// The colour a fill shows, if it is a plain one.
+fn fill_color(fill: &Fill) -> Option<Color> {
+    match fill {
+        Fill::Solid(c) => Some(*c),
+        Fill::Gradient(g) => g.stops.first().map(|s| s.1),
+        _ => None,
+    }
+}
+
+/// What lies behind the middle of a shape: the fills below it, painted over
+/// the background of the slide. `None` when a picture is in the way.
+fn backdrop(
+    design: &Design,
+    slide: &SceneSlide,
+    below: &[Shape],
+    own: Option<&Fill>,
+    at: Rect,
+) -> Option<Rgb> {
+    if slide.background_picture.is_some() {
+        return None;
+    }
+    let base = match &slide.background {
+        Some(fill) => fill_color(fill)?,
+        None => design.background(slide.layout),
+    };
+    let mut rgb = design.rgb(&base);
+    let (cx, cy) = (at.x + at.w / 2.0, at.y + at.h / 2.0);
+    let covers = |r: &Rect| cx >= r.x && cx <= r.right() && cy >= r.y && cy <= r.bottom();
+    let decor = design
+        .layouts
+        .get(slide.layout)
+        .map(|l| l.decor.as_slice())
+        .unwrap_or_default();
+    for shape in decor.iter().chain(below) {
+        if !covers(&shape.frame) {
+            continue;
+        }
+        match &shape.kind {
+            ShapeKind::Text(t) => match &t.fill {
+                Some(Fill::None) | None => {}
+                Some(fill) => rgb = design.rgb_over(&fill_color(fill)?, rgb),
+            },
+            ShapeKind::Picture(_) => return None,
+            _ => {}
+        }
+    }
+    match own {
+        Some(Fill::None) | None => Some(rgb),
+        Some(fill) => Some(design.rgb_over(&fill_color(fill)?, rgb)),
+    }
+}
+
+/// Checks one slide and adds what it finds to `out`.
+pub fn slide(design: &Design, slide: &SceneSlide, out: &mut Vec<Problem>) {
+    let (width, height) = (design.size.width, design.size.height);
+    for (i, shape) in slide.shapes.iter().enumerate() {
+        let path = if shape.path.is_empty() {
+            slide.path.as_str()
+        } else {
+            shape.path.as_str()
+        };
+        let f = shape.frame;
+
+        // Rotated shapes reach further than their frame says; leave them be.
+        if shape.rotate == 0.0
+            && !shape.decorative
+            && (f.x < -0.5 || f.y < -0.5 || f.right() > width + 0.5 || f.bottom() > height + 0.5)
+        {
+            push(
+                out,
+                path,
+                format!(
+                    "\"{}\" reaches beyond the slide ({:.0} by {:.0} points)",
+                    shape.name, width, height
+                ),
+                "move it or make it smaller",
+            );
+        }
+
+        if has_content(shape) && !shape.decorative {
+            for other in &slide.shapes[..i] {
+                if !has_content(other) || other.decorative {
+                    continue;
+                }
+                if shape.part_of.is_some() && shape.part_of == other.part_of {
+                    continue;
+                }
+                let smaller = (f.w * f.h).min(other.frame.w * other.frame.h);
+                if smaller > 0.0
+                    && f.overlap(&other.frame) > smaller * 0.1
+                    && shape.path != other.path
+                {
+                    push(
+                        out,
+                        path,
+                        format!("\"{}\" lies on top of \"{}\"", shape.name, other.name),
+                        "place them side by side, or leave the placement to the layout",
+                    );
+                    break;
+                }
+            }
+        }
+
+        let ShapeKind::Text(t) = &shape.kind else {
+            continue;
+        };
+        if t.text.is_blank() {
+            continue;
+        }
+        if let Some(size) = t.text.smallest().filter(|s| *s < MIN_READABLE_PT - 0.01) {
+            push(
+                out,
+                path,
+                format!(
+                    "text of {size:.1} points is hard to read; {MIN_READABLE_PT:.0} points is the least"
+                ),
+                "shorten the text or split the slide",
+            );
+        }
+        let Some(back) = backdrop(design, slide, &slide.shapes[..i], t.fill.as_ref(), f) else {
+            continue;
+        };
+        let mut worst: Option<(f64, f64)> = None;
+        for run in t.text.paras.iter().flat_map(|p| &p.runs) {
+            if run.text.trim().is_empty() {
+                continue;
+            }
+            let s = &run.style;
+            let back = match &s.highlight {
+                Some(h) => design.rgb_over(h, back),
+                None => back,
+            };
+            let ratio = contrast(design.rgb_over(&s.color, back), back);
+            let large = s.size >= 18.0 || (s.bold && s.size >= 14.0);
+            let need = if large {
+                MIN_CONTRAST_LARGE
+            } else {
+                MIN_CONTRAST
+            };
+            if ratio < need - 0.05 && worst.is_none_or(|(r, _)| ratio < r) {
+                worst = Some((ratio, need));
+            }
+        }
+        if let Some((ratio, need)) = worst {
+            push(
+                out,
+                path,
+                format!(
+                    "text has a contrast of {ratio:.1} to 1 against its background; {need:.1} to 1 is the least"
+                ),
+                "use a darker or lighter colour for the text",
+            );
+        }
+    }
+}

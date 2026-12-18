@@ -1,0 +1,1964 @@
+//! The elements a slide is made of: pictures, tables, charts and the
+//! composed ones such as key figures, timelines and cards.
+
+use kheru_ooxml::chart::{self as c, Chart, Plot, PlotKind};
+use kheru_ooxml::color::{Color, SchemeColor};
+use kheru_ooxml::drawing::{Fill, Geometry, Line};
+use kheru_ooxml::image::{Format, sniff};
+use kheru_ooxml::units::Emu;
+
+use crate::layout::{Builder, MIN_SCALE, fill_of, line_of, rounded};
+use crate::model::{
+    Align, AxisChoice, AxisSpec, Block, Cards, ChartEl, ChartKind, Inline, LabelPos, LabelSpec,
+    LegendPos, Mask, Member, NumberItem, Picture, PictureFit, Quote, Span, Stacking, State, Status,
+    TableEl, TableStyle, TextStyle, TimelineItem, Trend, Trending, VAlign,
+};
+use crate::scene::{
+    Media, Ph, PictureShape, Rect, Shape, ShapeKind, TableCell, TableShape, TextShape,
+};
+use crate::text::{Para, Text, measure, natural_width};
+
+const FAILED: usize = usize::MAX;
+
+/// Decodes base64, ignoring white space. Returns `None` for anything else
+/// that is not base64.
+fn base64(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(s.len() / 4 * 3);
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for b in s.bytes() {
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' | b' ' | b'\n' | b'\r' | b'\t' => continue,
+            _ => return None,
+        };
+        acc = (acc << 6) | u32::from(v);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
+/// The colour that stands for a state, as a fill or as text.
+fn state_color(state: State, dark: bool, as_text: bool) -> Color {
+    // Fills carry white text; text on a light card has to be darker than a
+    // fill, and text on a dark one brighter.
+    let pick = |fill: u32, on_light: u32, on_dark: u32| {
+        let v = match (as_text, dark) {
+            (false, _) => fill,
+            (true, false) => on_light,
+            (true, true) => on_dark,
+        };
+        Color::rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
+    };
+    match state {
+        State::Good | State::Done => pick(0x15803D, 0x166534, 0x4ADE80),
+        State::Warning => pick(0xB45309, 0x92400E, 0xFBBF24),
+        State::Bad => pick(0xB91C1C, 0x991B1B, 0xF87171),
+        State::Active => Color::scheme(SchemeColor::Accent(1)),
+        State::Neutral | State::Planned => {
+            if as_text {
+                Color::scheme(SchemeColor::Tx1).with_alpha(0.65)
+            } else {
+                Color::rgb(0x64, 0x74, 0x8B)
+            }
+        }
+    }
+}
+
+fn state_word(state: State, lang: Option<&str>) -> &'static str {
+    let german = lang.is_some_and(|l| l.to_lowercase().starts_with("de"));
+    match (state, german) {
+        (State::Good, false) => "On track",
+        (State::Good, true) => "Im Plan",
+        (State::Warning, false) => "At risk",
+        (State::Warning, true) => "Risiko",
+        (State::Bad, false) => "Off track",
+        (State::Bad, true) => "Kritisch",
+        (State::Done, false) => "Done",
+        (State::Done, true) => "Erledigt",
+        (State::Active, false) => "In progress",
+        (State::Active, true) => "In Arbeit",
+        (State::Planned, false) => "Planned",
+        (State::Planned, true) => "Geplant",
+        (State::Neutral, _) => "–",
+    }
+}
+
+/// Whether a number format holds only what number formats are made of.
+fn is_number_format(f: &str) -> bool {
+    !f.is_empty()
+        && f.chars().count() <= 64
+        && f.chars()
+            .all(|ch| ch.is_alphanumeric() || " #,.%?_-+()[]$€£¥\"';:/*@\\°".contains(ch))
+}
+
+impl Builder<'_> {
+    // ----- pictures -----
+
+    /// Finds a picture among the files handed over, checks it and remembers it.
+    pub(crate) fn load(&mut self, src: &str, path: &str) -> Option<usize> {
+        if let Some(i) = self.media_index.get(src) {
+            return (*i != FAILED).then_some(*i);
+        }
+        let key = src.to_owned();
+        self.media_index.insert(key.clone(), FAILED);
+        let data: Vec<u8> = if let Some(rest) = src.strip_prefix("data:") {
+            let Some((meta, body)) = rest.split_once(',') else {
+                self.error(path, "the data address has no content", None);
+                return None;
+            };
+            if !meta.ends_with(";base64") {
+                self.error(
+                    path,
+                    "a data address must be base64",
+                    Some("data:image/png;base64,..."),
+                );
+                return None;
+            }
+            if body.len() as u64 > self.limits.max_picture_bytes * 4 / 3 + 16 {
+                self.error(
+                    path,
+                    format!(
+                        "a picture is at most {} bytes",
+                        self.limits.max_picture_bytes
+                    ),
+                    None,
+                );
+                return None;
+            }
+            match base64(body) {
+                Some(d) => d,
+                None => {
+                    self.error(path, "the data address is not valid base64", None);
+                    return None;
+                }
+            }
+        } else {
+            match self.assets.get(src) {
+                Some(d) => d.clone(),
+                None => {
+                    let names: Vec<&str> =
+                        self.assets.keys().map(String::as_str).take(12).collect();
+                    let hint = if names.is_empty() {
+                        "no files were handed over; pass them with the request".to_owned()
+                    } else {
+                        crate::decode::closest(src, names.iter().copied()).map_or_else(
+                            || format!("files handed over: {}", names.join(", ")),
+                            |c| format!("did you mean \"{c}\"?"),
+                        )
+                    };
+                    let short: String = src.chars().take(80).collect();
+                    self.error(
+                        path,
+                        format!("no file named \"{short}\" was handed over"),
+                        Some(&hint),
+                    );
+                    return None;
+                }
+            }
+        };
+        if data.len() as u64 > self.limits.max_picture_bytes {
+            self.error(
+                path,
+                format!(
+                    "a picture is at most {} bytes",
+                    self.limits.max_picture_bytes
+                ),
+                None,
+            );
+            return None;
+        }
+        self.media_bytes += data.len() as u64;
+        if self.media_bytes > self.limits.max_media_bytes {
+            self.error(
+                path,
+                format!(
+                    "all pictures together are at most {} bytes",
+                    self.limits.max_media_bytes
+                ),
+                None,
+            );
+            return None;
+        }
+        let info = match sniff(&data, self.limits.max_picture_side, &self.limits.package) {
+            Ok(i) => i,
+            Err(e) => {
+                self.error(path, e.to_string(), None);
+                return None;
+            }
+        };
+        if info.format == Format::Svg {
+            self.error(
+                path,
+                "SVG pictures are not supported yet",
+                Some("hand over a PNG or JPEG version of the picture"),
+            );
+            return None;
+        }
+        self.media.push(Media { data, info });
+        let index = self.media.len() - 1;
+        self.media_index.insert(key, index);
+        Some(index)
+    }
+
+    /// Width divided by height of a picture, if it can be loaded. Problems
+    /// are reported when the picture is placed.
+    pub(crate) fn aspect(&mut self, src: &str) -> Option<f64> {
+        let (errors, known) = (self.errors.len(), self.media_index.contains_key(src));
+        let index = self.load(src, "");
+        if !known {
+            // Not yet placed: forget the attempt so that the problem is
+            // reported with the right path later.
+            self.errors.truncate(errors);
+            if index.is_none() {
+                self.media_index.remove(src);
+            }
+        }
+        let info = self.media.get(index?)?.info;
+        Some(f64::from(info.width) / f64::from(info.height))
+    }
+
+    pub(crate) fn picture(
+        &mut self,
+        e: &Picture,
+        frame: Rect,
+        path: &str,
+        ph: Option<Ph>,
+        out: &mut Vec<Shape>,
+    ) {
+        let Some(index) = self.load(&e.src, &format!("{path}/src")) else {
+            return;
+        };
+        let info = self.media[index].info;
+        let aspect = f64::from(info.width) / f64::from(info.height);
+        let s = self.scale();
+        let caption_h = if e.caption.is_empty() { 0.0 } else { 26.0 * s };
+        let mut area = Rect::new(frame.x, frame.y, frame.w, (frame.h - caption_h).max(1.0));
+        if e.mask == Mask::Circle {
+            let d = area.w.min(area.h);
+            area = Rect::new(
+                area.x + (area.w - d) / 2.0,
+                area.y + (area.h - d) / 2.0,
+                d,
+                d,
+            );
+        }
+        let frame_aspect = area.w / area.h;
+        let mut crop = [0.0; 4];
+        let fit = if e.mask == Mask::Circle {
+            PictureFit::Cover
+        } else {
+            e.fit
+        };
+        match fit {
+            PictureFit::Contain => {
+                if frame_aspect > aspect {
+                    let w = area.h * aspect;
+                    area = Rect::new(area.x + (area.w - w) / 2.0, area.y, w, area.h);
+                } else {
+                    let h = area.w / aspect;
+                    area = Rect::new(area.x, area.y + (area.h - h) / 2.0, area.w, h);
+                }
+            }
+            PictureFit::Cover => {
+                if frame_aspect > aspect {
+                    let cut = (1.0 - aspect / frame_aspect) / 2.0;
+                    crop = [0.0, cut, 0.0, cut];
+                } else {
+                    let cut = (1.0 - frame_aspect / aspect) / 2.0;
+                    crop = [cut, 0.0, cut, 0.0];
+                }
+            }
+            PictureFit::Stretch => {}
+        }
+        // A bitmap shown much larger than it is looks blurred.
+        let shown_px = area.w * (1.0 - crop[0] - crop[2]).max(0.01);
+        if f64::from(info.width) / (area.w / 72.0) < 60.0 && shown_px > 0.0 {
+            self.warn(
+                path,
+                format!(
+                    "the picture has {}x{} pixels and is shown {:.0} points wide: it will look blurred",
+                    info.width, info.height, area.w
+                ),
+                Some("use a larger picture or show it smaller"),
+            );
+        }
+        let opacity = match e.opacity {
+            Some(o) if (0.0..=1.0).contains(&o) => o,
+            Some(_) => {
+                self.error(&format!("{path}/opacity"), "opacity goes from 0 to 1", None);
+                1.0
+            }
+            None => 1.0,
+        };
+        let mut shape = Shape::new(
+            "Picture",
+            area,
+            ShapeKind::Picture(PictureShape {
+                media: index,
+                crop,
+                mask: e.mask,
+                opacity,
+                line: e
+                    .stroke
+                    .as_ref()
+                    .map(|st| line_of(st, Color::scheme(SchemeColor::Tx1).with_alpha(0.3), 1.0)),
+                shadow: e.shadow,
+                ph,
+            }),
+        );
+        shape.path = path.to_owned();
+        match &e.alt {
+            Some(alt) => {
+                shape.alt = Some(alt.chars().take(2000).collect());
+                shape.decorative = alt.trim().is_empty();
+            }
+            None => self.warn(
+                path,
+                "the picture has no description",
+                Some("add \"alt\" with a sentence that says what the picture shows, or \"alt\": \"\" for decoration"),
+            ),
+        }
+        if let Some(r) = e.place.rotate.filter(|r| r.is_finite()) {
+            shape.rotate = r;
+        }
+        if let Some(n) = e
+            .place
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+        {
+            shape.name = n.chars().take(120).collect();
+        }
+        out.push(shape);
+        if !e.caption.is_empty() {
+            let size = self.pt(12.0);
+            let ink = Color::scheme(SchemeColor::Tx1).with_alpha(0.65);
+            let para = self.line(
+                &e.caption,
+                size,
+                false,
+                ink,
+                Align::Center,
+                &format!("{path}/caption"),
+            );
+            let at = Rect::new(
+                frame.x,
+                area.bottom() + 4.0 * s,
+                frame.w,
+                caption_h - 4.0 * s,
+            );
+            out.push(self.label(
+                "Caption",
+                at,
+                vec![para],
+                VAlign::Top,
+                &format!("{path}/caption"),
+            ));
+        }
+    }
+
+    // ----- tables -----
+
+    fn build_table(
+        &mut self,
+        t: &TableEl,
+        width: f64,
+        max_height: f64,
+        ink: Color,
+        path: &str,
+    ) -> Option<TableShape> {
+        let s = self.scale();
+        let all: Vec<(&Vec<crate::model::CellSpec>, u8, String)> = t
+            .header
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (r, 0u8, format!("{path}/header/{i}")))
+            .chain(
+                t.rows
+                    .iter()
+                    .enumerate()
+                    .map(|(i, r)| (r, 1, format!("{path}/rows/{i}"))),
+            )
+            .chain(
+                t.footer
+                    .iter()
+                    .enumerate()
+                    .map(|(i, r)| (r, 2, format!("{path}/footer/{i}"))),
+            )
+            .collect();
+        if all.is_empty() {
+            self.error(path, "the table has no rows", None);
+            return None;
+        }
+        let widest = all
+            .iter()
+            .map(|(r, _, _)| {
+                r.iter()
+                    .map(|cell| cell.0.colspan.clamp(1, 64) as usize)
+                    .sum::<usize>()
+            })
+            .max()
+            .unwrap_or(0);
+        let weights: Vec<f64> = match t.columns.0.as_slice() {
+            [] => vec![1.0; widest],
+            [n] if n.fract() == 0.0 && *n >= 1.0 && *n <= 64.0 => vec![1.0; *n as usize],
+            list => list
+                .iter()
+                .map(|w| if w.is_finite() && *w > 0.0 { *w } else { 1.0 })
+                .collect(),
+        };
+        let ncols = weights.len();
+        if ncols == 0
+            || ncols > self.limits.max_table_columns
+            || all.len() > self.limits.max_table_rows
+        {
+            self.error(
+                path,
+                format!(
+                    "a table has 1 to {} columns and up to {} rows",
+                    self.limits.max_table_columns, self.limits.max_table_rows
+                ),
+                Some("split the table over several slides"),
+            );
+            return None;
+        }
+        let total: f64 = weights.iter().sum();
+        let columns: Vec<f64> = weights.iter().map(|w| width * w / total).collect();
+
+        // Lines of tables are mixed with the background here: programs
+        // differ in whether they honour see-through borders.
+        let hair = Line::solid(
+            self.over_background(ink.with_alpha(0.18)),
+            Emu::from_pt(0.75),
+        );
+        let strong = Line::solid(ink, Emu::from_pt(1.25));
+        let grid = Line::solid(
+            self.over_background(ink.with_alpha(0.3)),
+            Emu::from_pt(0.75),
+        );
+        let accent = Color::scheme(SchemeColor::Accent(1));
+        let on_panel = self.design.on_panel;
+        let pad = [9.0 * s, 5.0 * s, 9.0 * s, 5.0 * s];
+        let base_size = self.pt(14.0);
+
+        // Which grid cells are taken by a cell that spans rows from above.
+        let mut taken = vec![vec![false; ncols]; all.len()];
+        let mut rows: Vec<(f64, Vec<TableCell>)> = Vec::new();
+        let nrows = all.len();
+        let mut body_index = 0usize;
+        for (r, (cells, zone, row_path)) in all.iter().enumerate() {
+            let striped_row = *zone == 1 && body_index % 2 == 1;
+            if *zone == 1 {
+                body_index += 1;
+            }
+            let mut row: Vec<Option<TableCell>> = vec![None; ncols];
+            let mut col = 0usize;
+            for (ci, spec) in cells.iter().enumerate() {
+                while col < ncols && taken[r][col] {
+                    col += 1;
+                }
+                let cell_path = format!("{row_path}/{ci}");
+                if col >= ncols {
+                    self.error(
+                        &cell_path,
+                        format!("the row has more cells than the table has columns ({ncols})"),
+                        Some("remove cells, or give the table more columns"),
+                    );
+                    break;
+                }
+                let cell = &spec.0;
+                let colspan = (cell.colspan.max(1) as usize).min(ncols - col);
+                let rowspan = (cell.rowspan.max(1) as usize).min(nrows - r);
+                if cell.colspan as usize > ncols - col || cell.rowspan as usize > nrows - r {
+                    self.error(&cell_path, "the cell spans beyond the table", None);
+                }
+                // Text.
+                let mut style = t.style.merged(&cell.style);
+                if style.align.is_none() {
+                    style.align = t.column_align.get(col).or(t.column_align.last()).copied();
+                }
+                let emphasised = *zone != 1 || (t.first_column && col == 0);
+                if emphasised && style.weight.is_none() {
+                    style.weight = Some(crate::values::Weight(700));
+                }
+                let header_fill = *zone == 0 && t.look == TableStyle::Striped;
+                let color = if header_fill { on_panel } else { ink };
+                let blocks: Vec<(&Block, usize)> = cell.content.0.iter().zip(0..).collect();
+                let mut text = self.free_text(
+                    &blocks,
+                    base_size,
+                    color,
+                    &style,
+                    &format!("{cell_path}/content"),
+                );
+                text.insets = pad;
+                text.anchor = cell.valign.unwrap_or(VAlign::Middle);
+                text.fit = crate::model::Fit::Report;
+                // Fill and borders by the look of the table.
+                let mut fill = cell.fill.as_ref().map(fill_of);
+                let mut borders: [Option<Line>; 4];
+                let none = Some(Line::none());
+                let last_row = r + rowspan >= nrows;
+                match t.look {
+                    TableStyle::Lines => {
+                        borders = [none.clone(), none.clone(), none.clone(), Some(hair.clone())];
+                        if *zone == 0 {
+                            borders[3] = Some(strong.clone());
+                        }
+                        if *zone == 2 {
+                            borders[2] = Some(strong.clone());
+                            borders[3] = none.clone();
+                        }
+                        if last_row && *zone == 1 && t.footer.is_empty() {
+                            borders[3] = none.clone();
+                        }
+                    }
+                    TableStyle::Striped => {
+                        borders = [none.clone(), none.clone(), none.clone(), none.clone()];
+                        if fill.is_none() {
+                            if *zone == 0 {
+                                fill = Some(Fill::Solid(accent));
+                            } else if striped_row {
+                                fill = Some(Fill::Solid(Color::scheme(SchemeColor::Bg2)));
+                            }
+                        }
+                        if *zone == 2 {
+                            borders[2] = Some(strong.clone());
+                        }
+                    }
+                    TableStyle::Grid => {
+                        borders = [
+                            Some(grid.clone()),
+                            Some(grid.clone()),
+                            Some(grid.clone()),
+                            Some(grid.clone()),
+                        ];
+                        if fill.is_none() && *zone != 1 {
+                            fill = Some(Fill::Solid(Color::scheme(SchemeColor::Bg2)));
+                        }
+                    }
+                    TableStyle::Plain => {
+                        borders = [none.clone(), none.clone(), none.clone(), none.clone()];
+                    }
+                }
+                if fill.is_none() {
+                    fill = Some(Fill::None);
+                }
+                for (dr, taken_row) in taken.iter_mut().enumerate().skip(r).take(rowspan) {
+                    for (dc, slot) in taken_row.iter_mut().enumerate().skip(col).take(colspan) {
+                        *slot = true;
+                        if dr == r && dc == col {
+                            continue;
+                        }
+                        // Covered cells are written by the rows they are in.
+                        let _ = dc;
+                    }
+                }
+                row[col] = Some(TableCell {
+                    text,
+                    colspan: colspan as u32,
+                    rowspan: rowspan as u32,
+                    merged_across: false,
+                    merged_down: false,
+                    fill,
+                    borders,
+                });
+                col += colspan;
+            }
+            rows.push((
+                0.0,
+                row.into_iter()
+                    .map(|c| c.unwrap_or_else(blank_cell))
+                    .collect(),
+            ));
+        }
+        // Mark the cells that others cover.
+        for r in 0..rows.len() {
+            for col in 0..ncols {
+                let (cs, rs) = (
+                    rows[r].1[col].colspan as usize,
+                    rows[r].1[col].rowspan as usize,
+                );
+                if rows[r].1[col].merged_across || rows[r].1[col].merged_down {
+                    continue;
+                }
+                for dr in 0..rs {
+                    for dc in 0..cs {
+                        if (dr, dc) == (0, 0) || r + dr >= rows.len() || col + dc >= ncols {
+                            continue;
+                        }
+                        let covered = &mut rows[r + dr].1[col + dc];
+                        covered.merged_across = dc > 0;
+                        covered.merged_down = dr > 0;
+                        covered.colspan = if dr > 0 && dc == 0 { cs as u32 } else { 1 };
+                        covered.rowspan = 1;
+                    }
+                }
+            }
+        }
+
+        // Row heights by the text; smaller text if the table is too high.
+        let min_row = 30.0 * s;
+        let fonts = self.fonts.clone();
+        let measure_rows = |rows: &mut Vec<(f64, Vec<TableCell>)>| -> f64 {
+            let mut total = 0.0;
+            for row in rows.iter_mut() {
+                let mut h: f64 = min_row;
+                for (col, cell) in row.1.iter().enumerate() {
+                    if cell.merged_across || cell.merged_down || cell.rowspan > 1 {
+                        continue;
+                    }
+                    let w: f64 = columns[col..(col + cell.colspan as usize).min(ncols)]
+                        .iter()
+                        .sum();
+                    let inner = (w - cell.text.insets[0] - cell.text.insets[2]).max(1.0);
+                    h = h.max(
+                        measure(&cell.text, inner, &fonts).height
+                            + cell.text.insets[1]
+                            + cell.text.insets[3],
+                    );
+                }
+                row.0 = h;
+                total += h;
+            }
+            total
+        };
+        let mut total = measure_rows(&mut rows);
+        if total > max_height + 0.5 {
+            let original = rows.clone();
+            for step in [0.9, 0.8, 0.7, MIN_SCALE] {
+                rows.clone_from(&original);
+                for row in &mut rows {
+                    for cell in &mut row.1 {
+                        cell.text.scale(step);
+                        cell.text.insets[1] *= step;
+                        cell.text.insets[3] *= step;
+                    }
+                }
+                let saved = min_row;
+                let _ = saved;
+                total = measure_rows(&mut rows);
+                if total <= max_height + 0.5 {
+                    break;
+                }
+            }
+            if total > max_height + 0.5 {
+                self.warn(
+                    path,
+                    format!("the table needs {total:.0} points of height but has {max_height:.0}"),
+                    Some("use fewer rows or shorter text, or split the table over several slides"),
+                );
+            }
+        }
+        Some(TableShape {
+            columns,
+            rows,
+            header: !t.header.is_empty(),
+            ph: None,
+        })
+    }
+
+    /// The height a table needs at a width.
+    pub(crate) fn table_height(&mut self, t: &TableEl, width: f64) -> f64 {
+        let (errors, warnings, elements) = (self.errors.len(), self.warnings.len(), self.elements);
+        let table = self.build_table(t, width, f64::INFINITY, Color::scheme(SchemeColor::Tx1), "");
+        self.errors.truncate(errors);
+        self.warnings.truncate(warnings);
+        self.elements = elements;
+        table.map_or(60.0, |t| t.rows.iter().map(|r| r.0).sum())
+    }
+
+    pub(crate) fn table(
+        &mut self,
+        t: &TableEl,
+        frame: Rect,
+        ink: Color,
+        path: &str,
+        ph: Option<Ph>,
+        out: &mut Vec<Shape>,
+    ) {
+        let Some(mut table) = self.build_table(t, frame.w, frame.h, ink, path) else {
+            return;
+        };
+        table.ph = ph;
+        let height: f64 = table.rows.iter().map(|r| r.0).sum();
+        let mut shape = Shape::new(
+            "Table",
+            Rect::new(frame.x, frame.y, frame.w, height),
+            ShapeKind::Table(table),
+        );
+        shape.path = path.to_owned();
+        shape.alt.clone_from(&t.alt);
+        if let Some(n) = t
+            .place
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+        {
+            shape.name = n.chars().take(120).collect();
+        }
+        out.push(shape);
+    }
+
+    // ----- charts -----
+
+    fn axis(
+        &mut self,
+        spec: &AxisSpec,
+        default_grid: bool,
+        line: bool,
+        format: Option<&String>,
+        path: &str,
+    ) -> c::Axis {
+        let number_format = spec.format.as_ref().or(format).cloned();
+        if let Some(f) = &number_format
+            && !is_number_format(f)
+        {
+            self.error(
+                &format!("{path}/format"),
+                format!("\"{f}\" is not a number format"),
+                Some("for example \"#,##0\", \"0.0\" or \"0%\""),
+            );
+        }
+        if let Some(b) = spec.log
+            && !(2.0..=1000.0).contains(&b)
+        {
+            self.error(
+                &format!("{path}/log"),
+                "the base of a logarithmic scale is 2 to 1000",
+                None,
+            );
+        }
+        if let (Some(a), Some(b)) = (spec.min, spec.max)
+            && a >= b
+        {
+            self.error(path, "\"min\" must be smaller than \"max\"", None);
+        }
+        c::Axis {
+            title: spec.title.clone().filter(|t| !t.trim().is_empty()),
+            min: spec.min,
+            max: spec.max,
+            major_unit: spec.step.filter(|s| *s > 0.0),
+            number_format: number_format.filter(|f| is_number_format(f)),
+            gridlines: spec.gridlines.unwrap_or(default_grid),
+            hidden: spec.hidden,
+            reversed: spec.reversed,
+            log_base: spec.log,
+            line,
+        }
+    }
+
+    fn labels(
+        &mut self,
+        spec: &LabelSpec,
+        kind: PlotKind,
+        format: Option<&String>,
+        path: &str,
+    ) -> c::DataLabels {
+        let number_format = spec.format.as_ref().or(format).cloned();
+        if let Some(f) = &number_format
+            && !is_number_format(f)
+        {
+            self.error(
+                &format!("{path}/format"),
+                format!("\"{f}\" is not a number format"),
+                None,
+            );
+        }
+        let round = matches!(kind, PlotKind::Pie | PlotKind::Doughnut { .. });
+        let position = match spec.position {
+            LabelPos::Auto => round.then_some("bestFit"),
+            LabelPos::Outside => Some("outEnd"),
+            LabelPos::Inside => Some("inEnd"),
+            LabelPos::Center => Some("ctr"),
+            LabelPos::Above => Some("t"),
+            LabelPos::Below => Some("b"),
+        };
+        c::DataLabels {
+            value: spec.value && !(round && spec.percent),
+            category: spec.category,
+            percent: spec.percent && round,
+            series_name: false,
+            position,
+            number_format: number_format.filter(|f| is_number_format(f)),
+            text: None,
+        }
+    }
+
+    fn plot_kind(&self, kind: ChartKind, e: &ChartEl, points: usize) -> PlotKind {
+        let grouping = match e.stacking {
+            Stacking::None => c::Grouping::Standard,
+            Stacking::Stacked => c::Grouping::Stacked,
+            Stacking::Percent => c::Grouping::PercentStacked,
+        };
+        let markers = e.markers.unwrap_or(points <= 12);
+        match kind {
+            ChartKind::Column | ChartKind::Bar => PlotKind::Bar {
+                horizontal: kind == ChartKind::Bar,
+                grouping,
+                gap_width: e.gap.unwrap_or(60).min(500),
+            },
+            ChartKind::Line => PlotKind::Line {
+                grouping,
+                smooth: e.smooth,
+                markers,
+            },
+            ChartKind::Area => PlotKind::Area { grouping },
+            ChartKind::Pie => PlotKind::Pie,
+            ChartKind::Doughnut => PlotKind::Doughnut {
+                hole: e.hole.unwrap_or(62).clamp(10, 90),
+            },
+            ChartKind::Scatter => PlotKind::Scatter {
+                lines: false,
+                smooth: e.smooth,
+                markers: true,
+            },
+            ChartKind::Bubble => PlotKind::Bubble,
+            ChartKind::Radar => PlotKind::Radar {
+                filled: e.filled,
+                markers,
+            },
+        }
+    }
+
+    pub(crate) fn chart(
+        &mut self,
+        e: &ChartEl,
+        frame: Rect,
+        ink: Color,
+        path: &str,
+        ph: Option<Ph>,
+        out: &mut Vec<Shape>,
+    ) {
+        if e.series.is_empty() {
+            self.error(&format!("{path}/series"), "the chart has no series", None);
+            return;
+        }
+        let xy = matches!(e.kind, ChartKind::Scatter | ChartKind::Bubble);
+        let round = matches!(e.kind, ChartKind::Pie | ChartKind::Doughnut);
+        let points = e.series.iter().map(|s| s.values.len()).max().unwrap_or(0);
+        if points == 0 {
+            self.error(&format!("{path}/series"), "the series have no values", None);
+            return;
+        }
+        if points > self.limits.max_chart_points || e.series.len() > self.limits.max_chart_series {
+            self.error(
+                path,
+                format!(
+                    "a chart has up to {} series of up to {} values",
+                    self.limits.max_chart_series, self.limits.max_chart_points
+                ),
+                None,
+            );
+            return;
+        }
+        let mut categories = e.categories.clone();
+        if !xy {
+            if categories.len() > points {
+                self.warn(
+                    &format!("{path}/categories"),
+                    format!(
+                        "there are {} categories but the longest series has {points} values",
+                        categories.len()
+                    ),
+                    None,
+                );
+            }
+            for i in categories.len()..points {
+                categories.push((i + 1).to_string());
+            }
+        }
+
+        // Series that ask for another kind or axis form plots of their own.
+        let base_kind = self.plot_kind(e.kind, e, points);
+        let mut plots: Vec<Plot> = Vec::new();
+        let value_format = e.format.as_ref();
+        for (i, s) in e.series.iter().enumerate() {
+            let sp = format!("{path}/series/{i}");
+            let kind = match s.kind {
+                Some(k) if k != e.kind => {
+                    let combinable = |k: ChartKind| {
+                        matches!(k, ChartKind::Column | ChartKind::Line | ChartKind::Area)
+                    };
+                    if !combinable(k) || !combinable(e.kind) {
+                        self.error(
+                            &format!("{sp}/kind"),
+                            "only column, line and area can be combined in one chart",
+                            None,
+                        );
+                        base_kind
+                    } else {
+                        // A line over stacked columns is not stacked itself.
+                        match self.plot_kind(k, e, points) {
+                            PlotKind::Line {
+                                smooth, markers, ..
+                            } => PlotKind::Line {
+                                grouping: c::Grouping::Standard,
+                                smooth,
+                                markers,
+                            },
+                            other => other,
+                        }
+                    }
+                }
+                _ => base_kind,
+            };
+            let secondary = s.axis == AxisChoice::Secondary;
+            if secondary && (xy || round || matches!(e.kind, ChartKind::Radar | ChartKind::Bar)) {
+                self.error(
+                    &format!("{sp}/axis"),
+                    "this kind of chart has no secondary axis",
+                    None,
+                );
+            }
+            if xy && s.x.len() != s.values.len() {
+                self.error(
+                    &sp,
+                    "a series of a scatter or bubble chart needs as many \"x\" as \"values\"",
+                    None,
+                );
+            }
+            if e.kind == ChartKind::Bubble && s.sizes.len() != s.values.len() {
+                self.error(
+                    &sp,
+                    "a series of a bubble chart needs as many \"sizes\" as \"values\"",
+                    None,
+                );
+            }
+            let labels = s.labels.as_ref().map(|l| match &l.0 {
+                Some(spec) => self.labels(spec, kind, value_format, &format!("{sp}/labels")),
+                None => c::DataLabels::default(),
+            });
+            let name = if s.name.trim().is_empty() {
+                format!("Series {}", i + 1)
+            } else {
+                s.name.clone()
+            };
+            let series = c::Series {
+                name,
+                values: s.values.clone(),
+                x_values: s.x.clone(),
+                sizes: s.sizes.clone(),
+                color: s.color.map(|p| p.0),
+                point_colors: s.colors.iter().map(|p| p.map(|p| p.0)).collect(),
+                line_width: None,
+                dash: s.dash.map(crate::values::Dash::preset),
+                labels,
+                trendline: s.trendline.map(|t| match t {
+                    Trend::Linear => "linear",
+                    Trend::Exponential => "exp",
+                    Trend::Logarithmic => "log",
+                    Trend::MovingAverage => "movingAvg",
+                }),
+            };
+            let secondary = secondary && !(xy || round);
+            match plots
+                .iter_mut()
+                .find(|p| p.kind == kind && p.secondary == secondary)
+            {
+                Some(p) => p.series.push(series),
+                None => plots.push(Plot {
+                    kind,
+                    series: vec![series],
+                    secondary,
+                    labels: None,
+                }),
+            }
+        }
+        if !plots.iter().any(|p| !p.secondary) {
+            self.error(
+                &format!("{path}/series"),
+                "at least one series must use the primary axis",
+                None,
+            );
+            return;
+        }
+        // Bars lie behind lines.
+        plots.sort_by_key(|p| match p.kind {
+            PlotKind::Area { .. } => 0,
+            PlotKind::Bar { .. } => 1,
+            _ => 2,
+        });
+        if round && e.series.len() > 1 {
+            self.warn(
+                &format!("{path}/series"),
+                "a pie shows one series; the others are in the data but not drawn",
+                Some("use a column chart to compare several series"),
+            );
+        }
+        let mut style = self.design.chart_style(ink);
+        if !e.colors.is_empty() {
+            style.palette = e.colors.iter().map(|p| p.0).collect();
+        }
+        if let Some(spec) = &e.labels.0 {
+            for p in &mut plots {
+                let mut labels = self.labels(spec, p.kind, value_format, &format!("{path}/labels"));
+                // Labels on the slices of a pie are light or dark, whichever
+                // reads better on the slices as a whole.
+                if round && spec.position != LabelPos::Outside && !style.palette.is_empty() {
+                    let back = self.design.rgb(&Color::scheme(SchemeColor::Bg1));
+                    let slices: Vec<_> = (0..points.clamp(1, 24))
+                        .map(|i| {
+                            self.design
+                                .rgb_over(&style.palette[i % style.palette.len()], back)
+                        })
+                        .collect();
+                    let worst = |text: [u8; 3]| {
+                        slices
+                            .iter()
+                            .map(|s| kheru_ooxml::color::contrast(text, *s))
+                            .fold(f64::INFINITY, f64::min)
+                    };
+                    let (light, dark) = ([255, 255, 255], [17, 24, 39]);
+                    let [r, g, b] = if worst(light) >= worst(dark) {
+                        light
+                    } else {
+                        dark
+                    };
+                    let mut text = style.text.clone();
+                    text.fill = Some(Fill::Solid(Color::rgb(r, g, b)));
+                    text.bold = Some(true);
+                    labels.text = Some(text);
+                }
+                p.labels = Some(labels);
+            }
+        }
+        let legend = match e.legend {
+            LegendPos::None => None,
+            LegendPos::Auto => {
+                if round {
+                    Some("r")
+                } else if e.series.len() > 1 {
+                    Some("b")
+                } else {
+                    None
+                }
+            }
+            LegendPos::Bottom => Some("b"),
+            LegendPos::Top => Some("t"),
+            LegendPos::Left => Some("l"),
+            LegendPos::Right => Some("r"),
+        };
+        let horizontal = e.kind == ChartKind::Bar;
+        // Axes are named as they are seen: lying bars have their values
+        // along the x axis.
+        let (cat_spec, cat_key, val_spec, val_key) = if horizontal {
+            (&e.y_axis, "y_axis", &e.x_axis, "x_axis")
+        } else {
+            (&e.x_axis, "x_axis", &e.y_axis, "y_axis")
+        };
+        let chart = Chart {
+            title: e.title.clone().filter(|t| !t.trim().is_empty()),
+            categories,
+            plots,
+            legend: legend.map(|position| c::Legend {
+                position,
+                overlay: false,
+            }),
+            category_axis: self.axis(
+                cat_spec,
+                xy,
+                !horizontal || xy,
+                if xy { value_format } else { None },
+                &format!("{path}/{cat_key}"),
+            ),
+            value_axis: self.axis(
+                val_spec,
+                true,
+                false,
+                value_format,
+                &format!("{path}/{val_key}"),
+            ),
+            secondary_axis: self.axis(&e.y2_axis, false, false, None, &format!("{path}/y2_axis")),
+            style,
+        };
+        let alt = e.alt.clone().unwrap_or_else(|| {
+            let names: Vec<&str> = chart
+                .plots
+                .iter()
+                .flat_map(|p| &p.series)
+                .map(|s| s.name.as_str())
+                .take(8)
+                .collect();
+            let what = format!("{} chart", e.kind.as_str());
+            match &chart.title {
+                Some(t) => format!("{what}: {t} ({})", names.join(", ")),
+                None => format!("{what}: {}", names.join(", ")),
+            }
+        });
+        let mut shape = Shape::new("Chart", frame, ShapeKind::Chart(Box::new(chart), ph));
+        shape.path = path.to_owned();
+        shape.alt = Some(alt.chars().take(2000).collect());
+        if let Some(n) = e
+            .place
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+        {
+            shape.name = n.chars().take(120).collect();
+        }
+        out.push(shape);
+    }
+
+    // ----- composed elements -----
+
+    /// The colour of cards on a layout: a second background, or a veil of
+    /// the text colour where the background is coloured.
+    fn card_fill(&self, ink: Color) -> Color {
+        if ink == Color::scheme(SchemeColor::Tx1) {
+            Color::scheme(SchemeColor::Bg2)
+        } else {
+            ink.with_alpha(0.12)
+        }
+    }
+
+    fn card(
+        &mut self,
+        name: &str,
+        frame: Rect,
+        fill: Color,
+        paras: Vec<Para>,
+        inset: f64,
+        path: &str,
+    ) -> Shape {
+        let anchor = VAlign::Middle;
+        let mut text = Text {
+            paras,
+            insets: [inset; 4],
+            anchor,
+            fit: self.fit,
+            ..Text::empty()
+        };
+        self.fit_text(&mut text, frame.w, frame.h, path);
+        let mut shape = Shape::new(
+            name,
+            frame,
+            ShapeKind::Text(Box::new(TextShape {
+                text,
+                ph: None,
+                inherit_frame: false,
+                geometry: rounded(frame, self.design.tokens.radius),
+                fill: Some(Fill::Solid(fill)),
+                line: Some(Line::none()),
+                shadow: false,
+            })),
+        );
+        shape.path = path.to_owned();
+        shape
+    }
+
+    pub(crate) fn numbers(
+        &mut self,
+        items: &[NumberItem],
+        cards: bool,
+        frame: Rect,
+        ink: Color,
+        path: &str,
+        out: &mut Vec<Shape>,
+    ) {
+        if items.is_empty() || items.len() > 6 {
+            self.error(
+                path,
+                "there are 1 to 6 key figures",
+                Some("show further figures on another slide or in a table"),
+            );
+            return;
+        }
+        let s = self.scale();
+        let per_row = if items.len() > 4 {
+            items.len().div_ceil(2)
+        } else {
+            items.len()
+        };
+        let rows = items.len().div_ceil(per_row);
+        let gap = self.design.tokens.gap;
+        let dark = self.design.dark;
+        let max_h = 190.0 * s * rows as f64 + gap * (rows as f64 - 1.0);
+        let area = if frame.h > max_h {
+            Rect::new(frame.x, frame.y + (frame.h - max_h) / 2.0, frame.w, max_h)
+        } else {
+            frame
+        };
+        let fill = if cards {
+            self.card_fill(ink)
+        } else {
+            ink.with_alpha(0.0)
+        };
+        let inset = if cards { 18.0 * s } else { 0.0 };
+
+        // The figures are as large as the cards allow, and all of one size:
+        // the longest figure decides.
+        let avail = (area.columns(per_row, gap)[0].w - 2.0 * inset).max(10.0);
+        let family = self.fonts.family(&crate::text::FontRef::Heading).to_owned();
+        let mut size = self.pt(40.0);
+        for item in items {
+            let mut para = self.line(
+                &Inline::plain(&item.value),
+                self.pt(40.0),
+                true,
+                ink,
+                Align::Left,
+                path,
+            );
+            for r in &mut para.runs {
+                r.style.font = crate::text::FontRef::Heading;
+            }
+            let probe = Text {
+                paras: vec![para],
+                insets: [0.0; 4],
+                ..Text::empty()
+            };
+            // Widths of fonts without a table of their own are estimates.
+            let slack = if crate::text::is_measured_exactly(&family) {
+                1.02
+            } else {
+                1.12
+            };
+            let natural = natural_width(&probe, &self.fonts) * slack;
+            if natural > avail {
+                let fitting = (self.pt(40.0) * avail / natural * 2.0).floor() / 2.0;
+                size = size.min(fitting.max(self.pt(18.0)));
+            }
+        }
+
+        for (r, row) in area.rows(rows, gap).into_iter().enumerate() {
+            let in_row = &items[r * per_row..((r + 1) * per_row).min(items.len())];
+            for (i, (item, cell)) in in_row.iter().zip(row.columns(per_row, gap)).enumerate() {
+                let p = format!("{path}/{}", r * per_row + i);
+                let color = item
+                    .color
+                    .map_or(Color::scheme(SchemeColor::Accent(1)), |c| c.0);
+                let value = Inline::plain(&item.value);
+                let mut para = self.line(&value, size, true, color, Align::Left, &p);
+                for r in &mut para.runs {
+                    r.style.font = crate::text::FontRef::Heading;
+                }
+                let mut paras = vec![para];
+                if !item.label.is_empty() {
+                    let size = self.pt(14.0);
+                    let mut label = self.line(&item.label, size, false, ink, Align::Left, &p);
+                    label.style.before = 2.0 * s;
+                    paras.push(label);
+                }
+                if !item.detail.is_empty() {
+                    let arrow = match item.trend {
+                        Trending::Up => "▲ ",
+                        Trending::Down => "▼ ",
+                        Trending::Flat => "→ ",
+                        Trending::None => "",
+                    };
+                    let mut spans = vec![Span::Text(arrow.to_owned())];
+                    spans.extend(item.detail.0.iter().cloned());
+                    let size = self.pt(12.0);
+                    let mut detail = self.line(
+                        &Inline(spans),
+                        size,
+                        false,
+                        state_color(item.state, dark, true),
+                        Align::Left,
+                        &p,
+                    );
+                    detail.style.before = 6.0 * s;
+                    paras.push(detail);
+                }
+                let shape = self.card("Key figure", cell, fill, paras, inset, &p);
+                out.push(shape);
+            }
+        }
+    }
+
+    pub(crate) fn timeline(
+        &mut self,
+        items: &[TimelineItem],
+        frame: Rect,
+        ink: Color,
+        path: &str,
+        out: &mut Vec<Shape>,
+    ) {
+        if items.is_empty() || items.len() > 8 {
+            self.error(
+                path,
+                "a timeline has 1 to 8 steps",
+                Some("group steps into phases, or use two slides"),
+            );
+            return;
+        }
+        let s = self.scale();
+        let group = self.group();
+        let n = items.len();
+        let gap = 16.0 * s;
+        let cols = frame.columns(n, gap);
+        let line_y = frame.y + (40.0 * s).min(frame.h * 0.3);
+        let dot = 16.0 * s;
+        let accent = Color::scheme(SchemeColor::Accent(1));
+        let before = out.len();
+
+        // The line, and over it the part that is done.
+        let rule = Rect::new(frame.x, line_y - 1.0 * s, frame.w, 2.0 * s);
+        out.push(Shape::block(
+            "Timeline",
+            rule,
+            Geometry::rect(),
+            ink.with_alpha(0.2),
+        ));
+        let reached = items
+            .iter()
+            .rposition(|i| matches!(i.state, State::Done | State::Active | State::Good));
+        if let Some(last) = reached {
+            let w = cols[last].x + dot / 2.0 - frame.x;
+            out.push(Shape::block(
+                "Progress",
+                Rect::new(frame.x, line_y - 1.5 * s, w, 3.0 * s),
+                Geometry::rect(),
+                accent,
+            ));
+        }
+        for (i, (item, col)) in items.iter().zip(&cols).enumerate() {
+            let p = format!("{path}/{i}");
+            let ring = Rect::new(col.x, line_y - dot / 2.0, dot, dot);
+            let (fill, line) = match item.state {
+                State::Done | State::Good => (accent, Line::solid(accent, Emu::from_pt(2.0 * s))),
+                State::Active => (
+                    Color::scheme(SchemeColor::Bg1),
+                    Line::solid(accent, Emu::from_pt(3.5 * s)),
+                ),
+                State::Warning | State::Bad => {
+                    let c = state_color(item.state, false, false);
+                    (c, Line::solid(c, Emu::from_pt(2.0 * s)))
+                }
+                State::Planned | State::Neutral => (
+                    Color::scheme(SchemeColor::Bg1),
+                    Line::solid(ink.with_alpha(0.45), Emu::from_pt(2.0 * s)),
+                ),
+            };
+            let mut node =
+                Shape::block("Step", ring, Geometry::Preset("ellipse", Vec::new()), fill);
+            if let ShapeKind::Text(t) = &mut node.kind {
+                t.line = Some(line);
+            }
+            out.push(node);
+            if !item.when.is_empty() {
+                let size = self.pt(13.0);
+                let para = self.line(&item.when, size, true, accent, Align::Left, &p);
+                let at = Rect::new(
+                    col.x,
+                    frame.y,
+                    col.w,
+                    (line_y - dot / 2.0 - 6.0 * s - frame.y).max(14.0),
+                );
+                out.push(self.label("When", at, vec![para], VAlign::Bottom, &p));
+            }
+            let mut paras = Vec::new();
+            if !item.title.is_empty() {
+                let size = self.pt(15.0);
+                paras.push(self.line(&item.title, size, true, ink, Align::Left, &p));
+            }
+            if !item.text.is_empty() {
+                let size = self.pt(12.5);
+                let mut para = self.line(
+                    &item.text,
+                    size,
+                    false,
+                    ink.with_alpha(0.7),
+                    Align::Left,
+                    &p,
+                );
+                para.style.before = 4.0 * s;
+                paras.push(para);
+            }
+            if !paras.is_empty() {
+                let top = line_y + dot / 2.0 + 10.0 * s;
+                let at = Rect::new(col.x, top, col.w, (frame.bottom() - top).max(20.0));
+                let mut text = Text {
+                    paras,
+                    insets: [0.0; 4],
+                    fit: self.fit,
+                    ..Text::empty()
+                };
+                self.fit_text(&mut text, at.w, at.h, &p);
+                let mut shape = Shape::new(
+                    "Step text",
+                    at,
+                    ShapeKind::Text(Box::new(TextShape {
+                        text,
+                        ph: None,
+                        inherit_frame: false,
+                        geometry: Geometry::rect(),
+                        fill: None,
+                        line: None,
+                        shadow: false,
+                    })),
+                );
+                shape.path = p;
+                out.push(shape);
+            }
+        }
+        for shape in &mut out[before..] {
+            shape.part_of = Some(group);
+            if shape.path.is_empty() {
+                shape.path = path.to_owned();
+            }
+        }
+    }
+
+    pub(crate) fn status(
+        &mut self,
+        e: &Status,
+        frame: Rect,
+        ink: Color,
+        path: &str,
+        out: &mut Vec<Shape>,
+    ) {
+        if e.items.is_empty() || e.items.len() > 10 {
+            self.error(path, "a status overview has 1 to 10 lines", None);
+            return;
+        }
+        let s = self.scale();
+        let group = self.group();
+        let n = e.items.len();
+        let row_h = (frame.h / n as f64).min(58.0 * s);
+        let badge_w = 104.0 * s;
+        let gap = 18.0 * s;
+        let label_w = ((frame.w - badge_w - 2.0 * gap) * 0.28).max(60.0);
+        let before = out.len();
+        let lang = self.lang.clone();
+        for (i, item) in e.items.iter().enumerate() {
+            let p = format!("{path}/items/{i}");
+            let row = Rect::new(frame.x, frame.y + row_h * i as f64, frame.w, row_h);
+            if i > 0 {
+                out.push(Shape::block(
+                    "Rule",
+                    Rect::new(row.x, row.y - 0.4, row.w, 0.8),
+                    Geometry::rect(),
+                    ink.with_alpha(0.15),
+                ));
+            }
+            // The badge.
+            let pill_h = (24.0 * s).min(row_h * 0.7);
+            let pill = Rect::new(row.x, row.y + (row_h - pill_h) / 2.0, badge_w, pill_h);
+            let word = item
+                .badge
+                .clone()
+                .filter(|b| !b.trim().is_empty())
+                .unwrap_or_else(|| state_word(item.state, lang.as_deref()).to_owned());
+            let size = self.pt(10.5);
+            let mut para = self.line(
+                &Inline::plain(&word),
+                size,
+                true,
+                Color::rgb(255, 255, 255),
+                Align::Center,
+                &p,
+            );
+            for r in &mut para.runs {
+                r.style.upper = true;
+                r.style.tracking = 0.4;
+            }
+            let mut text = Text {
+                paras: vec![para],
+                insets: [4.0 * s, 0.0, 4.0 * s, 0.0],
+                anchor: VAlign::Middle,
+                fit: self.fit,
+                ..Text::empty()
+            };
+            self.fit_text(&mut text, pill.w, pill.h, &p);
+            let mut badge = Shape::new(
+                "Status",
+                pill,
+                ShapeKind::Text(Box::new(TextShape {
+                    text,
+                    ph: None,
+                    inherit_frame: false,
+                    geometry: Geometry::Preset("roundRect", vec![("adj", 50_000)]),
+                    fill: Some(Fill::Solid(state_color(item.state, false, false))),
+                    line: Some(Line::none()),
+                    shadow: false,
+                })),
+            );
+            badge.path.clone_from(&p);
+            out.push(badge);
+            // Topic and explanation.
+            let mut x = row.x + badge_w + gap;
+            if !item.label.is_empty() {
+                let size = self.pt(15.0);
+                let para = self.line(&item.label, size, true, ink, Align::Left, &p);
+                let at = Rect::new(x, row.y, label_w, row_h);
+                let mut text = Text {
+                    paras: vec![para],
+                    insets: [0.0; 4],
+                    anchor: VAlign::Middle,
+                    fit: self.fit,
+                    ..Text::empty()
+                };
+                self.fit_text(&mut text, at.w, at.h, &p);
+                let mut shape = self.label("Topic", at, Vec::new(), VAlign::Middle, &p);
+                if let ShapeKind::Text(t) = &mut shape.kind {
+                    t.text = text;
+                }
+                out.push(shape);
+            }
+            x += label_w + gap;
+            if !item.text.is_empty() {
+                let size = self.pt(13.5);
+                let para = self.line(
+                    &item.text,
+                    size,
+                    false,
+                    ink.with_alpha(0.8),
+                    Align::Left,
+                    &p,
+                );
+                let at = Rect::new(x, row.y, (row.right() - x).max(20.0), row_h);
+                let mut text = Text {
+                    paras: vec![para],
+                    insets: [0.0, 3.0 * s, 0.0, 3.0 * s],
+                    anchor: VAlign::Middle,
+                    fit: self.fit,
+                    ..Text::empty()
+                };
+                self.fit_text(&mut text, at.w, at.h, &p);
+                let mut shape = self.label("Explanation", at, Vec::new(), VAlign::Middle, &p);
+                if let ShapeKind::Text(t) = &mut shape.kind {
+                    t.text = text;
+                }
+                out.push(shape);
+            }
+        }
+        for shape in &mut out[before..] {
+            shape.part_of = Some(group);
+        }
+    }
+
+    fn grid(count: usize, wanted: Option<u8>, wide: bool) -> usize {
+        match wanted {
+            Some(c) => usize::from(c.clamp(1, 6)).min(count.max(1)),
+            None => match count {
+                0..=3 => count.max(1),
+                4 => {
+                    if wide {
+                        4
+                    } else {
+                        2
+                    }
+                }
+                5 | 6 | 9 => 3,
+                _ => 4,
+            },
+        }
+    }
+
+    /// A see-through colour as it looks on the background of the slides.
+    fn over_background(&self, color: Color) -> Color {
+        let back = self.design.rgb(&Color::scheme(SchemeColor::Bg1));
+        let [r, g, b] = self.design.rgb_over(&color, back);
+        Color::rgb(r, g, b)
+    }
+
+    pub(crate) fn cards(
+        &mut self,
+        e: &Cards,
+        frame: Rect,
+        ink: Color,
+        path: &str,
+        out: &mut Vec<Shape>,
+    ) {
+        if e.items.is_empty() || e.items.len() > 12 {
+            self.error(path, "there are 1 to 12 cards", None);
+            return;
+        }
+        let s = self.scale();
+        let gap = self.design.tokens.gap * 0.75;
+        let cols = Self::grid(e.items.len(), e.columns, frame.w > 600.0 * s);
+        let rows = e.items.len().div_ceil(cols);
+
+        // Lay the cards out once to learn how tall the tallest one has to
+        // be. Cards are no taller than that: a little text in a tall box
+        // looks lost.
+        let (errors, warnings) = (self.errors.len(), self.warnings.len());
+        let mut trial = Vec::new();
+        self.cards_in(e, frame, ink, path, &mut trial);
+        self.errors.truncate(errors);
+        self.warnings.truncate(warnings);
+        let (mut need, mut top) = (0.0_f64, frame.y);
+        for shape in &trial {
+            match shape.text() {
+                Some(t) if shape.name == "Card text" => {
+                    let w = (shape.frame.w - t.insets[0] - t.insets[2]).max(1.0);
+                    let h = measure(t, w, &self.fonts).height + t.insets[1] + t.insets[3];
+                    need = need.max(shape.frame.y - top + h);
+                }
+                _ if shape.name == "Card" => top = shape.frame.y,
+                _ => {}
+            }
+        }
+        let wanted = (need + 6.0 * s).max(96.0 * s) * rows as f64 + gap * (rows as f64 - 1.0);
+        let frame = if wanted < frame.h {
+            Rect::new(frame.x, frame.y + (frame.h - wanted) / 2.0, frame.w, wanted)
+        } else {
+            frame
+        };
+        self.cards_in(e, frame, ink, path, out);
+    }
+
+    fn cards_in(&mut self, e: &Cards, frame: Rect, ink: Color, path: &str, out: &mut Vec<Shape>) {
+        let s = self.scale();
+        let gap = self.design.tokens.gap * 0.75;
+        let cols = Self::grid(e.items.len(), e.columns, frame.w > 600.0 * s);
+        let rows = e.items.len().div_ceil(cols);
+        let fill = self.card_fill(ink);
+        let accent = Color::scheme(SchemeColor::Accent(1));
+        for (r, row) in frame.rows(rows, gap).into_iter().enumerate() {
+            for (ci, cell) in row.columns(cols, gap).into_iter().enumerate() {
+                let Some(item) = e.items.get(r * cols + ci) else {
+                    break;
+                };
+                let p = format!("{path}/items/{}", r * cols + ci);
+                let group = self.group();
+                let before = out.len();
+                let pad = 16.0 * s;
+                let mut text_area = cell;
+                out.push(Shape::block(
+                    "Card",
+                    cell,
+                    rounded(cell, self.design.tokens.radius),
+                    fill,
+                ));
+                if let Some(pic) = &item.picture {
+                    let h = (cell.h * 0.42).min(cell.w * 0.75);
+                    let at = Rect::new(cell.x + pad * 0.5, cell.y + pad * 0.5, cell.w - pad, h);
+                    let mut pic = pic.clone();
+                    if pic.fit == PictureFit::Contain {
+                        pic.fit = PictureFit::Cover;
+                    }
+                    if pic.mask == Mask::None {
+                        pic.mask = Mask::Rounded;
+                    }
+                    self.picture(&pic, at, &format!("{p}/picture"), None, out);
+                    text_area = Rect::new(
+                        cell.x,
+                        at.bottom(),
+                        cell.w,
+                        (cell.bottom() - at.bottom()).max(20.0),
+                    );
+                }
+                let mut paras = Vec::new();
+                if !item.kicker.is_empty() {
+                    let size = self.pt(11.0);
+                    let mut k = self.line(&item.kicker, size, true, accent, Align::Left, &p);
+                    for r in &mut k.runs {
+                        r.style.upper = true;
+                        r.style.tracking = 0.6;
+                    }
+                    paras.push(k);
+                }
+                if !item.title.is_empty() {
+                    let size = self.pt(16.0);
+                    let mut t = self.line(&item.title, size, true, ink, Align::Left, &p);
+                    t.style.before = if paras.is_empty() { 0.0 } else { 3.0 * s };
+                    paras.push(t);
+                }
+                if !item.text.is_empty() {
+                    let blocks: Vec<(&Block, usize)> = item.text.0.iter().zip(0..).collect();
+                    let size = self.pt(13.0);
+                    let body = self.free_text(
+                        &blocks,
+                        size,
+                        ink.with_alpha(0.75),
+                        &TextStyle::default(),
+                        &format!("{p}/text"),
+                    );
+                    for (i, mut para) in body.paras.into_iter().enumerate() {
+                        if i == 0 && !paras.is_empty() {
+                            para.style.before = 6.0 * s;
+                        }
+                        paras.push(para);
+                    }
+                }
+                let mut text = Text {
+                    paras,
+                    insets: [pad; 4],
+                    anchor: VAlign::Top,
+                    fit: self.fit,
+                    ..Text::empty()
+                };
+                self.fit_text(&mut text, text_area.w, text_area.h, &p);
+                let mut shape = self.label("Card text", text_area, Vec::new(), VAlign::Top, &p);
+                if let ShapeKind::Text(t) = &mut shape.kind {
+                    t.text = text;
+                }
+                out.push(shape);
+                for shape in &mut out[before..] {
+                    shape.part_of = Some(group);
+                    if shape.path.is_empty() {
+                        shape.path.clone_from(&p);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn team(
+        &mut self,
+        items: &[Member],
+        columns: Option<u8>,
+        frame: Rect,
+        ink: Color,
+        path: &str,
+        out: &mut Vec<Shape>,
+    ) {
+        if items.is_empty() || items.len() > 12 {
+            self.error(path, "a team has 1 to 12 people", None);
+            return;
+        }
+        let s = self.scale();
+        let gap = self.design.tokens.gap;
+        let cols = match columns {
+            Some(_) => Self::grid(items.len(), columns, true),
+            None => match items.len() {
+                n @ 1..=5 => n,
+                6 | 9 => 3,
+                _ => 4,
+            },
+        };
+        let rows = items.len().div_ceil(cols);
+        let accent = Color::scheme(SchemeColor::Accent(1));
+        let max_h = 250.0 * s * rows as f64 + gap * (rows as f64 - 1.0);
+        let area = if frame.h > max_h {
+            Rect::new(frame.x, frame.y + (frame.h - max_h) / 2.0, frame.w, max_h)
+        } else {
+            frame
+        };
+        for (r, row) in area.rows(rows, gap).into_iter().enumerate() {
+            for (ci, cell) in row.columns(cols, gap).into_iter().enumerate() {
+                let Some(item) = items.get(r * cols + ci) else {
+                    break;
+                };
+                let p = format!("{path}/{}", r * cols + ci);
+                let group = self.group();
+                let before = out.len();
+                let d = (cell.w * 0.6).min(cell.h * 0.48).min(120.0 * s);
+                let face = Rect::new(cell.x + (cell.w - d) / 2.0, cell.y, d, d);
+                match &item.picture {
+                    Some(pic) => {
+                        let mut pic = pic.clone();
+                        pic.mask = Mask::Circle;
+                        if pic.alt.is_none() {
+                            // The name stands next to the portrait.
+                            pic.alt = Some(String::new());
+                        }
+                        self.picture(&pic, face, &format!("{p}/picture"), None, out);
+                    }
+                    None => {
+                        // Initials in a circle stand in for a portrait.
+                        let name = item.name.to_plain();
+                        let initials: String = name
+                            .split_whitespace()
+                            .filter_map(|w| w.chars().next())
+                            .filter(|ch| ch.is_alphabetic())
+                            .take(2)
+                            .flat_map(char::to_uppercase)
+                            .collect();
+                        let size = (d * 0.36 * 2.0).round() / 2.0;
+                        let para = self.line(
+                            &Inline::plain(&initials),
+                            size.max(8.0),
+                            true,
+                            accent,
+                            Align::Center,
+                            &p,
+                        );
+                        let mut circle = Shape::new(
+                            "Initials",
+                            face,
+                            ShapeKind::Text(Box::new(TextShape {
+                                text: Text {
+                                    paras: vec![para],
+                                    insets: [0.0; 4],
+                                    anchor: VAlign::Middle,
+                                    fit: crate::model::Fit::Report,
+                                    ..Text::empty()
+                                },
+                                ph: None,
+                                inherit_frame: false,
+                                geometry: Geometry::Preset("ellipse", Vec::new()),
+                                fill: Some(Fill::Solid(accent.with_alpha(0.14))),
+                                line: Some(Line::none()),
+                                shadow: false,
+                            })),
+                        );
+                        circle.decorative = true;
+                        circle.alt = Some(String::new());
+                        out.push(circle);
+                    }
+                }
+                let mut paras = Vec::new();
+                if !item.name.is_empty() {
+                    let size = self.pt(15.0);
+                    paras.push(self.line(&item.name, size, true, ink, Align::Center, &p));
+                }
+                if !item.role.is_empty() {
+                    let size = self.pt(12.5);
+                    let mut para = self.line(&item.role, size, false, accent, Align::Center, &p);
+                    para.style.before = 2.0 * s;
+                    paras.push(para);
+                }
+                if !item.text.is_empty() {
+                    let size = self.pt(11.5);
+                    let mut para = self.line(
+                        &item.text,
+                        size,
+                        false,
+                        ink.with_alpha(0.7),
+                        Align::Center,
+                        &p,
+                    );
+                    para.style.before = 5.0 * s;
+                    paras.push(para);
+                }
+                let top = face.bottom() + 10.0 * s;
+                let at = Rect::new(cell.x, top, cell.w, (cell.bottom() - top).max(20.0));
+                let mut text = Text {
+                    paras,
+                    insets: [0.0; 4],
+                    fit: self.fit,
+                    ..Text::empty()
+                };
+                self.fit_text(&mut text, at.w, at.h, &p);
+                let mut shape = self.label("Person", at, Vec::new(), VAlign::Top, &p);
+                if let ShapeKind::Text(t) = &mut shape.kind {
+                    t.text = text;
+                }
+                out.push(shape);
+                for shape in &mut out[before..] {
+                    shape.part_of = Some(group);
+                    if shape.path.is_empty() {
+                        shape.path.clone_from(&p);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn quote(
+        &mut self,
+        e: &Quote,
+        frame: Rect,
+        ink: Color,
+        path: &str,
+        out: &mut Vec<Shape>,
+    ) {
+        let s = self.scale();
+        let group = self.group();
+        let bar = Rect::new(frame.x, frame.y, 4.0 * s, frame.h);
+        let mut rule = Shape::block(
+            "Quote bar",
+            bar,
+            Geometry::rect(),
+            Color::scheme(SchemeColor::Accent(1)),
+        );
+        rule.part_of = Some(group);
+        rule.path = path.to_owned();
+        out.push(rule);
+        let mut paras = Vec::new();
+        let size = self.pt(22.0);
+        let mut quote = self.line(&e.text, size, false, ink, Align::Left, path);
+        for r in &mut quote.runs {
+            r.style.font = crate::text::FontRef::Heading;
+        }
+        paras.push(quote);
+        if !e.by.is_empty() {
+            let size = self.pt(14.0);
+            let mut by = self.line(&e.by, size, true, ink, Align::Left, path);
+            by.style.before = 12.0 * s;
+            paras.push(by);
+        }
+        if !e.role.is_empty() {
+            let size = self.pt(13.0);
+            paras.push(self.line(
+                &e.role,
+                size,
+                false,
+                ink.with_alpha(0.65),
+                Align::Left,
+                path,
+            ));
+        }
+        let at = Rect::new(
+            frame.x + 22.0 * s,
+            frame.y,
+            (frame.w - 22.0 * s).max(20.0),
+            frame.h,
+        );
+        let mut text = Text {
+            paras,
+            insets: [0.0; 4],
+            anchor: VAlign::Middle,
+            fit: self.fit,
+            ..Text::empty()
+        };
+        self.fit_text(&mut text, at.w, at.h, path);
+        let mut shape = self.label("Quote", at, Vec::new(), VAlign::Middle, path);
+        if let ShapeKind::Text(t) = &mut shape.kind {
+            t.text = text;
+        }
+        shape.part_of = Some(group);
+        out.push(shape);
+    }
+}
+
+fn blank_cell() -> TableCell {
+    TableCell {
+        text: Text {
+            insets: [0.0; 4],
+            ..Text::empty()
+        },
+        colspan: 1,
+        rowspan: 1,
+        merged_across: false,
+        merged_down: false,
+        fill: Some(Fill::None),
+        borders: [None, None, None, None],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_decodes_and_refuses() {
+        assert_eq!(base64("aGVsbG8=").unwrap(), b"hello");
+        assert_eq!(base64("aGVs\nbG8").unwrap(), b"hello");
+        assert_eq!(base64("").unwrap(), b"");
+        assert!(base64("a!b").is_none());
+    }
+
+    #[test]
+    fn number_formats_are_checked() {
+        for ok in [
+            "0",
+            "#,##0.00",
+            "0%",
+            "0.0\" M€\"",
+            "[$€-407] #,##0",
+            "0.0E+00",
+        ] {
+            assert!(is_number_format(ok), "{ok}");
+        }
+        for bad in ["", "<script>", "0\n0", &"0".repeat(65)] {
+            assert!(!is_number_format(bad), "{bad:?}");
+        }
+    }
+}

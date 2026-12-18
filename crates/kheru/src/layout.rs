@@ -1,0 +1,2168 @@
+//! Lays slides out: decides which layout a slide uses, turns its text into
+//! styled runs, and gives every element a place.
+
+use std::collections::BTreeMap;
+
+use kheru_ooxml::color::{Color, SchemeColor};
+use kheru_ooxml::drawing::{Fill, Geometry, Gradient, GradientKind, Line, LineEnd};
+use kheru_ooxml::units::{Emu, angle};
+
+use crate::decode::Problem;
+use crate::design::{Design, LayoutDef, PhDef};
+use crate::model::{
+    Align, Arrow, Block, Case, Content, Dir, Document, Fit, Inline, Layout, LineEl, Mask, Place,
+    ShapeEl, Slide, Span, TextBox, TextStyle, VAlign,
+};
+use crate::scene::{Media, Ph, PhKind, Rect, SceneSlide, Shape, ShapeKind, TextShape};
+use crate::text::{
+    CharStyle, FontRef, Fonts, LevelStyle, LinkTarget, Marker, Para, ParaStyle, Run, RunKind, Text,
+    measure,
+};
+use crate::values::{FillSpec, StrokeSpec};
+use crate::{Assets, Limits};
+
+/// The smallest factor text is shrunk by to make it fit.
+pub const MIN_SCALE: f64 = 0.6;
+
+/// Builds the scene of a presentation.
+pub struct Builder<'a> {
+    /// The design in use.
+    pub design: &'a Design,
+    /// The fonts of the theme.
+    pub fonts: Fonts,
+    /// The files handed over by the caller.
+    pub assets: &'a Assets,
+    /// The limits in force.
+    pub limits: &'a Limits,
+    /// Pictures used so far.
+    pub media: Vec<Media>,
+    pub(crate) media_index: BTreeMap<String, usize>,
+    pub(crate) media_bytes: u64,
+    /// Things that are wrong: no file is written.
+    pub errors: Vec<Problem>,
+    /// Things worth a look: the file is written anyway.
+    pub warnings: Vec<Problem>,
+    /// What happens to text that does not fit.
+    pub fit: Fit,
+    /// The language of the presentation.
+    pub lang: Option<String>,
+    /// The number of slides, to check links between them.
+    pub slide_count: usize,
+    pub(crate) groups: usize,
+    pub(crate) elements: usize,
+    /// The slide being laid out, counted from zero.
+    pub(crate) current: usize,
+}
+
+/// A piece of content in a column: text that shares a box, or one element.
+enum Segment<'b> {
+    Text(Vec<(&'b Block, usize)>),
+    Element(&'b Block, usize),
+}
+
+/// How much room a segment wants.
+struct Want {
+    /// The height it needs at least.
+    min: f64,
+    /// The height it would like.
+    pref: f64,
+    /// Whether it takes any room left over.
+    grows: bool,
+}
+
+pub(crate) fn rounded(frame: Rect, radius: f64) -> Geometry {
+    let short = frame.w.min(frame.h).max(1.0);
+    let adj = ((radius / short) * 100_000.0).round().clamp(0.0, 50_000.0) as i64;
+    Geometry::Preset("roundRect", vec![("adj", adj)])
+}
+
+pub(crate) fn fill_of(spec: &FillSpec) -> Fill {
+    match spec {
+        FillSpec::None => Fill::None,
+        FillSpec::Solid(c) => Fill::Solid(*c),
+        FillSpec::Gradient(g) => {
+            let n = g.stops.len().max(2) - 1;
+            Fill::Gradient(Gradient {
+                stops: g
+                    .stops
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| ((i * 100_000 / n) as u32, p.0))
+                    .collect(),
+                kind: match g.kind {
+                    crate::values::GradientKind::Linear => GradientKind::Linear(angle(g.angle)),
+                    crate::values::GradientKind::Radial => GradientKind::Radial,
+                },
+            })
+        }
+    }
+}
+
+pub(crate) fn line_of(spec: &StrokeSpec, default_color: Color, default_width: f64) -> Line {
+    match spec {
+        StrokeSpec::None => Line::none(),
+        StrokeSpec::Line(p) => Line {
+            width: Some(Emu::from_pt(p.thickness.map_or(default_width, |t| t.0))),
+            fill: Some(Fill::Solid(p.paint.map_or(default_color, |c| c.0))),
+            dash: p.dash.map(crate::values::Dash::preset),
+            ..Line::default()
+        },
+    }
+}
+
+/// The preset shape for a word in JSON.
+fn preset_of(word: &str) -> Option<&'static str> {
+    let short = match word.trim().to_lowercase().replace(['-', ' '], "_").as_str() {
+        "rect" | "rectangle" | "box" => "rect",
+        "rounded" | "rounded_rect" | "round_rect" => "roundRect",
+        "ellipse" | "circle" | "oval" => "ellipse",
+        "triangle" => "triangle",
+        "diamond" => "diamond",
+        "arrow_right" | "arrow" => "rightArrow",
+        "arrow_left" => "leftArrow",
+        "arrow_up" => "upArrow",
+        "arrow_down" => "downArrow",
+        "chevron" => "chevron",
+        "pentagon" => "homePlate",
+        "star" => "star5",
+        "hexagon" => "hexagon",
+        "cloud" => "cloud",
+        "callout" => "wedgeRoundRectCallout",
+        "heart" => "heart",
+        "plus" => "plus",
+        "pill" => "roundRect",
+        _ => "",
+    };
+    if short.is_empty() {
+        kheru_ooxml::drawing::preset(word.trim())
+    } else {
+        Some(short)
+    }
+}
+
+/// The names shapes can have, for hints.
+const SHAPE_WORDS: &[&str] = &[
+    "rect",
+    "rounded",
+    "ellipse",
+    "triangle",
+    "diamond",
+    "arrow_right",
+    "arrow_left",
+    "arrow_up",
+    "arrow_down",
+    "chevron",
+    "pentagon",
+    "star",
+    "hexagon",
+    "cloud",
+    "callout",
+    "heart",
+    "plus",
+    "pill",
+];
+
+impl<'a> Builder<'a> {
+    /// A builder for a presentation of `slide_count` slides.
+    pub fn new(design: &'a Design, doc: &Document, assets: &'a Assets, limits: &'a Limits) -> Self {
+        Self {
+            design,
+            fonts: design.fonts(),
+            assets,
+            limits,
+            media: Vec::new(),
+            media_index: BTreeMap::new(),
+            media_bytes: 0,
+            errors: Vec::new(),
+            warnings: Vec::new(),
+            fit: doc.fit,
+            lang: doc.lang.clone(),
+            slide_count: doc.slides.len(),
+            groups: 0,
+            elements: 0,
+            current: 0,
+        }
+    }
+
+    pub(crate) fn error(&mut self, path: &str, message: impl Into<String>, hint: Option<&str>) {
+        if self.errors.len() < crate::decode::MAX_PROBLEMS {
+            self.errors.push(Problem {
+                path: path.to_owned(),
+                message: message.into(),
+                hint: hint.map(str::to_owned),
+            });
+        }
+    }
+
+    pub(crate) fn warn(&mut self, path: &str, message: impl Into<String>, hint: Option<&str>) {
+        if self.warnings.len() < crate::decode::MAX_PROBLEMS {
+            self.warnings.push(Problem {
+                path: path.to_owned(),
+                message: message.into(),
+                hint: hint.map(str::to_owned),
+            });
+        }
+    }
+
+    /// A number that ties the shapes of one composed element together.
+    pub(crate) fn group(&mut self) -> usize {
+        self.groups += 1;
+        self.groups
+    }
+
+    pub(crate) fn scale(&self) -> f64 {
+        self.design.tokens.scale
+    }
+
+    /// A font size of the design's scale, rounded to half points.
+    pub(crate) fn pt(&self, size: f64) -> f64 {
+        (size * self.scale() * 2.0).round() / 2.0
+    }
+
+    // ----- text -----
+
+    fn apply(&mut self, chars: &mut CharStyle, style: &TextStyle, path: &str) {
+        if let Some(f) = &style.font {
+            let name = f.trim();
+            if name.is_empty() || name.len() > 64 || name.chars().any(char::is_control) {
+                self.error(path, "a font name is 1 to 64 characters long", None);
+            } else {
+                chars.font = FontRef::from_name(name);
+            }
+        }
+        if let Some(s) = style.size {
+            if (1.0..=400.0).contains(&s.0) {
+                chars.size = s.0;
+            } else {
+                self.error(path, "a font size is 1 to 400 points", None);
+            }
+        }
+        if let Some(w) = style.weight {
+            chars.bold = w.is_bold();
+        }
+        if let Some(i) = style.italic {
+            chars.italic = i;
+        }
+        if let Some(c) = style.color {
+            chars.color = c.0;
+        }
+        if let Some(u) = style.underline {
+            chars.underline = u;
+        }
+        if let Some(s) = style.strike {
+            chars.strike = s;
+        }
+        if let Some(h) = style.highlight {
+            chars.highlight = Some(h.0);
+        }
+        if let Some(t) = style.tracking {
+            chars.tracking = t.0.clamp(-20.0, 100.0);
+        }
+        if let Some(c) = style.case {
+            chars.upper = c == Case::Upper;
+        }
+        if let Some(s) = style.smallcaps {
+            chars.smallcaps = s;
+        }
+        if let Some(l) = &style.lang {
+            if kheru_ooxml::text::is_lang(l) {
+                chars.lang = Some(l.clone());
+            } else {
+                self.error(
+                    path,
+                    format!("\"{l}\" is not a language code"),
+                    Some("use a code such as \"en-US\" or \"de\""),
+                );
+            }
+        }
+    }
+
+    fn apply_para(&self, para: &mut ParaStyle, style: &TextStyle) {
+        if let Some(a) = style.align {
+            para.align = a;
+        }
+        if let Some(l) = style.leading {
+            para.leading = l.0.clamp(0.5, 5.0);
+        }
+        if let Some(d) = style.dir {
+            para.rtl = d == Dir::Rtl;
+            if para.rtl && style.align.is_none() && para.align == Align::Left {
+                para.align = Align::Right;
+            }
+        }
+    }
+
+    fn link_target(&mut self, to: &str, path: &str) -> Option<LinkTarget> {
+        let t = to.trim();
+        if let Some(slide) = t.strip_prefix('#') {
+            return match slide.to_lowercase().as_str() {
+                "next" => Some(LinkTarget::Jump("nextslide")),
+                "previous" | "prev" => Some(LinkTarget::Jump("previousslide")),
+                "first" => Some(LinkTarget::Jump("firstslide")),
+                "last" => Some(LinkTarget::Jump("lastslide")),
+                n => match n.parse::<usize>() {
+                    Ok(n) if (1..=self.slide_count).contains(&n) => Some(LinkTarget::Slide(n - 1)),
+                    _ => {
+                        self.error(
+                            path,
+                            format!("\"{to}\" is not a slide of this presentation"),
+                            Some(&format!("slides are numbered #1 to #{}", self.slide_count)),
+                        );
+                        None
+                    }
+                },
+            };
+        }
+        let lower = t.to_lowercase();
+        let allowed = ["https://", "http://", "mailto:", "tel:"]
+            .iter()
+            .any(|s| lower.starts_with(s));
+        if !allowed || t.len() > 2048 || t.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            self.error(
+                path,
+                "a link leads to an https, http, mailto or tel address, or to a slide such as \"#3\"",
+                None,
+            );
+            return None;
+        }
+        Some(LinkTarget::Url(t.to_owned()))
+    }
+
+    /// Turns a line of text into runs.
+    pub(crate) fn runs(&mut self, inline: &Inline, base: &CharStyle, path: &str) -> Vec<Run> {
+        let mut out = Vec::new();
+        self.runs_into(inline, base, None, path, &mut out);
+        out
+    }
+
+    fn runs_into(
+        &mut self,
+        inline: &Inline,
+        style: &CharStyle,
+        link: Option<&(LinkTarget, Option<String>)>,
+        path: &str,
+        out: &mut Vec<Run>,
+    ) {
+        for span in &inline.0 {
+            match span {
+                Span::Text(t) => {
+                    if !t.is_empty() {
+                        out.push(Run {
+                            kind: RunKind::Text,
+                            text: t.clone(),
+                            style: style.clone(),
+                            link: link.cloned(),
+                        });
+                    }
+                }
+                Span::Break => out.push(Run {
+                    kind: RunKind::Break,
+                    text: String::new(),
+                    style: style.clone(),
+                    link: None,
+                }),
+                Span::SlideNumber => out.push(Run {
+                    kind: RunKind::SlideNumber,
+                    text: (self.current + 1).to_string(),
+                    style: style.clone(),
+                    link: None,
+                }),
+                Span::Styled(s) => {
+                    let mut inner = style.clone();
+                    match s.kind.as_str() {
+                        "strong" => inner.bold = true,
+                        "emph" => inner.italic = true,
+                        "underline" => inner.underline = true,
+                        "strike" => inner.strike = true,
+                        "highlight" => inner.highlight = Some(Color::rgb(0xFD, 0xE6, 0x8A)),
+                        "sub" => inner.baseline = -25_000,
+                        "super" => inner.baseline = 30_000,
+                        "code" => inner.font = FontRef::Named("Courier New".into()),
+                        _ => {}
+                    }
+                    self.apply(&mut inner, &s.style, path);
+                    self.runs_into(&s.text, &inner, link, path, out);
+                }
+                Span::Link(l) => {
+                    let Some(target) = self.link_target(&l.to, path) else {
+                        continue;
+                    };
+                    let mut inner = style.clone();
+                    inner.color = Color::scheme(SchemeColor::Hlink);
+                    inner.underline = true;
+                    self.apply(&mut inner, &l.style, path);
+                    let tip = l
+                        .tooltip
+                        .clone()
+                        .filter(|t| !t.is_empty() && t.len() <= 255);
+                    let pair = (target, tip);
+                    if l.text.is_empty() {
+                        out.push(Run {
+                            kind: RunKind::Text,
+                            text: l.to.clone(),
+                            style: inner,
+                            link: Some(pair),
+                        });
+                    } else {
+                        self.runs_into(&l.text, &inner, Some(&pair), path, out);
+                    }
+                }
+            }
+        }
+        self.count_text(out, path);
+    }
+
+    fn count_text(&mut self, runs: &[Run], path: &str) {
+        let chars: usize = runs.iter().map(|r| r.text.len()).sum();
+        if chars > self.limits.max_text_bytes {
+            self.error(
+                path,
+                format!(
+                    "one line of text is longer than {} bytes",
+                    self.limits.max_text_bytes
+                ),
+                None,
+            );
+        }
+    }
+
+    /// One paragraph in a level style.
+    pub(crate) fn para(
+        &mut self,
+        inline: &Inline,
+        level: &LevelStyle,
+        style: &TextStyle,
+        path: &str,
+    ) -> Para {
+        let mut chars = level.chars.clone();
+        if chars.lang.is_none() {
+            chars.lang.clone_from(&self.lang);
+        }
+        let mut base = level.clone();
+        base.chars.lang.clone_from(&chars.lang);
+        self.apply(&mut chars, style, path);
+        let mut para = level.para.clone();
+        self.apply_para(&mut para, style);
+        Para {
+            level: 0,
+            style: para,
+            runs: self.runs(inline, &chars, path),
+            base,
+        }
+    }
+
+    /// The level style a list uses at a depth when the box has none of its own.
+    fn list_level(&self, first: &LevelStyle, depth: u8) -> LevelStyle {
+        let mut l = first.clone();
+        let size = (first.chars.size * 0.92_f64.powi(i32::from(depth)) * 2.0).round() / 2.0;
+        l.chars.size = size.max(first.chars.size * 0.7);
+        let hang = first.chars.size * 1.1;
+        l.para.margin = hang * f64::from(depth + 1);
+        l.para.indent = -hang;
+        l.para.marker = Marker::Char(
+            if depth.is_multiple_of(2) {
+                "•"
+            } else {
+                "–"
+            }
+            .to_owned(),
+        );
+        l.para.marker_color = Some(Color::scheme(SchemeColor::Accent(1)));
+        l.para.before = first.chars.size * if depth == 0 { 0.35 } else { 0.2 };
+        l
+    }
+
+    /// Turns text blocks into paragraphs.
+    ///
+    /// `levels` are the styles of the box by list level. If they carry
+    /// markers (a body placeholder), lists inherit them and plain paragraphs
+    /// switch them off; if not, lists bring their own.
+    pub(crate) fn paragraphs(
+        &mut self,
+        blocks: &[(&Block, usize)],
+        levels: &[LevelStyle],
+        style: &TextStyle,
+        path: &str,
+        out: &mut Vec<Para>,
+    ) {
+        for (block, index) in blocks {
+            let path = format!("{path}/{index}");
+            self.block_paragraphs(block, levels, style, 0, &path, out);
+        }
+    }
+
+    fn block_paragraphs(
+        &mut self,
+        block: &Block,
+        levels: &[LevelStyle],
+        style: &TextStyle,
+        depth: u8,
+        path: &str,
+        out: &mut Vec<Para>,
+    ) {
+        let first = &levels[0];
+        let marked = first.para.marker != Marker::None;
+        let level_at = |b: &Self, d: u8| -> LevelStyle {
+            if marked {
+                levels[usize::from(d).min(levels.len() - 1)].clone()
+            } else {
+                b.list_level(first, d)
+            }
+        };
+        match block {
+            Block::Par(p) => {
+                let merged = style.merged(&p.style);
+                let mut para = self.para(&p.text, first, &merged, path);
+                // A plain paragraph carries no marker, even in a box whose
+                // levels have one.
+                para.style.marker = Marker::None;
+                para.style.marker_color = para.base.para.marker_color;
+                para.style.margin = 0.0;
+                para.style.indent = 0.0;
+                if depth > 0 {
+                    // A further paragraph of a list item lines up with its text.
+                    let l = level_at(self, depth - 1);
+                    para.style.margin = l.para.margin;
+                    para.style.before = l.para.before * 0.5;
+                    if !marked {
+                        for r in &mut para.runs {
+                            if (r.style.size - first.chars.size).abs() < 0.01 {
+                                r.style.size = l.chars.size;
+                            }
+                        }
+                    }
+                }
+                out.push(para);
+            }
+            Block::Heading(h) => {
+                let merged = style.merged(&h.style);
+                let mut para = self.para(&h.text, first, &merged, path);
+                para.style.marker = Marker::None;
+                para.style.marker_color = para.base.para.marker_color;
+                para.style.margin = 0.0;
+                para.style.indent = 0.0;
+                let grow = match h.level {
+                    0 | 1 => 1.15,
+                    2 => 1.0,
+                    _ => 0.9,
+                };
+                for r in &mut para.runs {
+                    if h.style.weight.is_none() {
+                        r.style.bold = true;
+                    }
+                    if h.style.size.is_none() {
+                        r.style.size = (r.style.size * grow * 2.0).round() / 2.0;
+                    }
+                }
+                para.style.before = first.chars.size * if out.is_empty() { 0.0 } else { 0.8 };
+                out.push(para);
+            }
+            Block::List(_) | Block::Enum(_) => {
+                if depth >= 9 {
+                    self.error(path, "lists are nested at most nine levels deep", None);
+                    return;
+                }
+                let (items, own_style, marker) = match block {
+                    Block::List(l) => {
+                        let marker = match l.marker.as_deref().map(str::trim) {
+                            Some(m) if m.chars().count() == 1 => Some(Marker::Char(m.to_owned())),
+                            Some(_) => {
+                                self.error(
+                                    &format!("{path}/marker"),
+                                    "a marker is one character",
+                                    Some("for example \"•\" or \"–\""),
+                                );
+                                None
+                            }
+                            None => None,
+                        };
+                        (&l.items, &l.style, marker)
+                    }
+                    Block::Enum(e) => {
+                        let start = e.start.clamp(1, 32_767);
+                        (
+                            &e.items,
+                            &e.style,
+                            Some(Marker::Number(e.numbering.scheme(), start)),
+                        )
+                    }
+                    _ => return,
+                };
+                let merged = style.merged(own_style);
+                let level = level_at(self, depth);
+                for (i, item) in items.iter().enumerate() {
+                    let item_path = format!("{path}/items/{i}");
+                    let mut first_text = true;
+                    if item.is_empty() {
+                        continue;
+                    }
+                    for (j, inner) in item.0.iter().enumerate() {
+                        let inner_path = format!("{item_path}/{j}");
+                        match inner {
+                            Block::Par(p) if first_text => {
+                                first_text = false;
+                                let m = merged.merged(&p.style);
+                                let mut para = self.para(&p.text, &level, &m, &inner_path);
+                                para.level = if marked { depth } else { 0 };
+                                if let Some(marker) = &marker {
+                                    para.style.marker = marker.clone();
+                                }
+                                if !marked {
+                                    // The box has no list levels: everything
+                                    // is written on the paragraph itself.
+                                    para.base = first.clone();
+                                    para.base.chars.lang.clone_from(
+                                        &para
+                                            .runs
+                                            .first()
+                                            .map_or(self.lang.clone(), |r| r.style.lang.clone()),
+                                    );
+                                }
+                                out.push(para);
+                            }
+                            Block::Par(_) | Block::Heading(_) | Block::List(_) | Block::Enum(_) => {
+                                first_text = false;
+                                self.block_paragraphs(
+                                    inner,
+                                    levels,
+                                    &merged,
+                                    depth + 1,
+                                    &inner_path,
+                                    out,
+                                );
+                            }
+                            _ => self.error(
+                                &inner_path,
+                                "a list item holds text and further lists only",
+                                Some("place other elements next to the list"),
+                            ),
+                        }
+                    }
+                }
+            }
+            _ => self.error(
+                path,
+                "only text can be used here",
+                Some("use paragraphs, headings and lists"),
+            ),
+        }
+    }
+
+    /// The text of a placeholder: paragraphs in its level styles.
+    pub(crate) fn ph_text(
+        &mut self,
+        blocks: &[(&Block, usize)],
+        def: &PhDef,
+        style: &TextStyle,
+        path: &str,
+    ) -> Text {
+        let mut paras = Vec::new();
+        self.paragraphs(blocks, &def.levels, style, path, &mut paras);
+        Text {
+            paras,
+            insets: def.insets,
+            base_insets: Some(def.insets),
+            anchor: def.anchor,
+            base_anchor: Some(def.anchor),
+            fit: self.fit,
+            columns: 1,
+            wrap: true,
+        }
+    }
+
+    /// Free text: paragraphs in the style of text outside placeholders.
+    pub(crate) fn free_text(
+        &mut self,
+        blocks: &[(&Block, usize)],
+        size: f64,
+        color: Color,
+        style: &TextStyle,
+        path: &str,
+    ) -> Text {
+        let mut level = self.design.other.clone();
+        let base = level.clone();
+        level.chars.size = size;
+        level.chars.color = color;
+        let mut paras = Vec::new();
+        self.paragraphs(
+            blocks,
+            std::slice::from_ref(&level),
+            style,
+            path,
+            &mut paras,
+        );
+        for p in &mut paras {
+            p.base.chars.size = base.chars.size;
+            p.base.chars.color = base.chars.color;
+        }
+        Text {
+            paras,
+            insets: [0.0; 4],
+            fit: self.fit,
+            ..Text::empty()
+        }
+    }
+
+    /// One line of free text in a given style.
+    pub(crate) fn line(
+        &mut self,
+        inline: &Inline,
+        size: f64,
+        bold: bool,
+        color: Color,
+        align: Align,
+        path: &str,
+    ) -> Para {
+        let base = self.design.other.clone();
+        let mut level = base.clone();
+        level.chars.size = size;
+        level.chars.bold = bold;
+        level.chars.color = color;
+        level.para.align = align;
+        let mut p = self.para(inline, &level, &TextStyle::default(), path);
+        p.base.chars.size = base.chars.size;
+        p.base.chars.bold = base.chars.bold;
+        p.base.chars.color = base.chars.color;
+        p.base.para.align = base.para.align;
+        p
+    }
+
+    /// Shrinks text until it fits a box of the given size, as far as allowed.
+    /// Returns the height the text needs in the end.
+    pub(crate) fn fit_text(&mut self, text: &mut Text, width: f64, height: f64, path: &str) -> f64 {
+        let inner_w = (width - text.insets[0] - text.insets[2]).max(1.0);
+        let inner_h = height - text.insets[1] - text.insets[3];
+        let pad = text.insets[1] + text.insets[3];
+        let mut need = measure(text, inner_w, &self.fonts).height;
+        if need <= inner_h + 0.5 || text.is_blank() {
+            return need + pad;
+        }
+        if text.fit == Fit::Shrink {
+            let original = text.clone();
+            for step in [0.95, 0.9, 0.85, 0.8, 0.75, 0.7, 0.65, MIN_SCALE] {
+                *text = original.clone();
+                text.scale(step);
+                need = measure(text, inner_w, &self.fonts).height;
+                if need <= inner_h + 0.5 {
+                    return need + pad;
+                }
+            }
+        }
+        if text.fit != Fit::Grow {
+            let lines = text.plain();
+            let start: String = lines.chars().take(40).collect();
+            self.warn(
+                path,
+                format!(
+                    "the text \"{start}{}\" needs {:.0} points of height but has {:.0}",
+                    if lines.chars().count() > 40 {
+                        "..."
+                    } else {
+                        ""
+                    },
+                    need,
+                    inner_h.max(0.0)
+                ),
+                Some("shorten the text, split the slide, or give the element more room"),
+            );
+        }
+        need + pad
+    }
+
+    fn text_shape(&self, name: &str, frame: Rect, text: Text, path: &str) -> Shape {
+        let mut s = Shape::new(
+            name,
+            frame,
+            ShapeKind::Text(Box::new(TextShape {
+                text,
+                ph: None,
+                inherit_frame: false,
+                geometry: Geometry::rect(),
+                fill: None,
+                line: None,
+                shadow: false,
+            })),
+        );
+        s.path = path.to_owned();
+        s
+    }
+
+    /// A box of free text.
+    pub(crate) fn label(
+        &self,
+        name: &str,
+        frame: Rect,
+        paras: Vec<Para>,
+        anchor: VAlign,
+        path: &str,
+    ) -> Shape {
+        let text = Text {
+            paras,
+            insets: [0.0; 4],
+            anchor,
+            fit: Fit::Report,
+            ..Text::empty()
+        };
+        self.text_shape(name, frame, text, path)
+    }
+
+    // ----- placement -----
+
+    /// The frame of an element that is placed by hand.
+    fn placed(&mut self, place: &Place, default: (f64, f64), path: &str) -> Rect {
+        let (sw, sh) = (self.design.size.width, self.design.size.height);
+        if let Some(area) = &place.area {
+            let content = self.design.content();
+            let ok = area.len() == 4
+                && area.iter().all(|v| *v >= 1)
+                && u32::from(area[0]) + u32::from(area[2]) <= 13
+                && u32::from(area[1]) + u32::from(area[3]) <= 7;
+            if !ok {
+                self.error(
+                    &format!("{path}/area"),
+                    "an area is [column, row, columns, rows] on a grid of 12 columns and 6 rows",
+                    Some("for example [1, 1, 6, 3] for the top left quarter"),
+                );
+                return Rect::new(content.x, content.y, default.0, default.1);
+            }
+            let gap = self.design.tokens.gap / 2.0;
+            let cw = (content.w - gap * 11.0) / 12.0;
+            let rh = (content.h - gap * 5.0) / 6.0;
+            let (c, r, cs, rs) = (
+                f64::from(area[0] - 1),
+                f64::from(area[1] - 1),
+                f64::from(area[2]),
+                f64::from(area[3]),
+            );
+            return Rect::new(
+                content.x + c * (cw + gap),
+                content.y + r * (rh + gap),
+                cs * cw + (cs - 1.0) * gap,
+                rs * rh + (rs - 1.0) * gap,
+            );
+        }
+        let w = place.width.map_or(default.0, |d| d.resolve(sw)).max(1.0);
+        let h = place.height.map_or(default.1, |d| d.resolve(sh)).max(1.0);
+        let x = place.x.map_or((sw - w) / 2.0, |d| d.resolve(sw));
+        let y = place.y.map_or((sh - h) / 2.0, |d| d.resolve(sh));
+        let frame = Rect::new(x, y, w, h);
+        if frame.right() < 0.0 || frame.bottom() < 0.0 || x > sw || y > sh {
+            self.warn(path, "the element lies outside the slide", None);
+        }
+        frame
+    }
+
+    fn finish_place(shape: &mut Shape, place: &Place) {
+        if let Some(r) = place.rotate.filter(|r| r.is_finite()) {
+            shape.rotate = r;
+        }
+        if let Some(n) = place
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+        {
+            shape.name = n.chars().take(120).collect();
+        }
+    }
+
+    fn count_element(&mut self, path: &str) -> bool {
+        self.elements += 1;
+        if self.elements == self.limits.max_elements + 1 {
+            self.error(
+                path,
+                format!(
+                    "the presentation has more than {} elements",
+                    self.limits.max_elements
+                ),
+                None,
+            );
+        }
+        self.elements <= self.limits.max_elements
+    }
+
+    // ----- elements -----
+
+    fn text_box(&mut self, e: &TextBox, frame: Rect, ink: Color, path: &str) -> Shape {
+        let inset = e.inset.map_or(
+            if e.fill.is_some() || e.stroke.is_some() {
+                12.0 * self.scale()
+            } else {
+                0.0
+            },
+            |l| l.0.clamp(0.0, 200.0),
+        );
+        let blocks: Vec<(&Block, usize)> = e.content.0.iter().zip(0..).collect();
+        let size = self.pt(16.0);
+        let mut text = self.free_text(&blocks, size, ink, &e.style, &format!("{path}/content"));
+        text.insets = [inset; 4];
+        text.anchor = e.valign.unwrap_or(VAlign::Top);
+        text.fit = e.fit.unwrap_or(self.fit);
+        text.columns = e.columns.unwrap_or(1).clamp(1, 4);
+        let mut frame = frame;
+        let need = self.fit_text(&mut text, frame.w, frame.h, path);
+        if text.fit == Fit::Grow {
+            frame.h = frame.h.max(need);
+        }
+        let geometry = match e.radius {
+            Some(r) if r.0 > 0.0 => rounded(frame, r.0),
+            _ => Geometry::rect(),
+        };
+        let mut shape = Shape::new(
+            "Text",
+            frame,
+            ShapeKind::Text(Box::new(TextShape {
+                text,
+                ph: None,
+                inherit_frame: false,
+                geometry,
+                fill: e.fill.as_ref().map(fill_of),
+                line: e
+                    .stroke
+                    .as_ref()
+                    .map(|s| line_of(s, ink.with_alpha(0.4), 1.0)),
+                shadow: e.shadow,
+            })),
+        );
+        shape.path = path.to_owned();
+        Self::finish_place(&mut shape, &e.place);
+        shape
+    }
+
+    fn shape_el(&mut self, e: &ShapeEl, frame: Rect, path: &str) -> Shape {
+        let preset = preset_of(&e.shape).unwrap_or_else(|| {
+            let hint = crate::decode::closest(
+                &e.shape,
+                SHAPE_WORDS
+                    .iter()
+                    .copied()
+                    .chain(kheru_ooxml::drawing::PRESETS.iter().copied()),
+            )
+            .map(|c| format!("did you mean \"{c}\"?"));
+            self.error(
+                &format!("{path}/shape"),
+                format!("\"{}\" is not a shape", e.shape),
+                hint.as_deref(),
+            );
+            "rect"
+        });
+        let is_pill = e.shape.trim().eq_ignore_ascii_case("pill");
+        let geometry = match (preset, e.radius, is_pill) {
+            ("roundRect", _, true) => Geometry::Preset("roundRect", vec![("adj", 50_000)]),
+            ("roundRect", Some(r), _) => rounded(frame, r.0),
+            ("roundRect", None, _) => rounded(frame, self.design.tokens.radius),
+            (p, _, _) => Geometry::Preset(p, Vec::new()),
+        };
+        let fill = e
+            .fill
+            .as_ref()
+            .map_or(Fill::Solid(self.design.panel), fill_of);
+        // Text on the shape contrasts with its fill.
+        let ink = match &fill {
+            Fill::Solid(c) => {
+                let bg = self.design.rgb(c);
+                let dark = self.design.slot(SchemeColor::Tx1);
+                let light = self.design.slot(SchemeColor::Bg1);
+                if kheru_ooxml::color::contrast(dark, bg) >= kheru_ooxml::color::contrast(light, bg)
+                {
+                    Color::scheme(SchemeColor::Tx1)
+                } else {
+                    Color::scheme(SchemeColor::Bg1)
+                }
+            }
+            _ => Color::scheme(SchemeColor::Tx1),
+        };
+        let blocks: Vec<(&Block, usize)> = e.content.0.iter().zip(0..).collect();
+        let size = self.pt(16.0);
+        let mut style = e.style.clone();
+        if style.align.is_none() {
+            style.align = Some(Align::Center);
+        }
+        let mut text = self.free_text(&blocks, size, ink, &style, &format!("{path}/content"));
+        let inset = e
+            .inset
+            .map_or(8.0 * self.scale(), |l| l.0.clamp(0.0, 200.0));
+        text.insets = [inset; 4];
+        text.anchor = e.valign.unwrap_or(VAlign::Middle);
+        self.fit_text(&mut text, frame.w, frame.h, path);
+        let mut shape = Shape::new(
+            "Shape",
+            frame,
+            ShapeKind::Text(Box::new(TextShape {
+                text,
+                ph: None,
+                inherit_frame: false,
+                geometry,
+                fill: Some(fill),
+                line: Some(
+                    e.stroke
+                        .as_ref()
+                        .map_or_else(Line::none, |s| line_of(s, ink, 1.0)),
+                ),
+                shadow: e.shadow,
+            })),
+        );
+        shape.path = path.to_owned();
+        shape.alt.clone_from(&e.alt);
+        Self::finish_place(&mut shape, &e.place);
+        shape
+    }
+
+    fn line_el(&mut self, e: &LineEl, ink: Color, path: &str) -> Option<Shape> {
+        if e.from.len() != 2 || e.to.len() != 2 {
+            self.error(
+                path,
+                "\"from\" and \"to\" are points: [x, y]",
+                Some("for example \"from\": [\"10%\", \"50%\"]"),
+            );
+            return None;
+        }
+        let (sw, sh) = (self.design.size.width, self.design.size.height);
+        let (x1, y1) = (e.from[0].resolve(sw), e.from[1].resolve(sh));
+        let (x2, y2) = (e.to[0].resolve(sw), e.to[1].resolve(sh));
+        let frame = Rect::new(x1.min(x2), y1.min(y2), (x1 - x2).abs(), (y1 - y2).abs());
+        let end = |a: Arrow| -> Option<LineEnd> {
+            let kind = match a {
+                Arrow::None => return None,
+                Arrow::Arrow => "arrow",
+                Arrow::Triangle => "triangle",
+                Arrow::Circle => "oval",
+                Arrow::Diamond => "diamond",
+            };
+            Some(LineEnd { kind, size: "med" })
+        };
+        let mut line = e.stroke.as_ref().map_or_else(
+            || Line::solid(ink, Emu::from_pt(1.5)),
+            |s| line_of(s, ink, 1.5),
+        );
+        line.head = end(e.start);
+        line.tail = end(e.end);
+        line.cap = Some("rnd");
+        let mut shape = Shape::new(
+            "Line",
+            frame,
+            ShapeKind::Line {
+                line,
+                flip_h: x2 < x1,
+                flip_v: y2 < y1,
+            },
+        );
+        shape.path = path.to_owned();
+        shape.decorative = true;
+        shape.alt = Some(String::new());
+        if let Some(n) = e.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+            shape.name = n.chars().take(120).collect();
+        }
+        Some(shape)
+    }
+
+    /// How much room an element wants in a column of the given width.
+    fn want(&mut self, block: &Block, width: f64) -> Want {
+        let s = self.scale();
+        match block {
+            Block::Picture(p) => {
+                let aspect = self.aspect(&p.src);
+                let caption = if p.caption.is_empty() { 0.0 } else { 26.0 * s };
+                Want {
+                    min: 60.0 * s + caption,
+                    pref: width / aspect.unwrap_or(1.6) + caption,
+                    grows: false,
+                }
+            }
+            Block::Chart(_) => Want {
+                min: 120.0 * s,
+                pref: 260.0 * s,
+                grows: true,
+            },
+            Block::Table(t) => {
+                let h = self.table_height(t, width);
+                Want {
+                    min: h.min(60.0 * s),
+                    pref: h,
+                    grows: false,
+                }
+            }
+            Block::Numbers(n) => {
+                let rows = if n.items.len() > 4 { 2.0 } else { 1.0 };
+                Want {
+                    min: 90.0 * s * rows,
+                    pref: 150.0 * s * rows + (rows - 1.0) * self.design.tokens.gap,
+                    grows: false,
+                }
+            }
+            Block::Timeline(_) => Want {
+                min: 150.0 * s,
+                pref: 230.0 * s,
+                grows: false,
+            },
+            Block::Status(st) => {
+                let h = st.items.len() as f64 * 46.0 * s;
+                Want {
+                    min: h * 0.7,
+                    pref: h,
+                    grows: false,
+                }
+            }
+            Block::Cards(_) | Block::Team(_) | Block::Columns(_) => Want {
+                min: 120.0 * s,
+                pref: 260.0 * s,
+                grows: true,
+            },
+            Block::Quote(_) => Want {
+                min: 80.0 * s,
+                pref: 170.0 * s,
+                grows: false,
+            },
+            Block::Text(e) => {
+                let h = e
+                    .place
+                    .height
+                    .map_or(90.0 * s, |d| d.resolve(self.design.size.height));
+                Want {
+                    min: h.min(40.0 * s),
+                    pref: h,
+                    grows: false,
+                }
+            }
+            Block::Shape(e) => {
+                let h = e
+                    .place
+                    .height
+                    .map_or(80.0 * s, |d| d.resolve(self.design.size.height));
+                Want {
+                    min: h.min(30.0 * s),
+                    pref: h,
+                    grows: false,
+                }
+            }
+            Block::Line(_)
+            | Block::Par(_)
+            | Block::Heading(_)
+            | Block::List(_)
+            | Block::Enum(_) => Want {
+                min: 0.0,
+                pref: 0.0,
+                grows: false,
+            },
+        }
+    }
+
+    /// Makes the shapes of one element in a frame.
+    pub(crate) fn element(
+        &mut self,
+        block: &Block,
+        frame: Rect,
+        ink: Color,
+        path: &str,
+        ph: Option<Ph>,
+        out: &mut Vec<Shape>,
+    ) {
+        if !self.count_element(path) {
+            return;
+        }
+        match block {
+            Block::Text(e) => {
+                let s = self.text_box(e, frame, ink, path);
+                out.push(s);
+            }
+            Block::Shape(e) => {
+                let s = self.shape_el(e, frame, path);
+                out.push(s);
+            }
+            Block::Line(e) => out.extend(self.line_el(e, ink, path)),
+            Block::Picture(e) => self.picture(e, frame, path, ph, out),
+            Block::Table(e) => self.table(e, frame, ink, path, ph, out),
+            Block::Chart(e) => self.chart(e, frame, ink, path, ph, out),
+            Block::Numbers(e) => {
+                self.numbers(&e.items, e.cards, frame, ink, &format!("{path}/items"), out)
+            }
+            Block::Timeline(e) => {
+                self.timeline(&e.items, frame, ink, &format!("{path}/items"), out)
+            }
+            Block::Status(e) => self.status(e, frame, ink, path, out),
+            Block::Cards(e) => self.cards(e, frame, ink, path, out),
+            Block::Team(e) => self.team(
+                &e.items,
+                e.columns,
+                frame,
+                ink,
+                &format!("{path}/items"),
+                out,
+            ),
+            Block::Quote(e) => self.quote(e, frame, ink, path, out),
+            Block::Columns(e) => {
+                if e.columns.is_empty() || e.columns.len() > 6 {
+                    self.error(&format!("{path}/columns"), "there are 1 to 6 columns", None);
+                    return;
+                }
+                let weights: Vec<f64> = (0..e.columns.len())
+                    .map(|i| {
+                        e.widths
+                            .get(i)
+                            .copied()
+                            .filter(|w| w.is_finite() && *w > 0.0)
+                            .unwrap_or(1.0)
+                    })
+                    .collect();
+                let gap = e
+                    .gap
+                    .map_or(self.design.tokens.gap, |g| g.0.clamp(0.0, 400.0));
+                for (i, (column, rect)) in e
+                    .columns
+                    .iter()
+                    .zip(frame.split_columns(&weights, gap))
+                    .enumerate()
+                {
+                    self.flow(
+                        column,
+                        rect,
+                        None,
+                        ink,
+                        &TextStyle::default(),
+                        &format!("{path}/columns/{i}"),
+                        out,
+                    );
+                }
+            }
+            Block::Par(_) | Block::Heading(_) | Block::List(_) | Block::Enum(_) => {}
+        }
+    }
+
+    /// Places an element that carries its own position.
+    fn place_explicit(&mut self, block: &Block, ink: Color, path: &str, out: &mut Vec<Shape>) {
+        let s = self.scale();
+        let content = self.design.content();
+        if let Block::Line(_) = block {
+            self.element(block, Rect::default(), ink, path, None, out);
+            return;
+        }
+        let Some(place) = block.place() else {
+            // Text placed among the free elements gets a box of its own.
+            let text = TextBox {
+                content: Content(vec![block.clone()]),
+                ..TextBox::default()
+            };
+            let frame = Rect::new(content.x, content.y, content.w, 60.0 * s);
+            if self.count_element(path) {
+                let shape = self.text_box(&text, frame, ink, path);
+                out.push(shape);
+            }
+            return;
+        };
+        let default = match block {
+            Block::Text(_) => (content.w / 2.0, 80.0 * s),
+            Block::Shape(_) => (160.0 * s, 100.0 * s),
+            Block::Picture(p) => {
+                let aspect = self.aspect(&p.src).unwrap_or(1.5);
+                let w = place.width.map(|d| d.resolve(self.design.size.width));
+                let h = place.height.map(|d| d.resolve(self.design.size.height));
+                match (w, h) {
+                    (Some(w), None) => (w, w / aspect),
+                    (None, Some(h)) => (h * aspect, h),
+                    _ => (content.w / 2.0, content.w / 2.0 / aspect),
+                }
+            }
+            _ => (content.w, self.want(block, content.w).pref),
+        };
+        let frame = self.placed(place, default, path);
+        let before = out.len();
+        self.element(block, frame, ink, path, None, out);
+        for shape in &mut out[before..] {
+            if place.rotate.is_some() || place.name.is_some() {
+                Self::finish_place(shape, place);
+            }
+        }
+    }
+
+    /// Lays content out from top to bottom in a region.
+    ///
+    /// Text that follows text shares one box. If `host` is given and the
+    /// content starts with text, that text fills the placeholder.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn flow(
+        &mut self,
+        content: &Content,
+        region: Rect,
+        host: Option<&PhDef>,
+        ink: Color,
+        style: &TextStyle,
+        path: &str,
+        out: &mut Vec<Shape>,
+    ) {
+        let mut segments: Vec<Segment> = Vec::new();
+        for (i, block) in content.0.iter().enumerate() {
+            if block.place().is_some_and(Place::is_explicit) || matches!(block, Block::Line(_)) {
+                self.place_explicit(block, ink, &format!("{path}/{i}"), out);
+            } else if block.is_text() {
+                match segments.last_mut() {
+                    Some(Segment::Text(blocks)) => blocks.push((block, i)),
+                    _ => segments.push(Segment::Text(vec![(block, i)])),
+                }
+            } else {
+                segments.push(Segment::Element(block, i));
+            }
+        }
+        if segments.is_empty() {
+            return;
+        }
+        let gap = 16.0 * self.scale();
+
+        // Text segments become text first, so that they can be measured.
+        let mut texts: Vec<Option<Text>> = Vec::new();
+        let mut host_used = false;
+        for seg in &segments {
+            texts.push(match seg {
+                Segment::Text(blocks) => {
+                    let text = match host.filter(|h| !host_used && h.ph.kind == PhKind::Body) {
+                        Some(h) => {
+                            host_used = true;
+                            self.ph_text(blocks, h, style, path)
+                        }
+                        None => {
+                            let size = self.pt(18.0);
+                            self.free_text(blocks, size, ink, style, path)
+                        }
+                    };
+                    Some(text)
+                }
+                Segment::Element(..) => None,
+            });
+        }
+
+        // What each segment wants.
+        let mut wants: Vec<Want> = Vec::new();
+        for (seg, text) in segments.iter().zip(&texts) {
+            wants.push(match (seg, text) {
+                (_, Some(t)) => {
+                    let w = (region.w - t.insets[0] - t.insets[2]).max(1.0);
+                    let h = measure(t, w, &self.fonts).height + t.insets[1] + t.insets[3];
+                    Want {
+                        min: h * MIN_SCALE,
+                        pref: h,
+                        grows: false,
+                    }
+                }
+                (Segment::Element(b, _), None) => self.want(b, region.w),
+                (Segment::Text(_), None) => Want {
+                    min: 0.0,
+                    pref: 0.0,
+                    grows: false,
+                },
+            });
+        }
+
+        // Share the height: everyone gets what they would like; whoever
+        // grows takes the rest; if there is too little, all give in down to
+        // their minimum, in proportion.
+        let gaps = gap * (segments.len() as f64 - 1.0);
+        let room = (region.h - gaps).max(1.0);
+        let pref: f64 = wants.iter().map(|w| w.pref).sum();
+        let min: f64 = wants.iter().map(|w| w.min).sum();
+        let growers = wants.iter().filter(|w| w.grows).count();
+        let heights: Vec<f64> = if pref <= room {
+            let extra = if growers > 0 {
+                (room - pref) / growers as f64
+            } else {
+                0.0
+            };
+            wants
+                .iter()
+                .map(|w| if w.grows { w.pref + extra } else { w.pref })
+                .collect()
+        } else if min <= room {
+            let give = (pref - room) / (pref - min).max(1e-9);
+            wants
+                .iter()
+                .map(|w| w.pref - (w.pref - w.min) * give)
+                .collect()
+        } else {
+            self.warn(
+                path,
+                format!("the content needs at least {min:.0} points of height but the slide has {room:.0}"),
+                Some("move part of it to another slide"),
+            );
+            wants.iter().map(|w| w.min * room / min.max(1e-9)).collect()
+        };
+
+        // A single element that does not fill the region sits in its middle.
+        let used: f64 = heights.iter().sum::<f64>() + gaps;
+        let lone_element = segments.len() == 1 && matches!(segments[0], Segment::Element(..));
+        let mut y = region.y
+            + if lone_element {
+                ((region.h - used) / 2.0).max(0.0)
+            } else {
+                0.0
+            };
+
+        let only_text = segments.len() == 1 && host_used;
+        let mut host_used = false;
+        for ((seg, text), height) in segments.iter().zip(texts).zip(heights) {
+            let frame = Rect::new(region.x, y, region.w, height);
+            y += height + gap;
+            match (seg, text) {
+                (Segment::Text(blocks), Some(mut text)) => {
+                    let first = blocks.first().map_or(0, |b| b.1);
+                    let seg_path = format!("{path}/{first}");
+                    let ph = host.filter(|h| !host_used && h.ph.kind == PhKind::Body);
+                    if let Some(h) = ph {
+                        host_used = true;
+                        // Alone in its placeholder the text keeps the
+                        // placeholder's frame, so the slide follows the layout.
+                        let keeps = only_text && region == h.frame;
+                        let frame = if only_text { region } else { frame };
+                        self.fit_text(&mut text, frame.w, frame.h, &seg_path);
+                        let mut shape = self.text_shape(&h.name, frame, text, &seg_path);
+                        if let ShapeKind::Text(t) = &mut shape.kind {
+                            t.ph = Some(h.ph);
+                            t.inherit_frame = keeps;
+                        }
+                        out.push(shape);
+                    } else {
+                        self.fit_text(&mut text, frame.w, frame.h, &seg_path);
+                        out.push(self.text_shape("Text", frame, text, &seg_path));
+                    }
+                }
+                (Segment::Element(block, i), _) => {
+                    let ph = host
+                        .filter(|h| {
+                            segments.len() == 1
+                                && matches!(
+                                    h.ph.kind,
+                                    PhKind::Chart | PhKind::Table | PhKind::Picture
+                                )
+                        })
+                        .map(|h| h.ph);
+                    self.element(block, frame, ink, &format!("{path}/{i}"), ph, out);
+                }
+                (Segment::Text(_), None) => {}
+            }
+        }
+    }
+
+    // ----- slides -----
+
+    fn title_shape(&mut self, inline: &Inline, def: &PhDef, path: &str) -> Shape {
+        let level = def.level(0).clone();
+        let para = self.para(inline, &level, &TextStyle::default(), path);
+        let mut text = Text {
+            paras: vec![para],
+            insets: def.insets,
+            base_insets: Some(def.insets),
+            anchor: def.anchor,
+            base_anchor: Some(def.anchor),
+            fit: self.fit,
+            columns: 1,
+            wrap: true,
+        };
+        self.fit_text(&mut text, def.frame.w, def.frame.h, path);
+        let mut shape = self.text_shape(&def.name, def.frame, text, path);
+        if let ShapeKind::Text(t) = &mut shape.kind {
+            t.ph = Some(def.ph);
+            t.inherit_frame = true;
+        }
+        shape
+    }
+
+    fn infer(slide: &Slide, index: usize) -> Layout {
+        if slide.layout != Layout::Auto {
+            return slide.layout;
+        }
+        let has_body = !slide.content.is_empty() || !slide.bullets.is_empty();
+        if slide.quote.is_some() {
+            Layout::Quote
+        } else if slide.chart.is_some() {
+            Layout::Chart
+        } else if slide.table.is_some() {
+            Layout::Table
+        } else if !slide.numbers.is_empty() {
+            Layout::Numbers
+        } else if !slide.timeline.is_empty() {
+            Layout::Timeline
+        } else if !slide.team.is_empty() {
+            Layout::Team
+        } else if !slide.left_title.is_empty() || !slide.right_title.is_empty() {
+            Layout::Comparison
+        } else if !slide.left.is_empty() || !slide.right.is_empty() {
+            Layout::TwoColumns
+        } else if slide.picture.is_some() {
+            Layout::Picture
+        } else if has_body {
+            Layout::Text
+        } else if index == 0 && !slide.title.is_empty() {
+            Layout::Title
+        } else if !slide.subtitle.is_empty() {
+            Layout::Section
+        } else if slide.title.is_empty() {
+            Layout::Blank
+        } else {
+            Layout::TitleOnly
+        }
+    }
+
+    /// Lays out one slide.
+    pub fn slide(
+        &mut self,
+        slide: &Slide,
+        index: usize,
+        footer: &crate::model::Footer,
+    ) -> SceneSlide {
+        let path = format!("/slides/{index}");
+        self.current = index;
+        let kind = Self::infer(slide, index);
+        let design = self.design;
+        let layout = design.layout(kind);
+        let def: &LayoutDef = &design.layouts[layout];
+        let ink = def.ink;
+        let mut shapes: Vec<Shape> = Vec::new();
+        let s = self.scale();
+        let (first_error, first_warning) = (self.errors.len(), self.warnings.len());
+
+        // Fields that the chosen layout does not show are a mistake worth telling.
+        let unused = |name: &str, present: bool, kinds: &[Layout], b: &mut Self| {
+            if present && !kinds.contains(&kind) {
+                b.warn(
+                    &format!("{path}/{name}"),
+                    format!(
+                        "\"{name}\" is not shown by the layout \"{}\"",
+                        kind.as_str()
+                    ),
+                    Some(&format!(
+                        "it belongs to: {}",
+                        kinds
+                            .iter()
+                            .map(|k| k.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )),
+                );
+            }
+        };
+        unused(
+            "left",
+            !slide.left.is_empty(),
+            &[Layout::TwoColumns, Layout::Comparison],
+            self,
+        );
+        unused(
+            "right",
+            !slide.right.is_empty(),
+            &[Layout::TwoColumns, Layout::Comparison],
+            self,
+        );
+        unused(
+            "left_title",
+            !slide.left_title.is_empty(),
+            &[Layout::Comparison],
+            self,
+        );
+        unused(
+            "right_title",
+            !slide.right_title.is_empty(),
+            &[Layout::Comparison],
+            self,
+        );
+        unused(
+            "subtitle",
+            !slide.subtitle.is_empty(),
+            &[Layout::Title, Layout::Section, Layout::Closing],
+            self,
+        );
+        unused("quote", slide.quote.is_some(), &[Layout::Quote], self);
+
+        // The title.
+        let title_def = def.first(&[PhKind::Title, PhKind::CenterTitle]);
+        match title_def {
+            Some(t) if !slide.title.is_empty() => {
+                let shape = self.title_shape(&slide.title, t, &format!("{path}/title"));
+                shapes.push(shape);
+            }
+            Some(_) if kind != Layout::Quote => self.warn(
+                &path,
+                "the slide has no title",
+                Some("a title helps people who use a screen reader, and names the slide in the outline"),
+            ),
+            _ => {}
+        }
+
+        // The body: everything the slide holds, in the order of reading.
+        let mut body: Vec<Block> = slide.content.0.clone();
+        if !slide.bullets.is_empty() {
+            body.push(Block::List(crate::model::List {
+                items: slide.bullets.clone(),
+                ..crate::model::List::default()
+            }));
+        }
+        let mut main: Vec<Block> = Vec::new();
+        if let Some(c) = &slide.chart {
+            main.push(Block::Chart(Box::new(c.clone())));
+        }
+        if let Some(t) = &slide.table {
+            main.push(Block::Table(Box::new(t.clone())));
+        }
+        if !slide.numbers.is_empty() {
+            main.push(Block::Numbers(Box::new(crate::model::Numbers {
+                items: slide.numbers.clone(),
+                ..crate::model::Numbers::default()
+            })));
+        }
+        if !slide.timeline.is_empty() {
+            main.push(Block::Timeline(Box::new(crate::model::Timeline {
+                items: slide.timeline.clone(),
+                ..crate::model::Timeline::default()
+            })));
+        }
+        if !slide.team.is_empty() {
+            main.push(Block::Team(Box::new(crate::model::Team {
+                items: slide.team.clone(),
+                ..crate::model::Team::default()
+            })));
+        }
+
+        // The region for content: the body placeholder, or what the master
+        // leaves between title and footer.
+        let bodies = def.bodies();
+        let mut region = bodies.first().map_or(design.content(), |b| b.frame);
+        let style = TextStyle::default();
+
+        // A takeaway takes a band at the bottom of the region.
+        let mut bottom: Option<f64> = None;
+        if !slide.takeaway.is_empty()
+            && !matches!(
+                kind,
+                Layout::Title | Layout::Section | Layout::Closing | Layout::Blank
+            )
+        {
+            let h = 44.0 * s;
+            let full = design.content();
+            let band = Rect::new(full.x, full.bottom() - h, full.w, h);
+            let group = self.group();
+            let mut bg = Shape::block(
+                "Takeaway",
+                band,
+                rounded(band, design.tokens.radius),
+                Color::scheme(SchemeColor::Accent(1)).with_alpha(0.1),
+            );
+            bg.part_of = Some(group);
+            let size = self.pt(16.0);
+            let para = self.line(
+                &slide.takeaway,
+                size,
+                true,
+                ink,
+                Align::Left,
+                &format!("{path}/takeaway"),
+            );
+            let mut text = Text {
+                paras: vec![para],
+                insets: [16.0 * s, 0.0, 16.0 * s, 0.0],
+                anchor: VAlign::Middle,
+                fit: self.fit,
+                ..Text::empty()
+            };
+            self.fit_text(&mut text, band.w, band.h, &format!("{path}/takeaway"));
+            let mut label =
+                self.text_shape("Takeaway text", band, text, &format!("{path}/takeaway"));
+            label.part_of = Some(group);
+            shapes.push(bg);
+            shapes.push(label);
+            region.h = (band.y - 14.0 * s - region.y).max(40.0);
+            bottom = Some(band.y - 14.0 * s);
+        }
+        // Placeholders end above the takeaway, if there is one.
+        let shrink = |frame: Rect| match bottom {
+            Some(b) => Rect::new(
+                frame.x,
+                frame.y,
+                frame.w,
+                (b - frame.y).min(frame.h).max(20.0),
+            ),
+            None => frame,
+        };
+
+        match kind {
+            Layout::Title | Layout::Section | Layout::Closing => {
+                let sub = def
+                    .first(&[PhKind::SubTitle])
+                    .or_else(|| bodies.first().copied());
+                let mut lines: Vec<Block> = Vec::new();
+                if !slide.subtitle.is_empty() {
+                    lines.push(Block::Par(crate::model::Par {
+                        text: slide.subtitle.clone(),
+                        ..crate::model::Par::default()
+                    }));
+                }
+                lines.extend(body.iter().filter(|b| b.is_text()).cloned());
+                if let Some(sub) = sub
+                    && !lines.is_empty()
+                {
+                    let blocks: Vec<(&Block, usize)> = lines.iter().zip(0..).collect();
+                    let p = format!("{path}/subtitle");
+                    let mut text = self.ph_text(&blocks, sub, &style, &p);
+                    self.fit_text(&mut text, sub.frame.w, sub.frame.h, &p);
+                    let mut shape = self.text_shape(&sub.name, sub.frame, text, &p);
+                    if let ShapeKind::Text(t) = &mut shape.kind {
+                        t.ph = Some(sub.ph);
+                        t.inherit_frame = true;
+                    }
+                    shapes.push(shape);
+                }
+                for (i, b) in body.iter().enumerate().filter(|(_, b)| !b.is_text()) {
+                    self.place_explicit(b, ink, &format!("{path}/content/{i}"), &mut shapes);
+                }
+            }
+            Layout::TwoColumns | Layout::Comparison => {
+                let text_bodies: Vec<&PhDef> = bodies
+                    .iter()
+                    .copied()
+                    .filter(|b| b.ph.kind == PhKind::Body)
+                    .collect();
+                // A comparison has a heading above each column.
+                let (heads, cols): (Vec<&PhDef>, Vec<&PhDef>) =
+                    if kind == Layout::Comparison && text_bodies.len() >= 4 {
+                        (
+                            vec![text_bodies[0], text_bodies[1]],
+                            vec![text_bodies[2], text_bodies[3]],
+                        )
+                    } else {
+                        (Vec::new(), text_bodies.iter().copied().take(2).collect())
+                    };
+                let frames: Vec<Rect> = if cols.len() == 2 {
+                    cols.iter().map(|c| shrink(c.frame)).collect()
+                } else {
+                    region.columns(2, design.tokens.gap)
+                };
+                let sides = [
+                    (&slide.left, &slide.left_title, "left"),
+                    (&slide.right, &slide.right_title, "right"),
+                ];
+                for (i, (content, heading, name)) in sides.iter().enumerate() {
+                    let mut frame = frames[i];
+                    if !heading.is_empty() {
+                        let p = format!("{path}/{name}_title");
+                        if let Some(h) = heads.get(i) {
+                            let blocks = [Block::Par(crate::model::Par {
+                                text: (*heading).clone(),
+                                ..crate::model::Par::default()
+                            })];
+                            let refs: Vec<(&Block, usize)> = blocks.iter().zip(0..).collect();
+                            let mut text = self.ph_text(&refs, h, &style, &p);
+                            self.fit_text(&mut text, h.frame.w, h.frame.h, &p);
+                            let mut shape = self.text_shape(&h.name, h.frame, text, &p);
+                            if let ShapeKind::Text(t) = &mut shape.kind {
+                                t.ph = Some(h.ph);
+                                t.inherit_frame = true;
+                            }
+                            shapes.push(shape);
+                        } else {
+                            let size = self.pt(16.0);
+                            let para = self.line(
+                                heading,
+                                size,
+                                true,
+                                Color::scheme(SchemeColor::Accent(1)),
+                                Align::Left,
+                                &p,
+                            );
+                            let head = Rect::new(frame.x, frame.y, frame.w, 30.0 * s);
+                            shapes.push(self.label(
+                                "Heading",
+                                head,
+                                vec![para],
+                                VAlign::Bottom,
+                                &p,
+                            ));
+                            frame = Rect::new(
+                                frame.x,
+                                frame.y + 38.0 * s,
+                                frame.w,
+                                (frame.h - 38.0 * s).max(20.0),
+                            );
+                        }
+                    }
+                    self.flow(
+                        content,
+                        frame,
+                        cols.get(i).copied(),
+                        ink,
+                        &style,
+                        &format!("{path}/{name}"),
+                        &mut shapes,
+                    );
+                }
+                if !body.is_empty() {
+                    self.warn(
+                        &format!("{path}/content"),
+                        "\"content\" is not shown by this layout",
+                        Some("use \"left\" and \"right\""),
+                    );
+                }
+            }
+            Layout::Picture => {
+                let pic_def = def.first(&[PhKind::Picture]);
+                let text_def = bodies.iter().copied().find(|b| b.ph.kind == PhKind::Body);
+                let text_frame = text_def.map_or_else(
+                    || region.columns(2, design.tokens.gap)[0],
+                    |b| shrink(b.frame),
+                );
+                let pic_frame =
+                    pic_def.map_or_else(|| region.columns(2, design.tokens.gap)[1], |p| p.frame);
+                let content = Content(body.clone());
+                self.flow(
+                    &content,
+                    text_frame,
+                    text_def,
+                    ink,
+                    &style,
+                    &format!("{path}/content"),
+                    &mut shapes,
+                );
+                match &slide.picture {
+                    Some(p) => {
+                        let mut p = p.clone();
+                        // In its placeholder a picture fills the frame.
+                        if pic_def.is_some()
+                            && p.fit == crate::model::PictureFit::Contain
+                            && p.mask == Mask::None
+                        {
+                            p.fit = crate::model::PictureFit::Cover;
+                        }
+                        let block = Block::Picture(Box::new(p));
+                        self.element(
+                            &block,
+                            pic_frame,
+                            ink,
+                            &format!("{path}/picture"),
+                            pic_def.map(|d| d.ph),
+                            &mut shapes,
+                        );
+                    }
+                    None => self.warn(&path, "the picture layout has no \"picture\"", None),
+                }
+            }
+            Layout::Quote => {
+                if let Some(q) = &slide.quote {
+                    let text_bodies: Vec<&PhDef> = bodies
+                        .iter()
+                        .copied()
+                        .filter(|b| b.ph.kind == PhKind::Body)
+                        .collect();
+                    if text_bodies.len() >= 2 && def.kind == Layout::Quote {
+                        let p = format!("{path}/quote");
+                        let quote_block = [Block::Par(crate::model::Par {
+                            text: q.text.clone(),
+                            ..crate::model::Par::default()
+                        })];
+                        let refs: Vec<(&Block, usize)> = quote_block.iter().zip(0..).collect();
+                        let mut text = self.ph_text(&refs, text_bodies[0], &style, &p);
+                        self.fit_text(
+                            &mut text,
+                            text_bodies[0].frame.w,
+                            text_bodies[0].frame.h,
+                            &p,
+                        );
+                        let mut shape =
+                            self.text_shape(&text_bodies[0].name, text_bodies[0].frame, text, &p);
+                        if let ShapeKind::Text(t) = &mut shape.kind {
+                            t.ph = Some(text_bodies[0].ph);
+                            t.inherit_frame = true;
+                        }
+                        shapes.push(shape);
+                        if !q.by.is_empty() || !q.role.is_empty() {
+                            let by = text_bodies[1];
+                            let level = by.level(0).clone();
+                            let mut strong = level.clone();
+                            strong.chars.bold = true;
+                            strong.chars.color = ink;
+                            let mut paras = Vec::new();
+                            if !q.by.is_empty() {
+                                let mut para = self.para(&q.by, &strong, &style, &p);
+                                para.base = level.clone();
+                                para.base.chars.lang.clone_from(&self.lang);
+                                paras.push(para);
+                            }
+                            if !q.role.is_empty() {
+                                paras.push(self.para(&q.role, &level, &style, &p));
+                            }
+                            let text = Text {
+                                paras,
+                                insets: by.insets,
+                                base_insets: Some(by.insets),
+                                anchor: by.anchor,
+                                base_anchor: Some(by.anchor),
+                                fit: self.fit,
+                                columns: 1,
+                                wrap: true,
+                            };
+                            let mut shape = self.text_shape(&by.name, by.frame, text, &p);
+                            if let ShapeKind::Text(t) = &mut shape.kind {
+                                t.ph = Some(by.ph);
+                                t.inherit_frame = true;
+                            }
+                            shapes.push(shape);
+                        }
+                    } else {
+                        let block = Block::Quote(Box::new(q.clone()));
+                        self.element(
+                            &block,
+                            region,
+                            ink,
+                            &format!("{path}/quote"),
+                            None,
+                            &mut shapes,
+                        );
+                    }
+                } else {
+                    self.warn(&path, "the quote layout has no \"quote\"", None);
+                }
+            }
+            Layout::Blank | Layout::TitleOnly => {
+                let content = Content(body.iter().chain(&main).cloned().collect());
+                let frame = if kind == Layout::Blank {
+                    let m = design.tokens.margin;
+                    Rect::new(
+                        m,
+                        m * 0.75,
+                        design.size.width - 2.0 * m,
+                        design.size.height - 1.5 * m,
+                    )
+                } else {
+                    region
+                };
+                self.flow(
+                    &content,
+                    frame,
+                    None,
+                    ink,
+                    &style,
+                    &format!("{path}/content"),
+                    &mut shapes,
+                );
+            }
+            Layout::Auto
+            | Layout::Text
+            | Layout::Chart
+            | Layout::Table
+            | Layout::Numbers
+            | Layout::Timeline
+            | Layout::Team => {
+                let host = bodies.first().copied();
+                let has_text = body.iter().any(Block::is_text);
+                let wide = main.len() == 1
+                    && matches!(main[0], Block::Chart(_))
+                    && has_text
+                    && body.iter().all(Block::is_text);
+                if wide {
+                    // Text beside a chart: a third for the words, the rest for the chart.
+                    let cols = region.split_columns(&[1.0, 2.0], design.tokens.gap);
+                    let text = Content(body.clone());
+                    self.flow(
+                        &text,
+                        cols[0],
+                        None,
+                        ink,
+                        &style,
+                        &format!("{path}/content"),
+                        &mut shapes,
+                    );
+                    self.element(
+                        &main[0],
+                        cols[1],
+                        ink,
+                        &format!("{path}/chart"),
+                        None,
+                        &mut shapes,
+                    );
+                } else {
+                    let names: Vec<&str> = main
+                        .iter()
+                        .map(|b| match b {
+                            Block::Chart(_) => "chart",
+                            Block::Table(_) => "table",
+                            Block::Numbers(_) => "numbers",
+                            Block::Timeline(_) => "timeline",
+                            _ => "team",
+                        })
+                        .collect();
+                    if main.is_empty() {
+                        let content = Content(body.clone());
+                        self.flow(
+                            &content,
+                            region,
+                            host,
+                            ink,
+                            &style,
+                            &format!("{path}/content"),
+                            &mut shapes,
+                        );
+                    } else if body.is_empty() && main.len() == 1 {
+                        let content = Content(main.clone());
+                        self.flow(
+                            &content,
+                            region,
+                            host,
+                            ink,
+                            &style,
+                            &format!("{path}/{}", names[0]),
+                            &mut shapes,
+                        );
+                    } else {
+                        let content = Content(body.iter().chain(&main).cloned().collect());
+                        self.flow(
+                            &content,
+                            region,
+                            None,
+                            ink,
+                            &style,
+                            &format!("{path}/content"),
+                            &mut shapes,
+                        );
+                    }
+                }
+            }
+        }
+
+        // Elements placed freely lie on top.
+        for (i, block) in slide.elements.0.iter().enumerate() {
+            let p = format!("{path}/elements/{i}");
+            if block.place().is_some_and(Place::is_explicit)
+                || matches!(block, Block::Line(_))
+                || block.is_text()
+            {
+                self.place_explicit(block, ink, &p, &mut shapes);
+            } else {
+                self.warn(
+                    &p,
+                    "the element has no position and was placed in the middle of the slide",
+                    Some("give it \"x\", \"y\", \"width\" and \"height\", or an \"area\""),
+                );
+                self.place_explicit(block, ink, &p, &mut shapes);
+            }
+        }
+
+        // Footer, date and slide number.
+        if def.footer && slide.footer != Some(false) {
+            for f in &design.footers {
+                let text = match f.ph.kind {
+                    PhKind::Footer => footer.text.clone().map(|t| Inline::plain(&t)),
+                    PhKind::Date => footer.date.clone().map(|t| Inline::plain(&t)),
+                    PhKind::SlideNumber => footer.number.then(|| Inline(vec![Span::SlideNumber])),
+                    _ => None,
+                };
+                let Some(text) = text.filter(|t| !t.is_empty()) else {
+                    continue;
+                };
+                let p = format!("{path}/footer");
+                let para = self.para(&text, f.level(0), &style, &p);
+                let text = Text {
+                    paras: vec![para],
+                    insets: f.insets,
+                    base_insets: Some(f.insets),
+                    anchor: f.anchor,
+                    base_anchor: Some(f.anchor),
+                    fit: Fit::Report,
+                    columns: 1,
+                    wrap: true,
+                };
+                let mut shape = self.text_shape(&f.name, f.frame, text, "/footer");
+                if let ShapeKind::Text(t) = &mut shape.kind {
+                    t.ph = Some(f.ph);
+                    t.inherit_frame = true;
+                }
+                shape.decorative = true;
+                shapes.push(shape);
+            }
+        }
+
+        // Speaker notes.
+        let notes = if slide.notes.is_empty() {
+            None
+        } else {
+            let blocks: Vec<(&Block, usize)> = slide.notes.0.iter().zip(0..).collect();
+            let mut level = design.other.clone();
+            level.chars.size = 12.0;
+            let mut paras = Vec::new();
+            self.paragraphs(
+                &blocks,
+                std::slice::from_ref(&level),
+                &style,
+                &format!("{path}/notes"),
+                &mut paras,
+            );
+            Some(Text {
+                paras,
+                insets: [0.0; 4],
+                fit: Fit::Report,
+                ..Text::empty()
+            })
+        };
+
+        let background = slide.background.as_ref().map(fill_of);
+        let background_picture = slide
+            .background_picture
+            .as_ref()
+            .and_then(|src| self.load(src, &format!("{path}/background_picture")));
+        if let Some(name) = &slide.section
+            && (name.trim().is_empty() || name.len() > 255)
+        {
+            self.error(
+                &format!("{path}/section"),
+                "the name of a section is 1 to 255 characters long",
+                None,
+            );
+        }
+
+        // Shortcuts of the slide are laid out as if they stood in "content".
+        // Problems and shapes are told by the name the author used.
+        let mut renames: Vec<(String, String)> = Vec::new();
+        if !slide.bullets.is_empty() {
+            renames.push((
+                format!("{path}/content/{}", slide.content.0.len()),
+                format!("{path}/bullets"),
+            ));
+        }
+        for (k, block) in main.iter().enumerate() {
+            let name = match block {
+                Block::Chart(_) => "chart",
+                Block::Table(_) => "table",
+                Block::Numbers(_) => "numbers",
+                Block::Timeline(_) => "timeline",
+                _ => "team",
+            };
+            renames.push((
+                format!("{path}/content/{}", body.len() + k),
+                format!("{path}/{name}"),
+            ));
+            renames.push((format!("{path}/{name}/0"), format!("{path}/{name}")));
+        }
+        let rename = |p: &mut String| {
+            for (from, to) in &renames {
+                if let Some(rest) = p.strip_prefix(from.as_str())
+                    && (rest.is_empty() || rest.starts_with('/'))
+                {
+                    *p = format!("{to}{rest}");
+                    break;
+                }
+            }
+        };
+        shapes.iter_mut().for_each(|sh| rename(&mut sh.path));
+        self.errors[first_error..]
+            .iter_mut()
+            .for_each(|p| rename(&mut p.path));
+        self.warnings[first_warning..]
+            .iter_mut()
+            .for_each(|p| rename(&mut p.path));
+
+        SceneSlide {
+            layout,
+            shapes,
+            notes,
+            background,
+            background_picture,
+            hidden: slide.hidden,
+            transition: slide.transition,
+            section: slide.section.clone().filter(|n| !n.trim().is_empty()),
+            title: slide.title.to_plain(),
+            path,
+        }
+    }
+}

@@ -1,0 +1,1032 @@
+//! The design of a presentation: its theme, the text styles of the master,
+//! and the layouts with their placeholders.
+//!
+//! The built-in designs are made here from a few colours and two fonts. A
+//! design can also be read from an existing presentation (see `template`).
+//! Everything after this point works on a `Design` and does not care where
+//! it came from.
+
+use kheru_ooxml::chart::ChartStyle;
+use kheru_ooxml::color::{Color, Rgb, SchemeColor, contrast};
+use kheru_ooxml::drawing::{Fill, Geometry, Line};
+use kheru_ooxml::text::RunProps;
+use kheru_ooxml::theme::{ColorScheme, FontScheme, FontSet, Theme};
+use kheru_ooxml::units::Emu;
+
+use crate::decode::{Problem, suggest};
+use crate::model::{Align, Layout, SlideSize, ThemeParts, VAlign};
+use crate::scene::{Ph, PhKind, Rect, Shape, ShapeKind, TextShape};
+use crate::text::{
+    CharStyle, FontRef, Fonts, LevelStyle, Marker, Para, ParaStyle, Run, RunKind, Text,
+};
+
+/// The names of the built-in themes.
+pub const THEMES: &[&str] = &["kheru", "midnight", "paper", "slate", "forest", "ember"];
+
+/// A placeholder of a master or layout.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PhDef {
+    /// Kind and index.
+    pub ph: Ph,
+    /// The name of the shape.
+    pub name: String,
+    /// Where it sits.
+    pub frame: Rect,
+    /// The style of each list level; one entry for single-level text.
+    pub levels: Vec<LevelStyle>,
+    /// The vertical position of the text.
+    pub anchor: VAlign,
+    /// The space inside: left, top, right, bottom.
+    pub insets: [f64; 4],
+}
+
+impl PhDef {
+    /// The style of a list level; deeper levels than defined use the last.
+    pub fn level(&self, level: u8) -> &LevelStyle {
+        let i = usize::from(level).min(self.levels.len().saturating_sub(1));
+        &self.levels[i]
+    }
+}
+
+/// A layout: what a kind of slide looks like.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LayoutDef {
+    /// What the layout is for.
+    pub kind: Layout,
+    /// The name shown in PowerPoint.
+    pub name: String,
+    /// The `type` attribute of the layout, which tells applications what it is.
+    pub type_attr: &'static str,
+    /// The placeholders.
+    pub placeholders: Vec<PhDef>,
+    /// The background colour, if it differs from the master's.
+    pub background: Option<Color>,
+    /// Shapes that are decoration.
+    pub decor: Vec<Shape>,
+    /// Whether footer and slide number show.
+    pub footer: bool,
+    /// The colour text has on this layout outside of placeholders.
+    pub ink: Color,
+    /// The part of the file the layout was read from, for templates.
+    pub part: Option<String>,
+}
+
+impl LayoutDef {
+    /// The placeholder with this index.
+    pub fn ph(&self, idx: u32) -> Option<&PhDef> {
+        self.placeholders.iter().find(|p| p.ph.idx == idx)
+    }
+
+    /// The first placeholder of a kind.
+    pub fn first(&self, kinds: &[PhKind]) -> Option<&PhDef> {
+        self.placeholders
+            .iter()
+            .find(|p| kinds.contains(&p.ph.kind))
+    }
+
+    /// The placeholders that take content, in reading order.
+    pub fn bodies(&self) -> Vec<&PhDef> {
+        let mut out: Vec<&PhDef> = self
+            .placeholders
+            .iter()
+            .filter(|p| {
+                matches!(
+                    p.ph.kind,
+                    PhKind::Body | PhKind::Chart | PhKind::Table | PhKind::Picture
+                )
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            (a.frame.y, a.frame.x)
+                .partial_cmp(&(b.frame.y, b.frame.x))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        out
+    }
+}
+
+/// Measures the layout engine works with, in points.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tokens {
+    /// The margin at the left and right of the slide.
+    pub margin: f64,
+    /// The gap between things side by side.
+    pub gap: f64,
+    /// How round the corners of cards are.
+    pub radius: f64,
+    /// A factor for font sizes, 1 on a slide 7.5 inches high.
+    pub scale: f64,
+}
+
+/// A design.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Design {
+    /// The name.
+    pub name: String,
+    /// The size of the slides.
+    pub size: SlideSize,
+    /// Colours and fonts.
+    pub theme: Theme,
+    /// Whether the background is dark and the text light.
+    pub dark: bool,
+    /// The title placeholder of the master.
+    pub title: PhDef,
+    /// The body placeholder of the master, with nine list levels.
+    pub body: PhDef,
+    /// The style of text outside placeholders.
+    pub other: LevelStyle,
+    /// Date, footer text and slide number.
+    pub footers: Vec<PhDef>,
+    /// The layouts.
+    pub layouts: Vec<LayoutDef>,
+    /// Measures.
+    pub tokens: Tokens,
+    /// The colour of large coloured areas, such as the section slide.
+    pub panel: Color,
+    /// The colour of text on such areas.
+    pub on_panel: Color,
+}
+
+fn hex(v: u32) -> Rgb {
+    [(v >> 16) as u8, (v >> 8) as u8, v as u8]
+}
+
+struct Base {
+    dark: bool,
+    dk1: u32,
+    lt1: u32,
+    dk2: u32,
+    lt2: u32,
+    accents: [u32; 6],
+    heading: &'static str,
+    body: &'static str,
+}
+
+fn base(name: &str) -> Option<Base> {
+    Some(match name {
+        "kheru" => Base {
+            dark: false,
+            dk1: 0x0F172A,
+            lt1: 0xFFFFFF,
+            dk2: 0x334155,
+            lt2: 0xF1F5F9,
+            accents: [0x2563EB, 0x0D9488, 0xD97706, 0xDB2777, 0x7C3AED, 0x475569],
+            heading: "Arial",
+            body: "Arial",
+        },
+        "midnight" => Base {
+            dark: true,
+            dk1: 0x0B1220,
+            lt1: 0xF8FAFC,
+            dk2: 0x1E293B,
+            lt2: 0xCBD5E1,
+            accents: [0x60A5FA, 0x2DD4BF, 0xFBBF24, 0xF472B6, 0xA78BFA, 0x94A3B8],
+            heading: "Arial",
+            body: "Arial",
+        },
+        "paper" => Base {
+            dark: false,
+            dk1: 0x1C1917,
+            lt1: 0xFFFCF7,
+            dk2: 0x44403C,
+            lt2: 0xF3EEE6,
+            accents: [0xB45309, 0x0F766E, 0x9F1239, 0x1D4ED8, 0x6D28D9, 0x57534E],
+            heading: "Georgia",
+            body: "Arial",
+        },
+        "slate" => Base {
+            dark: false,
+            dk1: 0x111827,
+            lt1: 0xFFFFFF,
+            dk2: 0x374151,
+            lt2: 0xF3F4F6,
+            accents: [0x334155, 0x0284C7, 0xD97706, 0x059669, 0xDC2626, 0x7C3AED],
+            heading: "Arial",
+            body: "Arial",
+        },
+        "forest" => Base {
+            dark: false,
+            dk1: 0x14231B,
+            lt1: 0xFFFFFF,
+            dk2: 0x2F4A3C,
+            lt2: 0xEEF4EF,
+            accents: [0x166534, 0x0E7490, 0xB45309, 0xBE123C, 0x4338CA, 0x52525B],
+            heading: "Georgia",
+            body: "Arial",
+        },
+        "ember" => Base {
+            dark: false,
+            dk1: 0x1F1410,
+            lt1: 0xFFFFFF,
+            dk2: 0x4A2C20,
+            lt2: 0xFAF1EC,
+            accents: [0xC2410C, 0x1D4ED8, 0x0F766E, 0xA21CAF, 0xB45309, 0x57534E],
+            heading: "Arial",
+            body: "Arial",
+        },
+        _ => return None,
+    })
+}
+
+fn chars(font: FontRef, size: f64, bold: bool, color: Color) -> CharStyle {
+    CharStyle {
+        font,
+        size,
+        bold,
+        italic: false,
+        color,
+        underline: false,
+        strike: false,
+        upper: false,
+        smallcaps: false,
+        tracking: 0.0,
+        baseline: 0,
+        highlight: None,
+        lang: None,
+    }
+}
+
+fn plain_para(align: Align) -> ParaStyle {
+    ParaStyle {
+        align,
+        margin: 0.0,
+        indent: 0.0,
+        marker: Marker::None,
+        marker_color: None,
+        before: 0.0,
+        after: 0.0,
+        leading: 1.0,
+        rtl: false,
+    }
+}
+
+fn single(font: FontRef, size: f64, bold: bool, color: Color, align: Align) -> Vec<LevelStyle> {
+    vec![LevelStyle {
+        chars: chars(font, size, bold, color),
+        para: plain_para(align),
+    }]
+}
+
+/// The text colour of the theme.
+pub fn ink() -> Color {
+    Color::scheme(SchemeColor::Tx1)
+}
+
+/// The softer text colour: the text colour, partly transparent.
+pub fn muted() -> Color {
+    ink().with_alpha(0.65)
+}
+
+/// The colour of thin lines: the text colour, mostly transparent.
+pub fn hairline() -> Color {
+    ink().with_alpha(0.15)
+}
+
+/// The nine list levels of body text.
+fn body_levels(scale: f64, color: Color) -> Vec<LevelStyle> {
+    let sizes = [20.0, 18.0, 16.0, 14.0, 14.0, 14.0, 14.0, 14.0, 14.0];
+    let mut margin = 0.0;
+    sizes
+        .iter()
+        .enumerate()
+        .map(|(i, size)| {
+            let size = (size * scale * 2.0_f64).round() / 2.0;
+            let hang = size * 1.1;
+            margin += hang;
+            LevelStyle {
+                chars: chars(FontRef::Body, size, false, color),
+                para: ParaStyle {
+                    margin,
+                    indent: -hang,
+                    marker: Marker::Char(if i % 2 == 0 { "•" } else { "–" }.to_owned()),
+                    marker_color: Some(if i == 0 {
+                        Color::scheme(SchemeColor::Accent(1))
+                    } else {
+                        color.with_alpha(0.65)
+                    }),
+                    before: if i == 0 { size * 0.5 } else { size * 0.3 },
+                    ..plain_para(Align::Left)
+                },
+            }
+        })
+        .collect()
+}
+
+/// Body levels without markers, for placeholders that hold a single line.
+fn no_markers(mut levels: Vec<LevelStyle>) -> Vec<LevelStyle> {
+    for l in &mut levels {
+        l.para.marker = Marker::None;
+        l.para.marker_color = None;
+        l.para.margin = 0.0;
+        l.para.indent = 0.0;
+    }
+    levels
+}
+
+fn ph(
+    kind: PhKind,
+    idx: u32,
+    name: &str,
+    frame: Rect,
+    levels: Vec<LevelStyle>,
+    anchor: VAlign,
+) -> PhDef {
+    PhDef {
+        ph: Ph { kind, idx },
+        name: name.to_owned(),
+        frame,
+        levels,
+        anchor,
+        insets: [0.0; 4],
+    }
+}
+
+impl Design {
+    /// The fonts of the theme by name.
+    pub fn fonts(&self) -> Fonts {
+        Fonts {
+            heading: self.theme.fonts.major.latin.clone(),
+            body: self.theme.fonts.minor.latin.clone(),
+        }
+    }
+
+    /// The value of a theme slot.
+    pub fn slot(&self, slot: SchemeColor) -> Rgb {
+        let c = &self.theme.colors;
+        c.get(slot)
+    }
+
+    /// The sRGB value of a colour, ignoring transparency.
+    pub fn rgb(&self, color: &Color) -> Rgb {
+        color.resolve(|s| self.slot(s))
+    }
+
+    /// The sRGB value of a colour as it looks on a background.
+    pub fn rgb_over(&self, color: &Color, background: Rgb) -> Rgb {
+        let fg = self.rgb(color);
+        let a = f64::from(color.alpha.unwrap_or(100_000)) / 100_000.0;
+        [0, 1, 2]
+            .map(|i| (f64::from(fg[i]) * a + f64::from(background[i]) * (1.0 - a)).round() as u8)
+    }
+
+    /// The index of the layout for a kind of slide. Kinds without a layout
+    /// of their own use the title-only layout.
+    pub fn layout(&self, kind: Layout) -> usize {
+        let find = |k: Layout| self.layouts.iter().position(|l| l.kind == k);
+        find(kind)
+            .or_else(|| match kind {
+                Layout::Closing => find(Layout::Title),
+                Layout::Comparison => find(Layout::TwoColumns),
+                Layout::Picture | Layout::Quote => find(Layout::Text),
+                _ => None,
+            })
+            .or_else(|| find(Layout::TitleOnly))
+            .or_else(|| find(Layout::Text))
+            .unwrap_or(0)
+    }
+
+    /// The background colour of a layout.
+    pub fn background(&self, layout: usize) -> Color {
+        self.layouts
+            .get(layout)
+            .and_then(|l| l.background)
+            .unwrap_or(Color::scheme(SchemeColor::Bg1))
+    }
+
+    /// The area between title and footer on ordinary slides.
+    pub fn content(&self) -> Rect {
+        self.body.frame
+    }
+
+    /// How charts look in this design, on a background of the given colour.
+    pub fn chart_style(&self, ink: Color) -> ChartStyle {
+        let size = |pt: f64| Some((pt * self.tokens.scale * 100.0).round() as i32);
+        let mut palette: Vec<Color> = (1..=6)
+            .map(|n| Color::scheme(SchemeColor::Accent(n)))
+            .collect();
+        palette.extend((1..=6).map(|n| Color::scheme(SchemeColor::Accent(n)).lighter(0.35)));
+        palette.extend((1..=6).map(|n| Color::scheme(SchemeColor::Accent(n)).darker(0.3)));
+        ChartStyle {
+            text: RunProps {
+                size: size(12.0),
+                fill: Some(Fill::Solid(ink.with_alpha(0.7))),
+                latin: Some("+mn-lt".into()),
+                ..RunProps::default()
+            },
+            title: RunProps {
+                size: size(14.0),
+                bold: Some(true),
+                fill: Some(Fill::Solid(ink)),
+                ..RunProps::default()
+            },
+            grid: Line::solid(ink.with_alpha(0.12), Emu(9525)),
+            axis: Line::solid(ink.with_alpha(0.35), Emu(9525)),
+            palette,
+            line_width: Emu::from_pt(2.5),
+            separator: Color::scheme(SchemeColor::Bg1),
+        }
+    }
+
+    /// Makes a built-in design. Problems with the theme go to `problems`.
+    pub fn builtin(spec: &ThemeParts, size: SlideSize, problems: &mut Vec<Problem>) -> Self {
+        let name = spec
+            .base
+            .as_deref()
+            .unwrap_or("kheru")
+            .trim()
+            .to_lowercase();
+        let b = base(&name).unwrap_or_else(|| {
+            problems.push(Problem {
+                path: "/theme".into(),
+                message: format!("\"{name}\" is not a built-in theme"),
+                hint: suggest(&name, THEMES),
+            });
+            base("kheru").expect("the default theme exists")
+        });
+
+        let mut colors = ColorScheme {
+            name: name.clone(),
+            dk1: hex(b.dk1),
+            lt1: hex(b.lt1),
+            dk2: hex(b.dk2),
+            lt2: hex(b.lt2),
+            accents: b.accents.map(hex),
+            hlink: hex(b.accents[0]),
+            fol_hlink: hex(b.accents[4]),
+        };
+        // Colours given by the caller replace those of the base. They must
+        // be direct colours: a theme cannot refer to itself.
+        let c = &spec.colors;
+        let mut set = |target: &mut Rgb, value: &Option<crate::values::Paint>, key: &str| {
+            if let Some(p) = value {
+                match p.0.base {
+                    kheru_ooxml::color::ColorBase::Rgb(_) => *target = p.0.resolve(|_| [0, 0, 0]),
+                    kheru_ooxml::color::ColorBase::Scheme(_) => problems.push(Problem {
+                        path: format!("/theme/colors/{key}"),
+                        message: "a theme colour must be given directly".into(),
+                        hint: Some("use a value such as \"#2563eb\"".into()),
+                    }),
+                }
+            }
+        };
+        let (text, background, text2, background2) = if b.dark {
+            (
+                &mut colors.lt1,
+                &mut colors.dk1,
+                &mut colors.lt2,
+                &mut colors.dk2,
+            )
+        } else {
+            (
+                &mut colors.dk1,
+                &mut colors.lt1,
+                &mut colors.dk2,
+                &mut colors.lt2,
+            )
+        };
+        set(text, &c.text, "text");
+        set(background, &c.background, "background");
+        set(text2, &c.text2, "text2");
+        set(background2, &c.background2, "background2");
+        for (i, v) in [
+            &c.accent1, &c.accent2, &c.accent3, &c.accent4, &c.accent5, &c.accent6,
+        ]
+        .iter()
+        .enumerate()
+        {
+            set(&mut colors.accents[i], v, &format!("accent{}", i + 1));
+        }
+        if c.accent1.is_some() && c.link.is_none() {
+            colors.hlink = colors.accents[0];
+        }
+        set(&mut colors.hlink, &c.link, "link");
+        // A dark theme stores its dark colours in the "light" slots, where
+        // backgrounds are looked up. Swapping the slots in the master's
+        // colour map would say the same, but not every program that shows
+        // slides follows that map.
+        if b.dark {
+            std::mem::swap(&mut colors.dk1, &mut colors.lt1);
+            std::mem::swap(&mut colors.dk2, &mut colors.lt2);
+        }
+
+        let font = |given: &Option<String>,
+                    default: &str,
+                    key: &str,
+                    problems: &mut Vec<Problem>|
+         -> String {
+            match given.as_deref().map(str::trim) {
+                Some(f) if !f.is_empty() && f.len() <= 64 && !f.chars().any(char::is_control) => {
+                    f.to_owned()
+                }
+                Some(_) => {
+                    problems.push(Problem::new(
+                        format!("/theme/fonts/{key}"),
+                        "a font name is 1 to 64 characters long",
+                    ));
+                    default.to_owned()
+                }
+                None => default.to_owned(),
+            }
+        };
+        let heading = font(&spec.fonts.heading, b.heading, "heading", problems);
+        let body = font(&spec.fonts.body, b.body, "body", problems);
+        let theme = Theme {
+            name: format!("Kheru {name}"),
+            colors,
+            fonts: FontScheme {
+                name: format!("Kheru {name}"),
+                major: FontSet::latin(&heading),
+                minor: FontSet::latin(&body),
+            },
+        };
+
+        // Sizes are designed for a slide of 960 by 540 points and scaled.
+        let (sx, sy) = (size.width / 960.0, size.height / 540.0);
+        let scale = sy.min(sx * 1.25).clamp(0.4, 3.0);
+        let r = |x: f64, y: f64, w: f64, h: f64| Rect::new(x * sx, y * sy, w * sx, h * sy);
+        let pt = |v: f64| (v * scale * 2.0).round() / 2.0;
+        let accent = Color::scheme(SchemeColor::Accent(1));
+
+        // Large coloured areas carry white or dark text, whichever reads better.
+        let accent_rgb = theme.colors.accents[0];
+        let dark_text = if b.dark {
+            theme.colors.lt1
+        } else {
+            theme.colors.dk1
+        };
+        let on_panel = if contrast([255, 255, 255], accent_rgb) >= contrast(dark_text, accent_rgb) {
+            Color::rgb(255, 255, 255)
+        } else {
+            Color::rgb(dark_text[0], dark_text[1], dark_text[2])
+        };
+
+        let title_levels = single(FontRef::Heading, pt(28.0), true, ink(), Align::Left);
+        let title = ph(
+            PhKind::Title,
+            0,
+            "Title",
+            r(54.0, 46.0, 852.0, 64.0),
+            title_levels.clone(),
+            VAlign::Top,
+        );
+        let body_ph = ph(
+            PhKind::Body,
+            1,
+            "Content",
+            r(54.0, 124.0, 852.0, 354.0),
+            body_levels(scale, ink()),
+            VAlign::Top,
+        );
+        let small = |align| single(FontRef::Body, pt(10.0), false, muted(), align);
+        let footers = vec![
+            ph(
+                PhKind::Footer,
+                11,
+                "Footer",
+                r(54.0, 500.0, 520.0, 20.0),
+                small(Align::Left),
+                VAlign::Middle,
+            ),
+            ph(
+                PhKind::Date,
+                10,
+                "Date",
+                r(590.0, 500.0, 200.0, 20.0),
+                small(Align::Right),
+                VAlign::Middle,
+            ),
+            ph(
+                PhKind::SlideNumber,
+                12,
+                "Slide Number",
+                r(806.0, 500.0, 100.0, 20.0),
+                small(Align::Right),
+                VAlign::Middle,
+            ),
+        ];
+        let bar = |x: f64, y: f64, w: f64, h: f64, color: Color| {
+            Shape::block("Accent", r(x, y, w, h), Geometry::rect(), color)
+        };
+        let accent_bar = || bar(54.0, 32.0, 40.0, 4.0, accent);
+        let titled = |kind: Layout, name: &str, type_attr: &'static str, extra: Vec<PhDef>| {
+            let mut placeholders = vec![title.clone()];
+            placeholders.extend(extra);
+            LayoutDef {
+                kind,
+                name: name.to_owned(),
+                type_attr,
+                placeholders,
+                background: None,
+                decor: vec![accent_bar()],
+                footer: true,
+                ink: ink(),
+                part: None,
+            }
+        };
+        let (left, right) = (r(54.0, 124.0, 414.0, 354.0), r(492.0, 124.0, 414.0, 354.0));
+        let head = |idx: u32, x: f64| {
+            ph(
+                PhKind::Body,
+                idx,
+                "Heading",
+                r(x, 124.0, 414.0, 30.0),
+                single(FontRef::Body, pt(16.0), true, accent, Align::Left),
+                VAlign::Bottom,
+            )
+        };
+        let body_at = |idx: u32, name: &str, frame: Rect| {
+            ph(
+                PhKind::Body,
+                idx,
+                name,
+                frame,
+                body_levels(scale, ink()),
+                VAlign::Top,
+            )
+        };
+
+        let mut layouts = Vec::new();
+
+        // Title: large text on the left, a coloured panel on the right.
+        layouts.push(LayoutDef {
+            kind: Layout::Title,
+            name: "Title".into(),
+            type_attr: "title",
+            placeholders: vec![
+                ph(
+                    PhKind::CenterTitle,
+                    0,
+                    "Title",
+                    r(54.0, 130.0, 570.0, 160.0),
+                    single(FontRef::Heading, pt(44.0), true, ink(), Align::Left),
+                    VAlign::Bottom,
+                ),
+                ph(
+                    PhKind::SubTitle,
+                    1,
+                    "Subtitle",
+                    r(54.0, 322.0, 570.0, 90.0),
+                    no_markers(single(FontRef::Body, pt(20.0), false, muted(), Align::Left)),
+                    VAlign::Top,
+                ),
+            ],
+            background: None,
+            decor: vec![
+                bar(672.0, 0.0, 288.0, 540.0, accent),
+                bar(672.0, 396.0, 288.0, 144.0, accent.darker(0.25)),
+                bar(54.0, 302.0, 56.0, 5.0, accent),
+            ],
+            footer: false,
+            ink: ink(),
+            part: None,
+        });
+
+        // Section: the whole slide in the accent colour.
+        let on_soft = on_panel.with_alpha(0.8);
+        layouts.push(LayoutDef {
+            kind: Layout::Section,
+            name: "Section".into(),
+            type_attr: "secHead",
+            placeholders: vec![
+                ph(
+                    PhKind::Title,
+                    0,
+                    "Title",
+                    r(54.0, 160.0, 780.0, 130.0),
+                    single(FontRef::Heading, pt(38.0), true, on_panel, Align::Left),
+                    VAlign::Bottom,
+                ),
+                ph(
+                    PhKind::Body,
+                    1,
+                    "Subtitle",
+                    r(54.0, 318.0, 780.0, 80.0),
+                    no_markers(single(FontRef::Body, pt(18.0), false, on_soft, Align::Left)),
+                    VAlign::Top,
+                ),
+            ],
+            background: Some(accent),
+            decor: vec![bar(54.0, 300.0, 56.0, 5.0, on_panel)],
+            footer: false,
+            ink: on_panel,
+            part: None,
+        });
+
+        layouts.push(titled(Layout::Text, "Text", "obj", vec![body_ph.clone()]));
+        layouts.push(titled(
+            Layout::TwoColumns,
+            "Two columns",
+            "twoObj",
+            vec![body_at(1, "Left", left), body_at(2, "Right", right)],
+        ));
+        layouts.push(titled(
+            Layout::Comparison,
+            "Comparison",
+            "twoTxTwoObj",
+            vec![
+                head(1, 54.0),
+                body_at(2, "Left", r(54.0, 162.0, 414.0, 316.0)),
+                head(3, 492.0),
+                body_at(4, "Right", r(492.0, 162.0, 414.0, 316.0)),
+            ],
+        ));
+
+        // Picture: text on the left, the picture over the full height on the right.
+        let mut picture = titled(
+            Layout::Picture,
+            "Picture",
+            "picTx",
+            vec![
+                body_at(1, "Content", r(54.0, 124.0, 400.0, 354.0)),
+                ph(
+                    PhKind::Picture,
+                    2,
+                    "Picture",
+                    r(492.0, 0.0, 468.0, 540.0),
+                    single(FontRef::Body, pt(14.0), false, muted(), Align::Center),
+                    VAlign::Middle,
+                ),
+            ],
+        );
+        picture.placeholders[0].frame = r(54.0, 46.0, 400.0, 64.0);
+        picture.footer = false;
+        layouts.push(picture);
+
+        // Quote: large words, the speaker below.
+        let quote_mark = {
+            let style = chars(FontRef::Heading, pt(150.0), true, accent);
+            let level = LevelStyle {
+                chars: style.clone(),
+                para: plain_para(Align::Left),
+            };
+            let mut s = Shape::new(
+                "Quotation mark",
+                r(54.0, 78.0, 140.0, 150.0),
+                ShapeKind::Text(Box::new(TextShape {
+                    text: Text {
+                        paras: vec![Para {
+                            level: 0,
+                            style: level.para.clone(),
+                            runs: vec![Run {
+                                kind: RunKind::Text,
+                                text: "\u{201C}".into(),
+                                style,
+                                link: None,
+                            }],
+                            base: other_level(scale),
+                        }],
+                        insets: [0.0; 4],
+                        fit: crate::model::Fit::Report,
+                        ..Text::empty()
+                    },
+                    ph: None,
+                    inherit_frame: false,
+                    geometry: Geometry::rect(),
+                    fill: None,
+                    line: None,
+                    shadow: false,
+                })),
+            );
+            s.decorative = true;
+            s.alt = Some(String::new());
+            s
+        };
+        let mut kicker = single(FontRef::Body, pt(13.0), true, muted(), Align::Left);
+        kicker[0].chars.upper = true;
+        kicker[0].chars.tracking = 1.0;
+        layouts.push(LayoutDef {
+            kind: Layout::Quote,
+            name: "Quote".into(),
+            type_attr: "obj",
+            placeholders: vec![
+                ph(
+                    PhKind::Title,
+                    0,
+                    "Title",
+                    r(54.0, 40.0, 852.0, 30.0),
+                    kicker,
+                    VAlign::Top,
+                ),
+                ph(
+                    PhKind::Body,
+                    1,
+                    "Quote",
+                    r(130.0, 140.0, 710.0, 210.0),
+                    no_markers(single(
+                        FontRef::Heading,
+                        pt(30.0),
+                        false,
+                        ink(),
+                        Align::Left,
+                    )),
+                    VAlign::Middle,
+                ),
+                ph(
+                    PhKind::Body,
+                    2,
+                    "Speaker",
+                    r(130.0, 366.0, 710.0, 70.0),
+                    no_markers(single(FontRef::Body, pt(16.0), false, muted(), Align::Left)),
+                    VAlign::Top,
+                ),
+            ],
+            background: None,
+            decor: vec![quote_mark],
+            footer: true,
+            ink: ink(),
+            part: None,
+        });
+
+        let object = |kind: PhKind, name: &str| {
+            ph(
+                kind,
+                1,
+                name,
+                r(54.0, 124.0, 852.0, 354.0),
+                single(FontRef::Body, pt(14.0), false, muted(), Align::Center),
+                VAlign::Middle,
+            )
+        };
+        layouts.push(titled(
+            Layout::Chart,
+            "Chart",
+            "chart",
+            vec![object(PhKind::Chart, "Chart")],
+        ));
+        layouts.push(titled(
+            Layout::Table,
+            "Table",
+            "tbl",
+            vec![object(PhKind::Table, "Table")],
+        ));
+        layouts.push(titled(
+            Layout::TitleOnly,
+            "Title only",
+            "titleOnly",
+            Vec::new(),
+        ));
+
+        // Closing: centred on the accent colour.
+        layouts.push(LayoutDef {
+            kind: Layout::Closing,
+            name: "Closing".into(),
+            type_attr: "obj",
+            placeholders: vec![
+                ph(
+                    PhKind::Title,
+                    0,
+                    "Title",
+                    r(120.0, 130.0, 720.0, 140.0),
+                    single(FontRef::Heading, pt(40.0), true, on_panel, Align::Center),
+                    VAlign::Bottom,
+                ),
+                ph(
+                    PhKind::Body,
+                    1,
+                    "Text",
+                    r(120.0, 300.0, 720.0, 150.0),
+                    no_markers(single(
+                        FontRef::Body,
+                        pt(18.0),
+                        false,
+                        on_soft,
+                        Align::Center,
+                    )),
+                    VAlign::Top,
+                ),
+            ],
+            background: Some(accent),
+            decor: vec![bar(452.0, 282.0, 56.0, 5.0, on_panel)],
+            footer: false,
+            ink: on_panel,
+            part: None,
+        });
+
+        layouts.push(LayoutDef {
+            kind: Layout::Blank,
+            name: "Blank".into(),
+            type_attr: "blank",
+            placeholders: Vec::new(),
+            background: None,
+            decor: Vec::new(),
+            footer: false,
+            ink: ink(),
+            part: None,
+        });
+
+        Self {
+            name,
+            size,
+            theme,
+            dark: b.dark,
+            title,
+            body: body_ph,
+            other: other_level(scale),
+            footers,
+            layouts,
+            tokens: Tokens {
+                margin: 54.0 * sx,
+                gap: 24.0 * sx,
+                radius: 8.0 * scale,
+                scale,
+            },
+            panel: accent,
+            on_panel,
+        }
+    }
+}
+
+/// The style of text outside placeholders.
+pub fn other_level(scale: f64) -> LevelStyle {
+    LevelStyle {
+        chars: chars(
+            FontRef::Body,
+            (18.0 * scale * 2.0).round() / 2.0,
+            false,
+            ink(),
+        ),
+        para: plain_para(Align::Left),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_theme_builds_and_reads_well() {
+        for name in THEMES {
+            let mut problems = Vec::new();
+            let spec = ThemeParts {
+                base: Some((*name).to_owned()),
+                ..ThemeParts::default()
+            };
+            let d = Design::builtin(&spec, SlideSize::default(), &mut problems);
+            assert!(problems.is_empty(), "{name}: {problems:?}");
+            // Text on the background and on coloured panels is readable.
+            let bg = d.slot(SchemeColor::Bg1);
+            assert!(contrast(d.slot(SchemeColor::Tx1), bg) >= 12.0, "{name}");
+            assert!(contrast(d.rgb_over(&muted(), bg), bg) >= 4.5, "{name}");
+            assert!(
+                contrast(d.rgb(&d.on_panel), d.rgb(&d.panel)) >= 4.5,
+                "{name}"
+            );
+            // Every purpose finds a layout.
+            for kind in [
+                Layout::Title,
+                Layout::Numbers,
+                Layout::Team,
+                Layout::Quote,
+                Layout::Closing,
+            ] {
+                assert!(d.layout(kind) < d.layouts.len());
+            }
+            assert_eq!(d.layouts[d.layout(Layout::Numbers)].kind, Layout::TitleOnly);
+            assert_eq!(d.body.levels.len(), 9);
+        }
+    }
+
+    #[test]
+    fn an_unknown_theme_is_reported_and_colours_can_be_changed() {
+        let mut problems = Vec::new();
+        let spec = ThemeParts {
+            base: Some("midnigt".into()),
+            ..ThemeParts::default()
+        };
+        Design::builtin(&spec, SlideSize::default(), &mut problems);
+        assert_eq!(
+            problems[0].hint.as_deref(),
+            Some("did you mean \"midnight\"?")
+        );
+
+        let mut problems = Vec::new();
+        let mut spec = ThemeParts::default();
+        spec.colors.accent1 = Some(crate::values::Paint(Color::rgb(0xFF, 0xEE, 0x00)));
+        spec.colors.accent2 = Some(crate::values::Paint(Color::scheme(SchemeColor::Tx1)));
+        let d = Design::builtin(&spec, SlideSize::default(), &mut problems);
+        assert_eq!(d.theme.colors.accents[0], [0xFF, 0xEE, 0x00]);
+        // Yellow needs dark text.
+        assert_ne!(d.on_panel, Color::rgb(255, 255, 255));
+        assert_eq!(problems.len(), 1);
+    }
+
+    #[test]
+    fn layouts_scale_with_the_slide() {
+        let mut problems = Vec::new();
+        let size = SlideSize {
+            width: 720.0,
+            height: 540.0,
+        };
+        let d = Design::builtin(&ThemeParts::default(), size, &mut problems);
+        assert!(d.content().right() <= 720.0 - d.tokens.margin + 0.01);
+        for l in &d.layouts {
+            for p in &l.placeholders {
+                assert!(
+                    p.frame.right() <= 720.01 && p.frame.bottom() <= 540.01,
+                    "{}",
+                    l.name
+                );
+            }
+        }
+    }
+}

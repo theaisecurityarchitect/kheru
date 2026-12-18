@@ -1,0 +1,1597 @@
+//! The model: what a presentation written in JSON may contain.
+//!
+//! Words that mean the same as in Medu, the sibling project for typeset
+//! documents, are spelled the same: `type`, `text`, `content`, `items`,
+//! `size`, `weight`, `italic`, `color`, `fill`, `stroke`, `align`, `list`,
+//! `enum`, `strong`, `emph`, `link` with `to`, and so on.
+
+use serde_json::{Map, Value, json};
+
+use crate::decode::{Cx, Decode, Defs, Object, decode_map, object, object_body, suggest, words};
+use crate::values::{Dim, Factor, FillSpec, Length, OneOrMany, Paint, StrokeSpec, Weight};
+
+words! {
+    /// Horizontal alignment.
+    pub enum Align { Left = "left", Center = "center", Right = "right", Justify = "justify" }
+}
+
+words! {
+    /// Vertical alignment.
+    pub enum VAlign { Top = "top", Middle = "middle", Bottom = "bottom" }
+}
+
+words! {
+    /// A change of letter case.
+    pub enum Case { None = "none", Upper = "upper" }
+}
+
+words! {
+    /// The base direction of text.
+    pub enum Dir { Ltr = "ltr", Rtl = "rtl" }
+}
+
+object! {
+    /// Properties of text. Set on an element they apply to all text inside it.
+    pub struct TextStyle {
+        /// The font family. "heading" and "body" name the fonts of the theme.
+        pub font: Option<String>,
+        /// The font size.
+        pub size: Option<Length>,
+        /// The font weight.
+        pub weight: Option<Weight>,
+        /// Whether the text is italic.
+        pub italic: Option<bool>,
+        /// The text colour.
+        pub color: Option<Paint>,
+        /// A line under the text.
+        pub underline: Option<bool>,
+        /// A line through the text.
+        pub strike: Option<bool>,
+        /// A background colour behind the text.
+        pub highlight: Option<Paint>,
+        /// Extra space between characters.
+        pub tracking: Option<Length>,
+        /// A change of letter case.
+        pub case: Option<Case>,
+        /// Whether lowercase letters are set as small capitals.
+        pub smallcaps: Option<bool>,
+        /// The language as a code such as "en" or "de-DE". It selects the spelling check.
+        pub lang: Option<String>,
+        /// The alignment of the text.
+        pub align: Option<Align>,
+        /// The space between lines as a factor of the usual: 1 is single spacing.
+        pub leading: Option<Factor>,
+        /// The base direction of text.
+        pub dir: Option<Dir>,
+    }
+}
+
+impl TextStyle {
+    /// This style with `over` on top: what `over` sets wins.
+    pub fn merged(&self, over: &Self) -> Self {
+        Self {
+            font: over.font.clone().or_else(|| self.font.clone()),
+            size: over.size.or(self.size),
+            weight: over.weight.or(self.weight),
+            italic: over.italic.or(self.italic),
+            color: over.color.or(self.color),
+            underline: over.underline.or(self.underline),
+            strike: over.strike.or(self.strike),
+            highlight: over.highlight.or(self.highlight),
+            tracking: over.tracking.or(self.tracking),
+            case: over.case.or(self.case),
+            smallcaps: over.smallcaps.or(self.smallcaps),
+            lang: over.lang.clone().or_else(|| self.lang.clone()),
+            align: over.align.or(self.align),
+            leading: over.leading.or(self.leading),
+            dir: over.dir.or(self.dir),
+        }
+    }
+}
+
+/// The element names of styled runs of text.
+pub const SPAN_KINDS: &[&str] = &[
+    "span",
+    "strong",
+    "emph",
+    "underline",
+    "strike",
+    "highlight",
+    "sub",
+    "super",
+    "code",
+];
+
+/// The element names that may stand inside a line of text.
+pub const INLINE_KINDS: &[&str] = &[
+    "span",
+    "strong",
+    "emph",
+    "underline",
+    "strike",
+    "highlight",
+    "sub",
+    "super",
+    "code",
+    "link",
+    "linebreak",
+    "slide_number",
+];
+
+/// A piece of a line of text.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Span {
+    /// Plain text.
+    Text(String),
+    /// Text with its own style.
+    Styled(Box<Styled>),
+    /// A link.
+    Link(Box<Link>),
+    /// A forced line break.
+    Break,
+    /// The number of the slide.
+    SlideNumber,
+}
+
+/// A line of text made of runs.
+///
+/// In JSON: a string, an element such as `{"type": "strong", "text": "..."}`,
+/// or an array of these.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Inline(pub Vec<Span>);
+
+impl Inline {
+    /// Plain text.
+    pub fn plain(text: &str) -> Self {
+        Self(vec![Span::Text(text.to_owned())])
+    }
+
+    /// Whether there is no text at all.
+    pub fn is_empty(&self) -> bool {
+        self.0.iter().all(|s| match s {
+            Span::Text(t) => t.is_empty(),
+            Span::Styled(s) => s.text.is_empty(),
+            Span::Link(l) => l.text.is_empty() && l.to.is_empty(),
+            Span::Break => true,
+            Span::SlideNumber => false,
+        })
+    }
+
+    /// The text without any styling.
+    pub fn to_plain(&self) -> String {
+        let mut out = String::new();
+        self.push_plain(&mut out);
+        out
+    }
+
+    fn push_plain(&self, out: &mut String) {
+        for s in &self.0 {
+            match s {
+                Span::Text(t) => out.push_str(t),
+                Span::Styled(s) => s.text.push_plain(out),
+                Span::Link(l) => {
+                    if l.text.is_empty() {
+                        out.push_str(&l.to);
+                    } else {
+                        l.text.push_plain(out);
+                    }
+                }
+                Span::Break => out.push(' '),
+                Span::SlideNumber => out.push('#'),
+            }
+        }
+    }
+}
+
+object! {
+    /// A run of text with its own style. The element names strong, emph,
+    /// underline, strike, highlight, sub, super and code are spans with a
+    /// preset style.
+    pub struct Styled {
+        /// The text.
+        pub text: Inline,
+        /// Set by the element name.
+        pub kind: String,
+    }
+    flatten(style: TextStyle)
+}
+
+object! {
+    /// A link to a web address or to another slide.
+    pub struct Link {
+        /// The target: a web or mail address, or a slide: "#3" for the third
+        /// slide, "#next", "#previous", "#first" or "#last".
+        pub to: String,
+        /// The text shown. The target itself by default.
+        pub text: Inline,
+        /// Text shown while the pointer rests on the link.
+        pub tooltip: Option<String>,
+    }
+    flatten(style: TextStyle)
+    required(to)
+}
+
+fn decode_inline_into(v: &Value, cx: &mut Cx, out: &mut Vec<Span>) {
+    match v {
+        Value::String(s) => out.push(Span::Text(s.clone())),
+        Value::Number(n) => out.push(Span::Text(n.to_string())),
+        Value::Array(items) => {
+            for (i, item) in items.iter().enumerate() {
+                cx.index(i, |cx| decode_inline_into(item, cx, out));
+            }
+        }
+        Value::Object(m) => {
+            let Some(tag) = tag_of(m, cx, INLINE_KINDS) else {
+                return;
+            };
+            let span = cx.nested(|cx| {
+                Some(match tag {
+                    "linebreak" => {
+                        only_type(m, cx);
+                        Span::Break
+                    }
+                    "slide_number" => {
+                        only_type(m, cx);
+                        Span::SlideNumber
+                    }
+                    "link" => Span::Link(Box::new(decode_map(m, cx, &["type"]))),
+                    kind => {
+                        let mut s: Styled = decode_map(m, cx, &["type", "kind"]);
+                        s.kind = kind.to_owned();
+                        Span::Styled(Box::new(s))
+                    }
+                })
+            });
+            out.extend(span);
+        }
+        Value::Null => {}
+        Value::Bool(_) => cx.expected("text", v),
+    }
+}
+
+fn only_type(m: &Map<String, Value>, cx: &mut Cx) {
+    for k in m.keys().filter(|k| *k != "type") {
+        cx.key(k, |cx| {
+            cx.error(format!("\"{k}\" is not a property of this element"), None)
+        });
+    }
+}
+
+/// Reads the `type` of an element and checks it against what is allowed here.
+fn tag_of<'a>(m: &'a Map<String, Value>, cx: &mut Cx, allowed: &[&str]) -> Option<&'a str> {
+    match m.get("type") {
+        Some(Value::String(t)) if allowed.contains(&t.as_str()) => Some(t),
+        Some(Value::String(t)) => {
+            let known = ELEMENT_KINDS.contains(&t.as_str()) || INLINE_KINDS.contains(&t.as_str());
+            cx.key("type", |cx| {
+                if known {
+                    cx.error(
+                        format!("a \"{t}\" element cannot be used here"),
+                        suggest(t, allowed),
+                    );
+                } else {
+                    let mut all: Vec<&str> = allowed.to_vec();
+                    all.extend(ELEMENT_KINDS.iter().filter(|k| !allowed.contains(k)));
+                    let hint = crate::decode::closest(t, all.iter().copied())
+                        .map(|c| format!("did you mean \"{c}\"?"))
+                        .or_else(|| suggest(t, allowed));
+                    cx.error(format!("\"{t}\" is not a type of element"), hint);
+                }
+            });
+            None
+        }
+        Some(other) => {
+            cx.key("type", |cx| {
+                cx.expected("the name of an element type", other)
+            });
+            None
+        }
+        None => {
+            cx.error("the element has no \"type\"", suggest("", allowed));
+            None
+        }
+    }
+}
+
+impl Decode for Inline {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        let mut out = Vec::new();
+        decode_inline_into(v, cx, &mut out);
+        Some(Self(out))
+    }
+    fn schema(defs: &mut Defs) -> Value {
+        defs.named("Inline", |defs| {
+            let mut options = vec![json!({ "type": "string" }), json!({ "type": "number" })];
+            for kind in SPAN_KINDS {
+                options.push(tagged_schema::<Styled>(defs, kind, &["kind"]));
+            }
+            options.push(tagged_schema::<Link>(defs, "link", &[]));
+            options.push(json!({ "type": "object", "properties": { "type": { "enum": ["linebreak", "slide_number"] } }, "required": ["type"], "additionalProperties": false }));
+            options.push(json!({ "type": "array", "items": { "$ref": "#/$defs/Inline" } }));
+            json!({
+                "description": "A line of text: a string, a styled run such as {\"type\": \"strong\", \"text\": \"...\"}, a link, or an array of these.",
+                "anyOf": options
+            })
+        })
+    }
+}
+
+/// The schema of an object type used under a `type` tag.
+fn tagged_schema<T: Object>(defs: &mut Defs, tag: &str, hide: &[&str]) -> Value {
+    let mut body = object_body::<T>(defs);
+    if let Some(Value::Object(props)) = body.get_mut("properties") {
+        for h in hide {
+            props.remove(*h);
+        }
+        props.insert("type".into(), json!({ "const": tag }));
+    }
+    let mut required = vec![json!("type")];
+    required.extend(T::REQUIRED.iter().map(|r| json!(r)));
+    body.insert("required".into(), Value::Array(required));
+    Value::Object(body)
+}
+
+object! {
+    /// A paragraph of text.
+    pub struct Par {
+        /// The text.
+        pub text: Inline,
+    }
+    flatten(style: TextStyle)
+}
+
+object! {
+    /// A heading inside the body of a slide.
+    pub struct Heading {
+        /// The text of the heading.
+        pub text: Inline,
+        /// The level, 1 for the top.
+        pub level: u8 = 1,
+    }
+    flatten(style: TextStyle)
+}
+
+object! {
+    /// A bulleted list.
+    pub struct List {
+        /// The items. An item may hold further lists.
+        pub items: Vec<Content>,
+        /// The marker, one character such as "•" or "–". The theme's by default.
+        pub marker: Option<String>,
+    }
+    flatten(style: TextStyle)
+}
+
+words! {
+    /// A numbering pattern.
+    pub enum Numbering {
+        Arabic = "1.",
+        ArabicParen = "1)",
+        LowerAlpha = "a.",
+        LowerAlphaParen = "a)",
+        UpperAlpha = "A.",
+        LowerRoman = "i.",
+        UpperRoman = "I.",
+    }
+}
+
+impl Numbering {
+    /// The name of the scheme in DrawingML.
+    pub fn scheme(self) -> &'static str {
+        match self {
+            Self::Arabic => "arabicPeriod",
+            Self::ArabicParen => "arabicParenR",
+            Self::LowerAlpha => "alphaLcPeriod",
+            Self::LowerAlphaParen => "alphaLcParenR",
+            Self::UpperAlpha => "alphaUcPeriod",
+            Self::LowerRoman => "romanLcPeriod",
+            Self::UpperRoman => "romanUcPeriod",
+        }
+    }
+}
+
+object! {
+    /// A numbered list.
+    pub struct Enum {
+        /// The items. An item may hold further lists.
+        pub items: Vec<Content>,
+        /// The numbering pattern: "1.", "1)", "a.", "a)", "A.", "i." or "I.".
+        pub numbering: Numbering,
+        /// The number of the first item.
+        pub start: u32 = 1,
+    }
+    flatten(style: TextStyle)
+}
+
+object! {
+    /// Where an element sits. Without these the layout decides.
+    pub struct Place {
+        /// The left edge, from the left edge of the slide.
+        pub x: Option<Dim>,
+        /// The top edge, from the top of the slide.
+        pub y: Option<Dim>,
+        /// The width.
+        pub width: Option<Dim>,
+        /// The height.
+        pub height: Option<Dim>,
+        /// A place on the grid of the slide's content area, which has 12
+        /// columns and 6 rows: [column, row, columns, rows], counting from 1.
+        pub area: Option<Vec<u8>>,
+        /// Clockwise rotation in degrees.
+        pub rotate: Option<f64>,
+        /// A name for the element, shown in PowerPoint's selection pane.
+        pub name: Option<String>,
+    }
+}
+
+impl Place {
+    /// Whether the element is placed by hand instead of by the layout.
+    pub fn is_explicit(&self) -> bool {
+        self.area.is_some() || self.x.is_some() || self.y.is_some()
+    }
+}
+
+words! {
+    /// What happens when text does not fit its box.
+    pub enum Fit {
+        /// The text is made smaller, down to the smallest size allowed.
+        Shrink = "shrink",
+        /// The text stays as it is; a warning says that it does not fit.
+        Report = "report",
+        /// The box grows downwards with the text.
+        Grow = "grow",
+    }
+}
+
+object! {
+    /// A box of text placed on the slide.
+    pub struct TextBox {
+        /// What is inside.
+        pub content: Content,
+        /// The background.
+        pub fill: Option<FillSpec>,
+        /// The border.
+        pub stroke: Option<StrokeSpec>,
+        /// How round the corners are.
+        pub radius: Option<Length>,
+        /// The space between the edge and the text.
+        pub inset: Option<Length>,
+        /// The vertical position of the text in the box.
+        pub valign: Option<VAlign>,
+        /// What happens when the text does not fit.
+        pub fit: Option<Fit>,
+        /// The number of columns the text flows through.
+        pub columns: Option<u8>,
+        /// Whether the box casts a soft shadow.
+        pub shadow: bool,
+    }
+    flatten(place: Place, style: TextStyle)
+}
+
+object! {
+    /// A preset shape, optionally with text inside.
+    pub struct ShapeEl {
+        /// The shape: "rect", "rounded", "ellipse", "triangle", "diamond",
+        /// "arrow_right", "chevron", "star", "hexagon", "cloud", "callout",
+        /// or any preset name of DrawingML such as "flowChartDecision".
+        pub shape: String = "rect".to_owned(),
+        /// Text inside the shape.
+        pub content: Content,
+        /// The fill. The theme's first accent colour by default.
+        pub fill: Option<FillSpec>,
+        /// The outline. None by default.
+        pub stroke: Option<StrokeSpec>,
+        /// How round the corners of a rounded shape are.
+        pub radius: Option<Length>,
+        /// The space between the edge and the text.
+        pub inset: Option<Length>,
+        /// The vertical position of the text.
+        pub valign: Option<VAlign>,
+        /// Whether the shape casts a soft shadow.
+        pub shadow: bool,
+        /// A description for people who cannot see the shape.
+        pub alt: Option<String>,
+    }
+    flatten(place: Place, style: TextStyle)
+}
+
+words! {
+    /// The end of a line.
+    pub enum Arrow { None = "none", Arrow = "arrow", Triangle = "triangle", Circle = "circle", Diamond = "diamond" }
+}
+
+object! {
+    /// A straight line or arrow between two points of the slide.
+    pub struct LineEl {
+        /// Where the line starts: [x, y].
+        pub from: Vec<Dim>,
+        /// Where the line ends: [x, y].
+        pub to: Vec<Dim>,
+        /// The colour, width and pattern.
+        pub stroke: Option<StrokeSpec>,
+        /// What the start looks like.
+        pub start: Arrow,
+        /// What the end looks like.
+        pub end: Arrow,
+        /// A name for the element, shown in PowerPoint's selection pane.
+        pub name: Option<String>,
+    }
+    required(from, to)
+}
+
+words! {
+    /// How a picture fills its frame.
+    pub enum PictureFit {
+        /// The whole picture is shown; the frame may stay partly empty.
+        Contain = "contain",
+        /// The frame is filled; the picture is cropped at the edges.
+        Cover = "cover",
+        /// The picture is stretched to the frame.
+        Stretch = "stretch",
+    }
+}
+
+words! {
+    /// The outline a picture is cut to.
+    pub enum Mask { None = "none", Rounded = "rounded", Circle = "circle" }
+}
+
+object! {
+    /// A picture. The file is handed over by the caller under a name.
+    pub struct Picture {
+        /// The name of the picture among the files handed over, or a
+        /// `data:` address holding a PNG, JPEG, GIF or SVG.
+        pub src: String,
+        /// A description for people who cannot see the picture. Give "" for
+        /// a picture that is only decoration.
+        pub alt: Option<String>,
+        /// How the picture fills its frame.
+        pub fit: PictureFit,
+        /// The outline the picture is cut to.
+        pub mask: Mask,
+        /// How opaque the picture is, from 0 to 1.
+        pub opacity: Option<f64>,
+        /// A border.
+        pub stroke: Option<StrokeSpec>,
+        /// Whether the picture casts a soft shadow.
+        pub shadow: bool,
+        /// A caption below the picture.
+        pub caption: Inline,
+    }
+    flatten(place: Place)
+    required(src)
+}
+
+object! {
+    /// A cell of a table with its own settings. A cell without settings is
+    /// written as its text alone.
+    pub struct Cell {
+        /// What is inside.
+        pub content: Content,
+        /// How many columns the cell covers.
+        pub colspan: u32 = 1,
+        /// How many rows the cell covers.
+        pub rowspan: u32 = 1,
+        /// The background.
+        pub fill: Option<FillSpec>,
+        /// The vertical position of the text.
+        pub valign: Option<VAlign>,
+    }
+    flatten(style: TextStyle)
+}
+
+/// A cell: its text alone, or `{"type": "cell", ...}` with settings.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CellSpec(pub Cell);
+
+impl Decode for CellSpec {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        if let Value::Object(m) = v
+            && m.get("type").and_then(Value::as_str) == Some("cell")
+        {
+            return cx.nested(|cx| Some(Self(decode_map(m, cx, &["type"]))));
+        }
+        Content::decode(v, cx).map(|content| {
+            Self(Cell {
+                content,
+                ..Cell::default()
+            })
+        })
+    }
+    fn schema(defs: &mut Defs) -> Value {
+        let content = Content::schema(defs);
+        defs.named("Cell", |defs| {
+            json!({
+                "description": "A cell: its text alone, or {\"type\": \"cell\", ...} with settings.",
+                "anyOf": [content, tagged_schema::<Cell>(defs, "cell", &[])]
+            })
+        })
+    }
+}
+
+words! {
+    /// The look of a table.
+    pub enum TableStyle {
+        /// A strong header and thin lines between rows.
+        Lines = "lines",
+        /// A strong header and rows that alternate in shade.
+        Striped = "striped",
+        /// Lines around every cell.
+        Grid = "grid",
+        /// No lines and no shading.
+        Plain = "plain",
+    }
+}
+
+object! {
+    /// A table that stays editable in PowerPoint.
+    pub struct TableEl {
+        /// The columns: their number, or the relative width of each.
+        pub columns: OneOrMany<f64>,
+        /// Rows at the top that name the columns.
+        pub header: Vec<Vec<CellSpec>>,
+        /// The rows of the body. Each row is an array of cells.
+        pub rows: Vec<Vec<CellSpec>>,
+        /// Rows at the bottom, set off like totals.
+        pub footer: Vec<Vec<CellSpec>>,
+        /// The look.
+        pub look: TableStyle,
+        /// The alignment of each column, in order. The last one applies to
+        /// further columns. Numbers are best aligned right.
+        pub column_align: Vec<Align>,
+        /// Whether the first column is emphasised.
+        pub first_column: bool,
+        /// A description for people who cannot see the table.
+        pub alt: Option<String>,
+    }
+    flatten(place: Place, style: TextStyle)
+}
+
+words! {
+    /// The kind of a chart.
+    pub enum ChartKind {
+        /// Vertical bars.
+        Column = "column",
+        /// Horizontal bars.
+        Bar = "bar",
+        /// Lines.
+        Line = "line",
+        /// Filled areas.
+        Area = "area",
+        /// A pie.
+        Pie = "pie",
+        /// A ring.
+        Doughnut = "doughnut",
+        /// Points by x and y.
+        Scatter = "scatter",
+        /// Bubbles by x, y and size.
+        Bubble = "bubble",
+        /// A radar (spider) chart.
+        Radar = "radar",
+    }
+}
+
+words! {
+    /// How series share the space.
+    pub enum Stacking {
+        /// Side by side.
+        None = "none",
+        /// On top of each other.
+        Stacked = "stacked",
+        /// On top of each other as shares of 100 percent.
+        Percent = "percent",
+    }
+}
+
+words! {
+    /// Where the legend sits.
+    pub enum LegendPos { Auto = "auto", Bottom = "bottom", Top = "top", Left = "left", Right = "right", None = "none" }
+}
+
+words! {
+    /// Which value axis a series uses.
+    pub enum AxisChoice { Primary = "primary", Secondary = "secondary" }
+}
+
+words! {
+    /// Where the label of a point sits.
+    pub enum LabelPos { Auto = "auto", Outside = "outside", Inside = "inside", Center = "center", Above = "above", Below = "below" }
+}
+
+object! {
+    /// Labels on the points of a chart.
+    pub struct LabelSpec {
+        /// Whether the value is shown.
+        pub value: bool = true,
+        /// Whether the category is shown.
+        pub category: bool,
+        /// Whether the share of the whole is shown, in pies and rings.
+        pub percent: bool,
+        /// Where the label sits.
+        pub position: LabelPos,
+        /// A number format such as "0.0", "#,##0" or "0%".
+        pub format: Option<String>,
+    }
+}
+
+/// Labels: `true` for the values, `false` for none, or an object.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Labels(pub Option<LabelSpec>);
+
+impl Decode for Labels {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        match v {
+            Value::Bool(false) => Some(Self(None)),
+            Value::Bool(true) => Some(Self(Some(LabelSpec::default()))),
+            other => LabelSpec::decode(other, cx).map(|l| Self(Some(l))),
+        }
+    }
+    fn schema(defs: &mut Defs) -> Value {
+        json!({ "anyOf": [{ "type": "boolean" }, LabelSpec::schema(defs)] })
+    }
+}
+
+object! {
+    /// One series of a chart.
+    pub struct SeriesSpec {
+        /// The name, shown in the legend.
+        pub name: String,
+        /// The values, one per category; null leaves a gap. In scatter and
+        /// bubble charts these are the y values.
+        pub values: Vec<Option<f64>>,
+        /// The x values of a scatter or bubble chart.
+        pub x: Vec<Option<f64>>,
+        /// The sizes of the bubbles of a bubble chart.
+        pub sizes: Vec<Option<f64>>,
+        /// The colour. By default the colours of the theme in order.
+        pub color: Option<Paint>,
+        /// Colours of single points, in order; null keeps the series colour.
+        pub colors: Vec<Option<Paint>>,
+        /// Draws this series differently from the chart: "line", "column" or
+        /// "area", to combine kinds.
+        pub kind: Option<ChartKind>,
+        /// The value axis the series uses.
+        pub axis: AxisChoice,
+        /// Labels on this series.
+        pub labels: Option<Labels>,
+        /// The pattern of the line.
+        pub dash: Option<crate::values::Dash>,
+        /// A trend line: "linear", "exponential", "logarithmic" or "moving_average".
+        pub trendline: Option<Trend>,
+    }
+    required(values)
+}
+
+words! {
+    /// The kind of a trend line.
+    pub enum Trend { Linear = "linear", Exponential = "exponential", Logarithmic = "logarithmic", MovingAverage = "moving_average" }
+}
+
+object! {
+    /// An axis of a chart.
+    pub struct AxisSpec {
+        /// The title.
+        pub title: Option<String>,
+        /// The lowest value shown.
+        pub min: Option<f64>,
+        /// The highest value shown.
+        pub max: Option<f64>,
+        /// The distance between labelled values.
+        pub step: Option<f64>,
+        /// A number format such as "#,##0", "0.0" or "0%".
+        pub format: Option<String>,
+        /// Whether grid lines are drawn. By default for values only.
+        pub gridlines: Option<bool>,
+        /// Whether the axis is left out.
+        pub hidden: bool,
+        /// Whether the axis runs the other way.
+        pub reversed: bool,
+        /// A logarithmic scale with this base.
+        pub log: Option<f64>,
+    }
+}
+
+object! {
+    /// A chart that stays editable in PowerPoint: its data travels with it.
+    pub struct ChartEl {
+        /// The kind: "column" (vertical bars), "bar" (horizontal bars),
+        /// "line", "area", "pie", "doughnut", "scatter", "bubble" or "radar".
+        pub kind: ChartKind,
+        /// A title inside the chart. Usually the slide title says it better.
+        pub title: Option<String>,
+        /// The categories along the axis, or the slices of a pie.
+        pub categories: Vec<String>,
+        /// The series of data.
+        pub series: Vec<SeriesSpec>,
+        /// How series share the space.
+        pub stacking: Stacking,
+        /// Where the legend sits. By default at the bottom when there is
+        /// more than one series, and none otherwise.
+        pub legend: LegendPos,
+        /// Labels on the points.
+        pub labels: Labels,
+        /// The horizontal axis: the categories, or the values of a "bar"
+        /// chart, or the x values of a scatter or bubble chart.
+        pub x_axis: AxisSpec,
+        /// The vertical axis: the values, or the categories of a "bar" chart.
+        pub y_axis: AxisSpec,
+        /// The second value axis, for series with "axis": "secondary".
+        pub y2_axis: AxisSpec,
+        /// Whether lines are curved.
+        pub smooth: bool,
+        /// Whether points carry markers. By default on lines with few points.
+        pub markers: Option<bool>,
+        /// The gap between groups of bars in percent of a bar's width.
+        pub gap: Option<u16>,
+        /// The size of the hole of a doughnut in percent, 10 to 90.
+        pub hole: Option<u8>,
+        /// Whether a radar chart is filled.
+        pub filled: bool,
+        /// The colours of the series in order, instead of the theme's.
+        pub colors: Vec<Paint>,
+        /// A number format for values, used by the value axis and the labels
+        /// unless they set their own.
+        pub format: Option<String>,
+        /// A description for people who cannot see the chart. By default
+        /// the title and the names of the series.
+        pub alt: Option<String>,
+    }
+    flatten(place: Place)
+    required(series)
+}
+
+words! {
+    /// The direction of a change.
+    pub enum Trending { None = "none", Up = "up", Down = "down", Flat = "flat" }
+}
+
+object! {
+    /// One figure of a row of key figures.
+    pub struct NumberItem {
+        /// The figure itself, as it should be read: "4.2 M€", "38 %".
+        pub value: String,
+        /// What the figure is.
+        pub label: Inline,
+        /// A line of detail, such as the change since last year.
+        pub detail: Inline,
+        /// Whether the detail is good or bad news; it colours the detail.
+        pub state: State,
+        /// The direction of the change; it puts an arrow before the detail.
+        pub trend: Trending,
+        /// The colour of the figure. The accent colour by default.
+        pub color: Option<Paint>,
+    }
+    required(value)
+}
+
+object! {
+    /// A row of key figures, large and easy to read.
+    pub struct Numbers {
+        /// The figures, up to six.
+        pub items: Vec<NumberItem>,
+        /// Whether each figure stands on a card.
+        pub cards: bool = true,
+    }
+    flatten(place: Place)
+    required(items)
+}
+
+words! {
+    /// A state: how something is going.
+    pub enum State {
+        /// No statement.
+        Neutral = "neutral",
+        /// On track.
+        Good = "good",
+        /// Needs attention.
+        Warning = "warning",
+        /// In trouble.
+        Bad = "bad",
+        /// Finished.
+        Done = "done",
+        /// Being worked on.
+        Active = "active",
+        /// Not started.
+        Planned = "planned",
+    }
+}
+
+object! {
+    /// A step on a timeline.
+    pub struct TimelineItem {
+        /// When: a date, a quarter, a phase.
+        pub when: Inline,
+        /// What happens.
+        pub title: Inline,
+        /// A sentence of detail.
+        pub text: Inline,
+        /// Whether the step is done, active or planned.
+        pub state: State,
+    }
+}
+
+object! {
+    /// A timeline: steps in order along a line.
+    pub struct Timeline {
+        /// The steps, up to eight.
+        pub items: Vec<TimelineItem>,
+    }
+    flatten(place: Place)
+    required(items)
+}
+
+object! {
+    /// A line of a status overview.
+    pub struct StatusItem {
+        /// What is reported on, such as "Budget" or "Schedule".
+        pub label: Inline,
+        /// How it is going.
+        pub state: State,
+        /// A sentence of explanation.
+        pub text: Inline,
+        /// A short word shown in the state's badge. By default the state itself.
+        pub badge: Option<String>,
+    }
+}
+
+object! {
+    /// A status overview: one line per topic with a coloured badge.
+    pub struct Status {
+        /// The lines, up to ten.
+        pub items: Vec<StatusItem>,
+    }
+    flatten(place: Place)
+    required(items)
+}
+
+object! {
+    /// A card: a small box with a title and text, optionally a picture.
+    pub struct Card {
+        /// The title.
+        pub title: Inline,
+        /// The text.
+        pub text: Content,
+        /// A picture at the top of the card.
+        pub picture: Option<Picture>,
+        /// A short line above the title, such as a number or a category.
+        pub kicker: Inline,
+    }
+}
+
+object! {
+    /// Cards side by side, wrapped into rows.
+    pub struct Cards {
+        /// The cards, up to twelve.
+        pub items: Vec<Card>,
+        /// How many cards stand in a row. Chosen by their number by default.
+        pub columns: Option<u8>,
+    }
+    flatten(place: Place)
+    required(items)
+}
+
+object! {
+    /// A person.
+    pub struct Member {
+        /// The name.
+        pub name: Inline,
+        /// The role.
+        pub role: Inline,
+        /// A sentence about the person.
+        pub text: Inline,
+        /// A portrait, shown as a circle.
+        pub picture: Option<Picture>,
+    }
+}
+
+object! {
+    /// People side by side.
+    pub struct Team {
+        /// The people, up to twelve.
+        pub items: Vec<Member>,
+        /// How many people stand in a row.
+        pub columns: Option<u8>,
+    }
+    flatten(place: Place)
+    required(items)
+}
+
+object! {
+    /// A quotation.
+    pub struct Quote {
+        /// What was said.
+        pub text: Inline,
+        /// Who said it.
+        pub by: Inline,
+        /// Who that is: a role or a company.
+        pub role: Inline,
+    }
+    flatten(place: Place)
+    required(text)
+}
+
+object! {
+    /// Content side by side in columns.
+    pub struct Columns {
+        /// The content of each column, up to six.
+        pub columns: Vec<Content>,
+        /// The relative width of each column. Equal by default.
+        pub widths: Vec<f64>,
+        /// The gap between columns.
+        pub gap: Option<Length>,
+    }
+    flatten(place: Place)
+    required(columns)
+}
+
+/// The element names that stand for an object on the slide.
+pub const ELEMENT_KINDS: &[&str] = &[
+    "paragraph",
+    "heading",
+    "list",
+    "enum",
+    "text",
+    "picture",
+    "image",
+    "table",
+    "chart",
+    "shape",
+    "line",
+    "numbers",
+    "timeline",
+    "status",
+    "cards",
+    "team",
+    "quote",
+    "columns",
+];
+
+/// An element of a slide.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Block {
+    /// A paragraph.
+    Par(Par),
+    /// A heading.
+    Heading(Heading),
+    /// A bulleted list.
+    List(List),
+    /// A numbered list.
+    Enum(Enum),
+    /// A box of text.
+    Text(Box<TextBox>),
+    /// A picture.
+    Picture(Box<Picture>),
+    /// A table.
+    Table(Box<TableEl>),
+    /// A chart.
+    Chart(Box<ChartEl>),
+    /// A shape.
+    Shape(Box<ShapeEl>),
+    /// A line.
+    Line(Box<LineEl>),
+    /// Key figures.
+    Numbers(Box<Numbers>),
+    /// A timeline.
+    Timeline(Box<Timeline>),
+    /// A status overview.
+    Status(Box<Status>),
+    /// Cards.
+    Cards(Box<Cards>),
+    /// People.
+    Team(Box<Team>),
+    /// A quotation.
+    Quote(Box<Quote>),
+    /// Columns.
+    Columns(Box<Columns>),
+}
+
+impl Block {
+    /// Whether the block is text that flows with its neighbours in one box.
+    pub fn is_text(&self) -> bool {
+        matches!(
+            self,
+            Self::Par(_) | Self::Heading(_) | Self::List(_) | Self::Enum(_)
+        )
+    }
+
+    /// The placement of an element that can be placed.
+    pub fn place(&self) -> Option<&Place> {
+        Some(match self {
+            Self::Text(e) => &e.place,
+            Self::Picture(e) => &e.place,
+            Self::Table(e) => &e.place,
+            Self::Chart(e) => &e.place,
+            Self::Shape(e) => &e.place,
+            Self::Numbers(e) => &e.place,
+            Self::Timeline(e) => &e.place,
+            Self::Status(e) => &e.place,
+            Self::Cards(e) => &e.place,
+            Self::Team(e) => &e.place,
+            Self::Quote(e) => &e.place,
+            Self::Columns(e) => &e.place,
+            Self::Par(_) | Self::Heading(_) | Self::List(_) | Self::Enum(_) | Self::Line(_) => {
+                return None;
+            }
+        })
+    }
+
+    fn decode_tagged(m: &Map<String, Value>, cx: &mut Cx) -> Option<Self> {
+        let mut allowed: Vec<&str> = ELEMENT_KINDS.to_vec();
+        allowed.extend(INLINE_KINDS);
+        let tag = tag_of(m, cx, &allowed)?;
+        if INLINE_KINDS.contains(&tag) {
+            // A lone run of text is a paragraph of its own.
+            let mut out = Vec::new();
+            decode_inline_into(&Value::Object(m.clone()), cx, &mut out);
+            return Some(Self::Par(Par {
+                text: Inline(out),
+                ..Par::default()
+            }));
+        }
+        cx.nested(|cx| {
+            let t = &["type"];
+            Some(match tag {
+                "paragraph" => Self::Par(decode_map(m, cx, t)),
+                "heading" => Self::Heading(decode_map(m, cx, t)),
+                "list" => Self::List(decode_map(m, cx, t)),
+                "enum" => Self::Enum(decode_map(m, cx, t)),
+                "text" => Self::Text(Box::new(decode_map(m, cx, t))),
+                "picture" | "image" => Self::Picture(Box::new(decode_map(m, cx, t))),
+                "table" => Self::Table(Box::new(decode_map(m, cx, t))),
+                "chart" => Self::Chart(Box::new(decode_map(m, cx, t))),
+                "shape" => Self::Shape(Box::new(decode_map(m, cx, t))),
+                "line" => Self::Line(Box::new(decode_map(m, cx, t))),
+                "numbers" => Self::Numbers(Box::new(decode_map(m, cx, t))),
+                "timeline" => Self::Timeline(Box::new(decode_map(m, cx, t))),
+                "status" => Self::Status(Box::new(decode_map(m, cx, t))),
+                "cards" => Self::Cards(Box::new(decode_map(m, cx, t))),
+                "team" => Self::Team(Box::new(decode_map(m, cx, t))),
+                "quote" => Self::Quote(Box::new(decode_map(m, cx, t))),
+                "columns" => Self::Columns(Box::new(decode_map(m, cx, t))),
+                _ => return None,
+            })
+        })
+    }
+}
+
+/// The content of a slide, a box or a cell: blocks one below the other.
+///
+/// In JSON: a string (one paragraph), an element, or an array in which every
+/// entry is one block. Inside the array a string is a paragraph and a nested
+/// array is one paragraph made of several runs of text.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Content(pub Vec<Block>);
+
+impl Content {
+    /// Whether there is nothing.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// One paragraph of plain text.
+    pub fn plain(text: &str) -> Self {
+        Self(vec![Block::Par(Par {
+            text: Inline::plain(text),
+            ..Par::default()
+        })])
+    }
+
+    /// One paragraph.
+    pub fn inline(text: Inline) -> Self {
+        Self(vec![Block::Par(Par {
+            text,
+            ..Par::default()
+        })])
+    }
+}
+
+/// Whether an array holds pieces of one line: plain text together with at
+/// least one marked piece, and nothing that is an element.
+fn is_one_line(items: &[Value]) -> bool {
+    let marked = |v: &Value| {
+        v.get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|t| INLINE_KINDS.contains(&t) && !ELEMENT_KINDS.contains(&t))
+    };
+    items
+        .iter()
+        .all(|v| v.is_string() || v.is_number() || marked(v))
+        && items.iter().any(marked)
+}
+
+fn par_of(v: &Value, cx: &mut Cx) -> Block {
+    let mut out = Vec::new();
+    decode_inline_into(v, cx, &mut out);
+    Block::Par(Par {
+        text: Inline(out),
+        ..Par::default()
+    })
+}
+
+impl Decode for Content {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        let mut out = Vec::new();
+        match v {
+            Value::Null => {}
+            Value::String(_) | Value::Number(_) => out.push(par_of(v, cx)),
+            Value::Object(m) => out.extend(Block::decode_tagged(m, cx)),
+            // Text with a marked part, such as ["Costs fell by ", {"type":
+            // "strong", "text": "a third"}], is one paragraph: its parts
+            // cannot be anything but pieces of one line.
+            Value::Array(items) if is_one_line(items) => out.push(par_of(v, cx)),
+            Value::Array(items) => {
+                for (i, item) in items.iter().enumerate() {
+                    cx.index(i, |cx| match item {
+                        Value::Null => {}
+                        Value::Object(m) => out.extend(Block::decode_tagged(m, cx)),
+                        Value::String(_) | Value::Number(_) | Value::Array(_) => {
+                            out.push(par_of(item, cx))
+                        }
+                        Value::Bool(_) => cx.expected("text or an element", item),
+                    });
+                }
+            }
+            Value::Bool(_) => {
+                cx.expected("text or an element", v);
+                return None;
+            }
+        }
+        Some(Self(out))
+    }
+    fn schema(defs: &mut Defs) -> Value {
+        let inline = Inline::schema(defs);
+        let block = defs.named("Element", |defs| {
+            let options = vec![
+                tagged_schema::<Par>(defs, "paragraph", &[]),
+                tagged_schema::<Heading>(defs, "heading", &[]),
+                tagged_schema::<List>(defs, "list", &[]),
+                tagged_schema::<Enum>(defs, "enum", &[]),
+                tagged_schema::<TextBox>(defs, "text", &[]),
+                tagged_schema::<Picture>(defs, "picture", &[]),
+                tagged_schema::<TableEl>(defs, "table", &[]),
+                tagged_schema::<ChartEl>(defs, "chart", &[]),
+                tagged_schema::<ShapeEl>(defs, "shape", &[]),
+                tagged_schema::<LineEl>(defs, "line", &[]),
+                tagged_schema::<Numbers>(defs, "numbers", &[]),
+                tagged_schema::<Timeline>(defs, "timeline", &[]),
+                tagged_schema::<Status>(defs, "status", &[]),
+                tagged_schema::<Cards>(defs, "cards", &[]),
+                tagged_schema::<Team>(defs, "team", &[]),
+                tagged_schema::<Quote>(defs, "quote", &[]),
+                tagged_schema::<Columns>(defs, "columns", &[]),
+            ];
+            json!({
+                "description": "An element, told apart by its \"type\".",
+                "oneOf": options
+            })
+        });
+        defs.named("Content", |_| {
+            json!({
+                "description": "Content: a string (one paragraph), an element, or an array in which every entry is one block. Inside the array a string is a paragraph and a nested array is one paragraph made of several runs.",
+                "anyOf": [
+                    { "type": "string" },
+                    block,
+                    { "type": "array", "items": { "anyOf": [{ "type": "string" }, block, inline, { "type": "null" }] } },
+                    { "type": "null" }
+                ]
+            })
+        })
+    }
+}
+
+words! {
+    /// What a slide is for. The layout follows from it.
+    pub enum Layout {
+        /// Chosen by what the slide holds.
+        Auto = "auto",
+        /// The opening slide: title and subtitle.
+        Title = "title",
+        /// The start of a section.
+        Section = "section",
+        /// A title and text.
+        Text = "text",
+        /// A title and two columns.
+        TwoColumns = "two_columns",
+        /// A title, text and a large picture.
+        Picture = "picture",
+        /// Two things side by side, each with its own heading.
+        Comparison = "comparison",
+        /// A quotation.
+        Quote = "quote",
+        /// Key figures.
+        Numbers = "numbers",
+        /// A timeline.
+        Timeline = "timeline",
+        /// A table.
+        Table = "table",
+        /// A chart.
+        Chart = "chart",
+        /// People.
+        Team = "team",
+        /// The last slide: thanks, contact, next steps.
+        Closing = "closing",
+        /// Only a title; everything else is placed as elements.
+        TitleOnly = "title_only",
+        /// Nothing but the elements placed on it.
+        Blank = "blank",
+    }
+}
+
+words! {
+    /// How a slide appears.
+    pub enum TransitionKind { None = "none", Fade = "fade", Push = "push", Wipe = "wipe", Cut = "cut" }
+}
+
+object! {
+    /// A slide.
+    pub struct Slide {
+        /// What the slide is for. Chosen by its content when left out.
+        pub layout: Layout,
+        /// The title. Every slide should have one, even if hidden layouts do not show it.
+        pub title: Inline,
+        /// A second line under the title of a title, section or closing slide.
+        pub subtitle: Inline,
+        /// The body: text and elements, one below the other.
+        pub content: Content,
+        /// A shortcut for a bulleted list as the body.
+        pub bullets: Vec<Content>,
+        /// The left column of a two-column or comparison slide.
+        pub left: Content,
+        /// The right column.
+        pub right: Content,
+        /// The heading of the left side of a comparison.
+        pub left_title: Inline,
+        /// The heading of the right side of a comparison.
+        pub right_title: Inline,
+        /// The picture of a picture slide.
+        pub picture: Option<Picture>,
+        /// The chart of a chart slide.
+        pub chart: Option<ChartEl>,
+        /// The table of a table slide.
+        pub table: Option<TableEl>,
+        /// The figures of a numbers slide.
+        pub numbers: Vec<NumberItem>,
+        /// The steps of a timeline slide.
+        pub timeline: Vec<TimelineItem>,
+        /// The people of a team slide.
+        pub team: Vec<Member>,
+        /// The quotation of a quote slide.
+        pub quote: Option<Quote>,
+        /// One line under the content that sums the slide up.
+        pub takeaway: Inline,
+        /// Elements placed freely, on top of what the layout holds.
+        pub elements: Content,
+        /// Speaker notes.
+        pub notes: Content,
+        /// The background of this slide.
+        pub background: Option<FillSpec>,
+        /// A picture behind everything on this slide.
+        pub background_picture: Option<String>,
+        /// Whether the slide is skipped when presenting.
+        pub hidden: bool,
+        /// Starts a section of this name at this slide.
+        pub section: Option<String>,
+        /// Whether the footer and slide number show on this slide.
+        pub footer: Option<bool>,
+        /// How the slide appears when presenting.
+        pub transition: Option<TransitionKind>,
+    }
+}
+
+object! {
+    /// Information about the presentation, stored in the file.
+    pub struct Info {
+        /// The title.
+        pub title: Option<String>,
+        /// The authors.
+        pub author: OneOrMany<String>,
+        /// What the presentation is about.
+        pub subject: Option<String>,
+        /// Keywords.
+        pub keywords: OneOrMany<String>,
+        /// The date as "2026-01-31" or "2026-01-31T12:00:00Z". No date is
+        /// stored by default, so that the same input gives the same file.
+        pub date: Option<String>,
+    }
+}
+
+object! {
+    /// The line at the bottom of the slides.
+    pub struct Footer {
+        /// The text, such as the name of the company or "Confidential".
+        pub text: Option<String>,
+        /// Whether slides are numbered.
+        pub number: bool = true,
+        /// A date shown as given, such as "March 2026".
+        pub date: Option<String>,
+    }
+}
+
+object! {
+    /// The colours of a theme. What is left out comes from the base theme.
+    pub struct ThemeColors {
+        /// Text.
+        pub text: Option<Paint>,
+        /// The background.
+        pub background: Option<Paint>,
+        /// A second, softer text colour, also used for dark backgrounds.
+        pub text2: Option<Paint>,
+        /// A second background for cards and bands.
+        pub background2: Option<Paint>,
+        /// The main accent colour.
+        pub accent1: Option<Paint>,
+        /// The second accent colour.
+        pub accent2: Option<Paint>,
+        /// The third accent colour.
+        pub accent3: Option<Paint>,
+        /// The fourth accent colour.
+        pub accent4: Option<Paint>,
+        /// The fifth accent colour.
+        pub accent5: Option<Paint>,
+        /// The sixth accent colour.
+        pub accent6: Option<Paint>,
+        /// Links.
+        pub link: Option<Paint>,
+    }
+}
+
+object! {
+    /// The fonts of a theme.
+    pub struct ThemeFonts {
+        /// The font of titles and headings.
+        pub heading: Option<String>,
+        /// The font of everything else.
+        pub body: Option<String>,
+    }
+}
+
+object! {
+    /// A theme with changes.
+    pub struct ThemeParts {
+        /// The built-in theme to start from.
+        pub base: Option<String>,
+        /// Colours that differ from the base.
+        pub colors: ThemeColors,
+        /// Fonts that differ from the base.
+        pub fonts: ThemeFonts,
+    }
+}
+
+/// A theme: the name of a built-in one, or an object that changes one.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ThemeSpec(pub ThemeParts);
+
+impl Decode for ThemeSpec {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        match v {
+            Value::String(s) => Some(Self(ThemeParts {
+                base: Some(s.clone()),
+                ..ThemeParts::default()
+            })),
+            other => ThemeParts::decode(other, cx).map(Self),
+        }
+    }
+    fn schema(defs: &mut Defs) -> Value {
+        let parts = ThemeParts::schema(defs);
+        json!({
+            "description": "A theme: the name of a built-in one, or an object with base, colors and fonts.",
+            "anyOf": [{ "enum": crate::design::THEMES }, parts]
+        })
+    }
+}
+
+/// The size of the slides.
+///
+/// In JSON: `"16:9"`, `"4:3"`, `"16:10"`, `"a4"`, `"letter"`, or
+/// `{"width": ..., "height": ...}`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SlideSize {
+    /// The width in points.
+    pub width: f64,
+    /// The height in points.
+    pub height: f64,
+}
+
+impl Default for SlideSize {
+    fn default() -> Self {
+        Self {
+            width: 960.0,
+            height: 540.0,
+        }
+    }
+}
+
+const SIZES: &[(&str, f64, f64)] = &[
+    ("16:9", 960.0, 540.0),
+    ("4:3", 720.0, 540.0),
+    ("16:10", 720.0, 450.0),
+    ("a4", 841.89, 595.28),
+    ("letter", 792.0, 612.0),
+];
+
+object! {
+    /// A slide size by its sides.
+    pub struct SizeParts {
+        /// The width.
+        pub width: Length,
+        /// The height.
+        pub height: Length,
+    }
+    required(width, height)
+}
+
+impl Decode for SlideSize {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        match v {
+            Value::String(s) => {
+                let name = s.trim().to_lowercase();
+                match SIZES.iter().find(|(n, _, _)| *n == name) {
+                    Some((_, width, height)) => Some(Self {
+                        width: *width,
+                        height: *height,
+                    }),
+                    None => {
+                        let names: Vec<&str> = SIZES.iter().map(|(n, _, _)| *n).collect();
+                        cx.error(format!("\"{s}\" is not a slide size"), suggest(s, &names));
+                        None
+                    }
+                }
+            }
+            other => {
+                let p = SizeParts::decode(other, cx)?;
+                // PowerPoint accepts slides from 1 to 56 inches.
+                if !(72.0..=4032.0).contains(&p.width.0) || !(72.0..=4032.0).contains(&p.height.0) {
+                    cx.error("a slide is 1 to 56 inches wide and high", None);
+                    return None;
+                }
+                Some(Self {
+                    width: p.width.0,
+                    height: p.height.0,
+                })
+            }
+        }
+    }
+    fn schema(defs: &mut Defs) -> Value {
+        let names: Vec<&str> = SIZES.iter().map(|(n, _, _)| *n).collect();
+        json!({ "anyOf": [{ "enum": names }, SizeParts::schema(defs)] })
+    }
+}
+
+object! {
+    /// A presentation.
+    pub struct Document {
+        /// The version of the format. Must be 1.
+        pub kheru: u32,
+        /// Information about the presentation.
+        pub info: Info,
+        /// The language of the text as a code such as "en-US" or "de-DE".
+        pub lang: Option<String>,
+        /// The size of the slides. "16:9" by default.
+        pub size: SlideSize,
+        /// The theme: colours and fonts.
+        pub theme: ThemeSpec,
+        /// The name of a PPTX or POTX among the files handed over whose
+        /// layouts, colours and fonts are used instead of a built-in theme.
+        pub template: Option<String>,
+        /// The line at the bottom of the slides.
+        pub footer: Footer,
+        /// What happens when text does not fit its box, unless a box says otherwise.
+        pub fit: Fit,
+        /// The slides.
+        pub slides: Vec<Slide>,
+    }
+    required(kheru, slides)
+}
+
+/// The JSON Schema of a presentation.
+pub fn schema() -> Value {
+    let mut defs = Defs::default();
+    let mut root = object_body::<Document>(&mut defs);
+    root.insert(
+        "$schema".into(),
+        json!("https://json-schema.org/draft/2020-12/schema"),
+    );
+    root.insert("title".into(), json!("Kheru presentation"));
+    root.insert("$defs".into(), Value::Object(defs.into_map()));
+    Value::Object(root)
+}

@@ -16,5 +16,77 @@ go on editing in PowerPoint.
 - **Safe with hostile input.** Nothing in the input is executed. No network, no
   files beyond those handed over, and limits everywhere.
 
-Kheru is at its very beginning. What works is ticked in the
-[roadmap](docs/ROADMAP.md).
+Kheru is young. What works is ticked in the [roadmap](docs/ROADMAP.md).
+
+## A first presentation
+
+```json
+{
+  "kheru": 1,
+  "theme": "midnight",
+  "slides": [
+    {"layout": "title", "title": "Heat pumps that pay for themselves", "subtitle": "Seed round"},
+    {"title": "The problem", "bullets": [
+      "Small factories burn gas for process heat",
+      ["Planning a heat pump ", {"type": "strong", "text": "takes nine months"}]]},
+    {"title": "Traction", "numbers": [
+      {"value": "31", "label": "plants running", "detail": "12 a year ago", "trend": "up", "state": "good"},
+      {"value": "4.2 M€", "label": "revenue 2026"}]},
+    {"title": "Revenue by quarter", "chart": {
+      "kind": "column", "categories": ["Q1", "Q2", "Q3", "Q4"],
+      "series": [{"name": "2026", "values": [0.6, 0.9, 1.2, 1.5]}]}}
+  ]
+}
+```
+
+```sh
+kheru render deck.json -o deck.pptx   # writes the file, prints warnings
+kheru check deck.json                 # only says what is wrong or does not fit
+kheru schema                          # the JSON Schema of the format
+```
+
+A slide says what it is for and what it holds; where things go follows from
+that. The fields of a slide are shortcuts for the common cases (`bullets`,
+`chart`, `table`, `numbers`, `timeline`, `team`, `quote`, `left` and `right`,
+`takeaway`, `notes`); `content` takes any mix of elements, and each element
+can be placed by hand with `x`, `y`, `width` and `height`. The schema
+describes every field.
+
+Charts are real charts: their data travels in the file as a workbook, and
+"Edit data" in PowerPoint opens it.
+
+Problems name the place in the JSON, the reason, and where Kheru can tell,
+the fix:
+
+```
+error: /slides/0/titel: unknown field "titel" (did you mean "title"?)
+warning: /slides/3/content: the text "Our customers tell us that ..." needs 412 points of height but has 354
+```
+
+Errors stop the file from being written. Warnings do not: they point at text
+that does not fit, elements that overlap or leave the slide, weak contrast,
+small text and pictures without a description.
+
+Three larger examples are in [`examples`](examples): a pitch, a project status
+and business figures. Themes: `kheru`, `midnight`, `paper`, `slate`, `forest`
+and `ember`; colours and fonts of each can be replaced.
+
+## As a library
+
+```rust
+let json = std::fs::read("deck.json")?;
+let mut assets = kheru::Assets::new();              // pictures, by the name the JSON uses
+assets.insert("logo.png".into(), std::fs::read("logo.png")?);
+let out = kheru::render(&json, &assets, &kheru::Limits::default())?;
+std::fs::write("deck.pptx", out.pptx)?;
+```
+
+The library reads no files and opens no connections: what a presentation may
+use is handed over in `assets`. The command line program reads pictures from
+the folder of the JSON file, or from `--assets`, and never from outside it.
+
+## Looking at the result
+
+`tools/preview.sh` renders every slide as a PNG with Quick Look, which is
+quick but draws charts poorly. `tools/powerpoint.sh` lets PowerPoint for Mac
+open a file and save it as PDF and PNGs: the test that counts.

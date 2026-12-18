@@ -1,0 +1,12 @@
+Kheru
+Private work. Not published.
+
+Third-party material
+
+Character widths in crates/kheru/src/metrics.rs were read from the fonts
+Liberation Sans Regular and Bold, version 2, with tools/font_metrics.py.
+Liberation Sans is licensed under the SIL Open Font License 1.1 and its
+widths equal those of Arial and Helvetica. Only the numbers are included;
+the fonts themselves are not part of Kheru, and no font is shipped with it.
+
+Dependencies and their licences are listed by `cargo deny list`.

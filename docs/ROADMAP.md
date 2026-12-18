@@ -2,22 +2,27 @@
 
 The goal: everything a professional PowerPoint presentation can hold, written
 from JSON, well designed without help from a person.
-An item is ticked when it works, is tested and is documented.
+An item is ticked when it works, is tested and is documented. Notes in
+brackets say how far an open item is.
 
 ## 1. Foundation
-- [ ] JSON format with a version, a JSON Schema generated from the Rust types, and errors with the path, the reason and a suggestion
-- [ ] Library API and command line program: `render`, `check`, `schema`
+- [x] JSON format with a version, a JSON Schema generated from the Rust types, and errors with the path, the reason and a suggestion
+- [x] Library API and command line program: `render`, `check`, `schema`
 - [ ] Limits for input size, depth, counts, pictures and time; hostile input tests and fuzzing
-- [ ] The same input gives the same bytes
+      (done: limits for size, depth and counts, each with a test that reaches it; a test that damages the examples at random. Open: a limit on time, fuzzing with a fuzzer)
+- [x] The same input gives the same bytes
 - [ ] Files open without a repair message in PowerPoint, LibreOffice and Keynote
-- [ ] Crate `kheru-ooxml`, shared with Hieratic: ZIP container, relationships, content types, themes, drawings, charts
+      (done: the examples open in PowerPoint for Mac, checked by hand with `tools/powerpoint.sh`. Open: LibreOffice, Keynote, a check that runs by itself)
+- [x] Crate `kheru-ooxml`, shared with Hieratic: ZIP container, relationships, content types, themes, drawings, charts
 
 ## 2. Design
 - [ ] Themes with colours, fonts and effects; masters and layouts as real PowerPoint layouts
-- [ ] A layout for every common purpose: title, section, text, two columns, picture, comparison, quote, numbers, timeline, table, chart, team, closing
+      (done: six themes, a master and twelve layouts with placeholders. Open: effects)
+- [x] A layout for every common purpose: title, section, text, two columns, picture, comparison, quote, numbers, timeline, table, chart, team, closing
 - [ ] Placement by layout, by grid or exact
-- [ ] Text is measured: overflow is reported or the size adapted, elements do not overlap unnoticed
-- [ ] Contrast and smallest text size are checked
+      (works, not yet tested or documented beyond the schema)
+- [x] Text is measured: overflow is reported or the size adapted, elements do not overlap unnoticed
+- [x] Contrast and smallest text size are checked
 
 ## 3. Content
 - [ ] Text with levels, lists, links, columns, all character formats, right-to-left text
@@ -25,12 +30,13 @@ An item is ticked when it works, is tested and is documented.
 - [ ] Shapes of all presets, own curves, lines, connectors that stay attached, groups, gradients, shadows
 - [ ] Tables with styles and merged cells
 - [ ] Charts that can be edited, with their data embedded: all common kinds
+      (done and seen in PowerPoint: column, bar, line, area, pie, doughnut, scatter, combined kinds, second axis, trend line. Open: bubble and radar are written but not yet looked at)
 - [ ] Diagrams from Iteru as editable shapes
 - [ ] Formulas, icons, code with highlighting
 - [ ] Sound and video handed over by the caller
 
 ## 4. Presenting
-- [ ] Speaker notes, slide numbers, date, footer, sections
+- [x] Speaker notes, slide numbers, date, footer, sections
 - [ ] Transitions; animations: appear, emphasis, leave, paths, order and timing
 - [ ] Links between slides, comments, hidden slides, slide sizes
 
