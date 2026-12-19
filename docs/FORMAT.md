@@ -771,10 +771,12 @@ A diagram is written in the Mermaid notation and drawn by Iteru, the sister
 project for diagrams: flowcharts, sequence, class, state, entity
 relationship, requirement, block and C4 diagrams, Gantt, pie, XY, quadrant
 and radar charts, timelines, user journeys, mind maps, git graphs, kanban
-boards, packets, treemaps and sankey diagrams. As the `diagram` of a slide it
-fills the slide, beside the text if there is some; as an element,
-`{"type": "diagram", "source": ...}`, it goes wherever an element goes.
-`source` may also be an object in the JSON of Iteru.
+boards, packets, treemaps and sankey diagrams, architecture, event modeling,
+railroad, use case, Cynefin, Ishikawa, Venn and Wardley diagrams, swimlanes,
+agent flows, tree views, ZenUML, and data given as JSON or YAML. As the
+`diagram` of a slide it fills the slide, beside the text if there is some;
+as an element, `{"type": "diagram", "source": ...}`, it goes wherever an
+element goes. `source` may also be an object in the JSON of Iteru.
 
 - The diagram becomes shapes in a group, not a picture: texts, colours and
   places can be changed in PowerPoint. The text of a node is the text of its

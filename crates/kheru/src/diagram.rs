@@ -57,7 +57,7 @@ impl Decode for DiagramSource {
     fn schema(defs: &mut Defs) -> Value {
         defs.named("DiagramSource", |_| {
             json!({
-                "description": "A diagram in the Mermaid notation, such as \"flowchart LR\\n  A[Order] --> B{In stock?}\", or as the JSON of Iteru. Flowcharts, sequence, class, state, entity relationship, requirement, block and C4 diagrams, Gantt and pie charts, XY, quadrant and radar charts, timelines, user journeys, mind maps, git graphs, kanban boards, packets, treemaps and sankey diagrams.",
+                "description": "A diagram in the Mermaid notation, such as \"flowchart LR\\n  A[Order] --> B{In stock?}\", or as the JSON of Iteru. Flowcharts, sequence, class, state, entity relationship, requirement, block and C4 diagrams, Gantt and pie charts, XY, quadrant and radar charts, timelines, user journeys, mind maps, git graphs, kanban boards, packets, treemaps and sankey diagrams, architecture, event modeling, railroad, use case, Cynefin, Ishikawa, Venn and Wardley diagrams, swimlanes, agent flows, tree views, ZenUML, and data given as JSON or YAML.",
                 "type": ["string", "object"]
             })
         })
