@@ -164,7 +164,8 @@ fn what_is_highlighted_keeps_its_colour() {
     let (_, plain) = chart_xml(&json!({"kind": "column"}));
     let (_, xml) = chart_xml(&json!({"kind": "column", "highlight": "South"}));
     let (plain, strong) = (colors(&plain), colors(&xml));
-    assert!(strong[1].contains("accent1"), "{}", strong[1]);
+    // The colour it has without it, not that of the first.
+    assert!(strong[1].contains("accent2"), "{}", strong[1]);
     assert!(!strong[0].contains("accent") && !strong[2].contains("accent"));
     assert!(plain[2].contains("accent"));
     // One bar of a series.
@@ -194,6 +195,19 @@ fn numbers_at_the_bars_need_no_axis() {
     ));
     assert!(!hidden(
         &json!({"kind": "column", "labels": true, "series": one, "y_axis": {"title": "EUR"}})
+    ));
+    // An axis that does not begin at zero has to be seen.
+    for said in [
+        json!({"min": 0.5}),
+        json!({"max": 9}),
+        json!({"reversed": true}),
+        json!({"hidden": false}),
+    ] {
+        let more = json!({"kind": "column", "labels": true, "series": one, "y_axis": said});
+        assert!(!hidden(&more), "{said}");
+    }
+    assert!(hidden(
+        &json!({"kind": "column", "labels": true, "series": one, "y_axis": {"format": "0.0"}})
     ));
 }
 
@@ -272,4 +286,118 @@ fn an_ordinary_slide_is_checked_completely() {
             .iter()
             .any(|w| w.message.contains("holds so much"))
     );
+}
+
+#[test]
+fn colours_that_were_given_go_with_what_is_highlighted() {
+    let colors = ["#FF0000", "#00AA00", "#0000FF"];
+    let (_, xml) = chart_xml(&json!({"kind": "column", "colors": colors, "highlight": "West"}));
+    assert!(xml.contains("0000FF") && !xml.contains("FF0000"), "{xml}");
+    let (_, xml) = chart_xml(
+        &json!({"kind": "pie", "colors": colors, "highlight": "2025",
+        "series": [{"name": "N", "values": [1, 2, 3]}]}),
+    );
+    let last = xml.rsplit("<c:dPt>").next().unwrap();
+    assert!(last.contains("0000FF"), "{last}");
+    assert!(!xml.split("<c:dPt>").skip(1).any(|p| p.contains("FF0000")));
+}
+
+#[test]
+fn names_at_lines_need_room() {
+    let five: Vec<Value> = (6..=10)
+        .map(|v| json!({"name": format!("Line {v}"), "values": [1, 2, v]}))
+        .collect();
+    let on = |height: u32, legend: &str, series: &Value| {
+        let mut slides = chart(&json!({"legend": legend, "series": series}));
+        let mut c = slides[0]["chart"].take();
+        slides[0].as_object_mut().unwrap().remove("chart");
+        for (k, v) in [
+            ("type", json!("chart")),
+            ("x", json!(60)),
+            ("y", json!(120)),
+            ("width", json!(500)),
+            ("height", json!(height)),
+        ] {
+            c[k] = v;
+        }
+        slides[0]["elements"] = json!([c]);
+        let (out, pkg) = made(&slides);
+        (
+            out.warnings,
+            text(&pkg, "/ppt/charts/chart1.xml").contains("<c:legend>"),
+        )
+    };
+    let five = json!(five);
+    assert!(on(100, "auto", &five).1);
+    assert!(!on(380, "auto", &five).1);
+    assert!(
+        on(100, "direct", &five)
+            .0
+            .iter()
+            .any(|w| w.path.ends_with("/legend"))
+    );
+    // Below zero the axis reaches up to zero.
+    let low = json!([{"name": "A", "values": [-1, -10]}, {"name": "B", "values": [-1, -10.3]}, {"name": "C", "values": [-1, -12.5]}]);
+    assert!(on(300, "auto", &low).1);
+    // A line without values has no end to write at.
+    let none = json!([{"name": "A", "values": [1, 2]}, {"name": "B", "values": [null, null]}]);
+    let (warnings, _) = on(300, "direct", &none);
+    assert!(
+        warnings.iter().any(|w| w.path.ends_with("/series/1")),
+        "{warnings:?}"
+    );
+}
+
+#[test]
+fn advice_looks_into_groups_and_cards() {
+    let pie = json!({"type": "chart", "kind": "pie", "alt": "x", "categories": ["a","b","c","d","e","f","g","h"],
+        "series": [{"name": "N", "values": [1,2,3,4,5,6,7,8]}], "x": 100, "y": 150, "width": 400, "height": 300});
+    let all = advice(
+        json!({"slides": [{"title": "Eight parts make the whole of it",
+        "elements": [{"type": "group", "elements": [pie]}]}]}),
+    );
+    assert!(all.iter().any(|(_, m)| m.contains("slices")), "{all:?}");
+    assert!(
+        all.iter().any(|(_, m)| m.contains("figures come from")),
+        "{all:?}"
+    );
+    let points: Vec<String> = (0..9).map(|i| format!("P{i}")).collect();
+    let all = advice(
+        json!({"slides": [{"title": "One card holds all of the points",
+        "content": [{"type": "cards", "items": [{"title": "C", "text": [{"type": "list", "items": points}]}]}]}]}),
+    );
+    assert!(
+        all.iter().any(|(p, _)| p.contains("/items/0/text/")),
+        "{all:?}"
+    );
+    let text = |i: usize| json!({"title": format!("This is sentence number {i}"), "content": [{"type": "text", "content": "Words"}, {"type": "line", "from": [100, 400], "to": [500, 400]}]});
+    let all = advice(json!({"slides": [text(0), text(1), text(2), text(3)]}));
+    assert!(
+        all.iter().any(|(_, m)| m.contains("nothing but text")),
+        "{all:?}"
+    );
+}
+
+#[test]
+fn a_sign_in_the_format_of_a_waterfall_is_not_doubled() {
+    let (_, xml) = chart_xml(
+        &json!({"kind": "waterfall", "format": "+0.0", "labels": true,
+        "categories": ["A", "B"], "series": [{"name": "N", "values": [10, -3.5]}]}),
+    );
+    assert!(xml.contains(">+10.0<") && xml.contains(">-3.5<"), "{xml}");
+    assert!(!xml.contains("++") && !xml.contains("-+"), "{xml}");
+}
+
+#[test]
+fn what_stands_below_keeps_off_the_picture() {
+    let long =
+        "Source: the annual accounts of the company and those of its subsidiaries, not audited";
+    let png = kheru_ooxml::image::solid_png(1200, 900, [10, 10, 30, 255]);
+    let mut assets = Assets::new();
+    assets.insert("p.png".into(), png);
+    let doc = json!({"kheru": 1, "slides": [{"title": "The plant runs", "bullets": ["One"],
+        "picture": {"src": "p.png", "alt": "A plant"}, "source": long, "takeaway": "It runs well."}]});
+    let out = render(doc.to_string().as_bytes(), &assets, &Limits::default())
+        .unwrap_or_else(|f| panic!("{f}"));
+    assert_eq!(out.warnings, Vec::new());
 }

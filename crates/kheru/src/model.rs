@@ -1413,8 +1413,9 @@ object! {
         pub format: Option<String>,
         /// Whether grid lines are drawn. By default for values only.
         pub gridlines: Option<bool>,
-        /// Whether the axis is left out.
-        pub hidden: bool,
+        /// Whether the axis is left out. By default only that of values
+        /// which the bars say themselves.
+        pub hidden: Option<bool>,
         /// Whether the axis runs the other way.
         pub reversed: bool,
         /// A logarithmic scale with this base.

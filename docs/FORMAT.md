@@ -728,14 +728,15 @@ workbook, so "Edit data" in PowerPoint works.
 | `stacking` | `none`, `stacked`, `percent`. |
 | `x_axis`, `y_axis`, `y2_axis` | The horizontal, the vertical and the second value axis, as they are seen: in a `bar` chart `x_axis` is the value axis. Each takes `title`, `format`, `min`, `max`, `step`, `log`, `reversed`, `gridlines`, `hidden`. Columns, bars and areas start at zero unless `min` or `max` says otherwise, because their length shows the value; lines and points get the range PowerPoint chooses. |
 | `labels` | `true`, or `value`, `category`, `percent`, `format`, `position` (`outside`, `inside`, `center`, `above`, `below`). |
-| `legend` | `auto`, `bottom`, `top`, `left`, `right`, `none`, or `direct`: the lines of a line chart carry their names at their ends. `auto` does that for two to five lines whose ends keep apart. |
-| `highlight` | Names of series or categories that the chart is about: they keep their colour, the rest turns grey. A colour you give stays. In a waterfall or a funnel it has no effect. |
+| `legend` | `auto`, `bottom`, `top`, `left`, `right`, `none`, or `direct`: the lines of a line chart carry their names at their ends. `auto` does that for two to five lines whose ends keep apart; if they do not, `direct` gives a warning. |
+| `highlight` | Names of series or categories that the chart is about: they keep the colour they have without it, the rest turns grey. A colour you give to a series or a point itself stays. In a waterfall or a funnel it has no effect. |
 | `format` | A number format for values, such as `#,##0`, `0.0` or `0%`. |
 | `title`, `colors`, `smooth`, `markers`, `gap`, `hole`, `filled`, `alt` | A title inside the chart; colours of the series; curved lines; markers on points; the gap between groups of bars; the hole of a doughnut; a filled radar; a description. |
 | `totals` | In a waterfall: the names of the categories that are totals. |
 
 Where the bars of a single series say their values, the axis of values and
-its lines are left out, unless something is said about that axis.
+its lines are left out, unless something other than its `format` is said about
+that axis; `"hidden": false` is enough.
 
 ```json
 {"type": "chart", "kind": "waterfall",

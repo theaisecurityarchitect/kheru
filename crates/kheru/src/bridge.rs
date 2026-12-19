@@ -80,6 +80,11 @@ fn signed(format: &str) -> String {
         at += inner.len() + 2;
     }
     let (color, rest) = format.split_at(at);
+    // The author may have written the sign already.
+    let bare = rest.trim_start_matches(['+', '-']);
+    if bare.len() < rest.len() {
+        return format!("{color}+{bare};{color}-{bare};{color}{bare}");
+    }
     format!("{color}+{rest};{color}-{rest};{format}")
 }
 

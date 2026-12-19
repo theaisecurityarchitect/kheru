@@ -23,7 +23,8 @@ with each template.
 A good title says what the slide shows ("31 plants run, and no customer has
 left"), not what it is about ("Key figures"). The template cannot know that
 sentence: every label that is a title takes it. Left at its default, the
-title names the topic, and `kheru check` gives the advice to change it.
+title only names the topic. `kheru check` notices that where it has up to
+three words.
 
 Lists of `figures` are key figures: `value`, `label`, and optionally
 `detail`, `trend` (`up`, `down`, `flat`) and `state` (`good`, `warning`,

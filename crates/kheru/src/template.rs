@@ -397,7 +397,23 @@ fn purpose(kind_attr: Option<&str>, name: &str, phs: &[PhDef]) -> Layout {
     if has(&["quote", "zitat"]) {
         return Layout::Quote;
     }
-    if has(&["statement", "aussage", "key message", "kernaussage"]) && titles > 0 {
+    // "Financial statement" is another thing.
+    let mut words = name
+        .split(|c: char| !c.is_alphabetic())
+        .filter(|w| !w.is_empty());
+    let first = words.find(|w| {
+        !matches!(
+            *w,
+            "big" | "large" | "key" | "one" | "große" | "eine" | "zentrale"
+        )
+    });
+    let single = !matches!(
+        kind_attr,
+        Some("title" | "twoObj" | "twoTxTwoObj" | "tbl" | "chart" | "picTx" | "blank")
+    );
+    if single && titles > 0 && matches!(first, Some("statement" | "aussage" | "kernaussage"))
+        || single && titles > 0 && has(&["key message"])
+    {
         return Layout::Statement;
     }
     if has(&["closing", "thank", "danke", "schluss", "ende", "end slide"]) {
@@ -1411,4 +1427,43 @@ pub fn read(
         slides,
         warnings,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_layout_for_a_statement_is_told_from_one_for_financial_statements() {
+        let title = PhDef {
+            ph: Ph {
+                kind: PhKind::Title,
+                idx: 0,
+                bare: false,
+            },
+            name: String::new(),
+            frame: Rect::new(0.0, 0.0, 1.0, 1.0),
+            levels: Vec::new(),
+            anchor: VAlign::Top,
+            insets: [0.0; 4],
+        };
+        let of = |kind: Option<&str>, name: &str| purpose(kind, name, std::slice::from_ref(&title));
+        for name in [
+            "Statement",
+            "1_Statement",
+            "Big statement",
+            "Kernaussage",
+            "Key message 2",
+        ] {
+            assert_eq!(of(None, name), Layout::Statement, "{name}");
+        }
+        for name in [
+            "Financial statement",
+            "Income Statement",
+            "Mission statements",
+        ] {
+            assert_ne!(of(None, name), Layout::Statement, "{name}");
+        }
+        assert_eq!(of(Some("tbl"), "Statement"), Layout::Table);
+    }
 }

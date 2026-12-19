@@ -963,7 +963,7 @@ impl Builder<'_> {
             major_unit: spec.step.filter(|s| *s > 0.0),
             number_format: number_format.filter(|f| is_number_format(f)),
             gridlines: spec.gridlines.unwrap_or(default_grid),
-            hidden: spec.hidden,
+            hidden: spec.hidden.unwrap_or(false),
             reversed: spec.reversed,
             log_base: spec.log,
             line,
@@ -1413,16 +1413,16 @@ impl Builder<'_> {
             plot_area: named,
             style,
         };
-        // Bars that all say their value need no axis to read it from.
+        // Bars that all say their value need no axis to read it from. Where
+        // the axis is cut off or runs the other way, it has to be seen.
         let spoken = matches!(&chart.plots[..], [p] if p.series.len() == 1
             && matches!(p.kind, PlotKind::Bar { .. })
             && p.series[0].labels.as_ref().or(p.labels.as_ref()).is_some_and(|l| l.value));
-        if spoken
-            && val_spec.title.is_none()
-            && val_spec.gridlines.is_none()
-            && val_spec.step.is_none()
-            && val_spec.log.is_none()
-        {
+        let unsaid = AxisSpec {
+            format: val_spec.format.clone(),
+            ..AxisSpec::default()
+        };
+        if spoken && *val_spec == unsaid {
             chart.value_axis.hidden = true;
             chart.value_axis.gridlines = false;
         }
@@ -1545,29 +1545,33 @@ impl Builder<'_> {
             );
             return;
         }
-        let (mut strong, mut weak) = (0, 0);
+        let (mut index, mut weak) = (0, 0);
         for plot in plots {
             // The points of a line have no colour of their own.
             let pointwise = pointwise(plot.kind);
             for s in &mut plot.series {
-                let this = wanted.contains(s.name.trim());
-                if by_series && !this {
+                // Each keeps the colour it has when nothing is highlighted.
+                let usual = palette[index % palette.len()];
+                index += 1;
+                let aside = if by_series {
+                    !wanted.contains(s.name.trim())
+                } else {
+                    !pointwise
+                };
+                if aside {
                     s.color = s.color.or_else(|| Some(self.aside(ink, weak)));
                     weak += 1;
                     continue;
                 }
-                let own = s.color.unwrap_or(palette[strong % palette.len()]);
-                strong += 1;
+                let own = s.color.unwrap_or(usual);
                 if !plot.kind.is_round() {
                     s.color = Some(own);
                 }
                 if by_category && pointwise {
                     s.point_colors.resize(categories.len(), None);
-                    let mut turn = 0;
-                    for (point, chosen) in s.point_colors.iter_mut().zip(&chosen) {
+                    for (k, (point, chosen)) in s.point_colors.iter_mut().zip(&chosen).enumerate() {
                         let usual = if *chosen && plot.kind.is_round() {
-                            turn += 1;
-                            palette[(turn - 1) % palette.len()]
+                            palette[k % palette.len()]
                         } else if *chosen {
                             own
                         } else {
@@ -1614,6 +1618,23 @@ impl Builder<'_> {
             .iter()
             .map(|s| s.values.iter().rposition(Option::is_some))
             .collect();
+        let above = if e.title.as_deref().is_some_and(|t| !t.trim().is_empty()) {
+            (30.0 * self.scale() / frame.h.max(1.0)).min(0.3)
+        } else {
+            0.01
+        };
+        // The titles of the axes stand outside of the plot.
+        let side = |title: &Option<String>, whole: f64| {
+            if title.as_deref().is_some_and(|t| !t.trim().is_empty()) {
+                (22.0 * self.scale() / whole.max(1.0)).min(0.2)
+            } else {
+                0.0
+            }
+        };
+        let (left, below) = (
+            side(&e.y_axis.title, frame.w),
+            side(&e.x_axis.title, frame.h),
+        );
         if !asked {
             let last = lines.series.iter().map(|s| s.values.len()).max()?;
             let plain = (2..=5).contains(&lines.series.len())
@@ -1623,9 +1644,15 @@ impl Builder<'_> {
                     .iter()
                     .all(|s| s.labels.is_none() && s.trendline.is_none())
                 && ends.iter().all(|e| *e == Some(last - 1));
-            if !plain || !self.ends_keep_apart(lines, &e.y_axis) {
+            if !plain {
                 return None;
             }
+        }
+        // The names of the categories stand below.
+        let tall = frame.h * (1.0 - above - below - 0.01) - 24.0 * self.scale();
+        let apart = self.ends_keep_apart(lines, &ends, &e.y_axis, tall);
+        if !asked && !apart {
+            return None;
         }
         let size = self.pt(12.0);
         let mut widest = 0.0_f64;
@@ -1658,6 +1685,20 @@ impl Builder<'_> {
                 );
             }
             return None;
+        }
+        if !apart {
+            self.warn(
+                &at,
+                "lines end close to each other, so their names may run into each other",
+                Some("make the chart taller, show fewer lines, or use a legend"),
+            );
+        }
+        for (i, _) in ends.iter().enumerate().filter(|(_, end)| end.is_none()) {
+            self.warn(
+                &format!("{path}/series/{i}"),
+                "the series has no values, so its name is not shown either",
+                None,
+            );
         }
         let back = self.ground_rgb();
         for (i, (s, end)) in lines.series.iter_mut().zip(ends).enumerate() {
@@ -1694,54 +1735,43 @@ impl Builder<'_> {
                 s.labels.clone_from(&lines.labels);
             }
         }
-        let above = if e.title.as_deref().is_some_and(|t| !t.trim().is_empty()) {
-            (30.0 * self.scale() / frame.h.max(1.0)).min(0.3)
-        } else {
-            0.01
-        };
-        // The titles of the axes stand outside of the plot.
-        let side = |title: &Option<String>, whole: f64| {
-            if title.as_deref().is_some_and(|t| !t.trim().is_empty()) {
-                (22.0 * self.scale() / whole.max(1.0)).min(0.2)
-            } else {
-                0.0
-            }
-        };
-        let (left, below) = (
-            side(&e.y_axis.title, frame.w),
-            side(&e.x_axis.title, frame.h),
-        );
         Some([left, above, 1.0 - left - room, 1.0 - above - below - 0.01])
     }
 
     /// Whether the lines of a chart end so far apart that their names do
-    /// not run into each other.
-    fn ends_keep_apart(&self, plot: &Plot, axis: &AxisSpec) -> bool {
-        if axis.log.is_some() || axis.hidden {
-            return false;
-        }
+    /// not run into each other, on a plot that is so many points high. `ends`
+    /// says where the last value of each is.
+    fn ends_keep_apart(
+        &self,
+        plot: &Plot,
+        ends: &[Option<usize>],
+        axis: &AxisSpec,
+        tall: f64,
+    ) -> bool {
+        let place = |v: f64| match axis.log {
+            Some(base) if v > 0.0 && base > 1.0 => v.ln() / base.ln(),
+            _ => v,
+        };
         let all = plot
             .series
             .iter()
             .flat_map(|s| s.values.iter().flatten().copied())
             .filter(|v| v.is_finite());
-        let (low, high) = all.fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), v| {
+        let (mut low, mut high) = all.fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), v| {
             (l.min(v), h.max(v))
         });
         // PowerPoint starts an axis at zero unless the values lie close
-        // together, and leaves a little room at the top.
-        let low = if low >= 0.0 && high - low > high / 6.0 {
-            0.0
+        // together, and leaves a little room at the other end.
+        let close = (high - low) * 6.0 <= high.abs().max(low.abs());
+        if axis.log.is_none() && !close {
+            (low, high) = (low.min(0.0), high.max(0.0));
+        }
+        let spare = if axis.min.is_some() && axis.max.is_some() {
+            1.0
         } else {
-            low
+            1.2
         };
-        let range = axis.max.unwrap_or(high) - axis.min.unwrap_or(low);
-        let mut ends: Vec<f64> = plot
-            .series
-            .iter()
-            .filter_map(|s| s.values.last().copied().flatten())
-            .collect();
-        ends.sort_by(f64::total_cmp);
+        let range = (place(axis.max.unwrap_or(high)) - place(axis.min.unwrap_or(low))) * spare;
         let stacked = !matches!(
             plot.kind,
             PlotKind::Line {
@@ -1749,7 +1779,20 @@ impl Builder<'_> {
                 ..
             }
         );
-        range > 0.0 && !stacked && ends.windows(2).all(|w| w[1] - w[0] >= range * 0.1)
+        if !(range > 0.0 && range.is_finite()) || stacked {
+            return false;
+        }
+        let mut heights: Vec<(usize, f64)> = plot
+            .series
+            .iter()
+            .zip(ends)
+            .filter_map(|(s, end)| Some((((*end)?), place(s.values[(*end)?]?))))
+            .collect();
+        heights.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        let line = 17.0 * self.scale();
+        heights
+            .windows(2)
+            .all(|w| w[0].0 != w[1].0 || (w[1].1 - w[0].1) / range * tall >= line)
     }
 
     /// The look of a chart. Its small text is a little paler than other text,

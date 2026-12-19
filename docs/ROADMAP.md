@@ -25,7 +25,7 @@ brackets say how far an open item is.
       (in a shape the room it leaves counts: a triangle has room only in its middle. Measured in PowerPoint for every preset with `tools/text-rooms.sh`, at three sizes; a test compares)
 - [x] Contrast and smallest text size are checked
 - [x] Slides that are good, not only correct
-      (what studies and practice say is collected with sources in `docs/GOOD_SLIDES.md`; content grows into free room, names stand at the lines, `highlight` greys what is beside the point, `source`, the layout `statement`; `advice` says what could be better. The examples and templates follow it, looked at in PowerPoint. Not yet: judging whether a chart proves its title)
+      (what studies and practice say is collected with sources in `docs/GOOD_SLIDES.md`; content grows into free room, names stand at the lines, `highlight` greys what is beside the point, `source`, the layout `statement`; `advice` says what could be better. The examples `pitch`, `project-status` and `business-figures` and the templates follow it, looked at in PowerPoint; the other examples show what is possible and not how to tell a story. Not yet: judging whether a chart proves its title)
 
 ## 3. Content
 - [x] Text with levels, lists, links, columns, all character formats, right-to-left text

@@ -3163,6 +3163,28 @@ impl<'a> Builder<'a> {
         }
         let style = TextStyle::default();
 
+        // What stands below the body keeps off a picture that fills a side.
+        let mut full = design.content();
+        if kind == Layout::Picture
+            && let Some(picture) = def.first(&[PhKind::Picture]).map(|p| p.frame)
+            && picture.bottom() > full.bottom() - 70.0 * s
+            && picture.y < full.bottom()
+        {
+            let (before, after) = (picture.x - full.x, full.right() - picture.right());
+            if before.max(after) > full.w * 0.2 && before.max(after) < full.w {
+                full = if before >= after {
+                    Rect::new(full.x, full.y, before - design.tokens.gap, full.h)
+                } else {
+                    Rect::new(
+                        picture.right() + design.tokens.gap,
+                        full.y,
+                        after - design.tokens.gap,
+                        full.h,
+                    )
+                };
+            }
+        }
+
         // Where the figures come from stands at the very bottom.
         let mut origin: Option<Shape> = None;
         let mut foot = design.content().bottom();
@@ -3183,7 +3205,6 @@ impl<'a> Builder<'a> {
                     Some("it belongs to slides with a body, such as content, two_columns or chart"),
                 );
             } else {
-                let full = design.content();
                 let h = 18.0 * s;
                 let at = Rect::new(full.x, full.bottom() - h, full.w, h);
                 let size = self.pt(10.5);
@@ -3212,7 +3233,6 @@ impl<'a> Builder<'a> {
         let mut takeaway: Vec<Shape> = Vec::new();
         if !slide.takeaway.is_empty() && !bare {
             let h = 44.0 * s;
-            let full = design.content();
             let band = Rect::new(full.x, foot - h, full.w, h);
             let group = self.group();
             let mut bg = Shape::block(

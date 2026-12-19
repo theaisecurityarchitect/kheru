@@ -51,7 +51,7 @@
       {"level": "Medium", "title": "Key people", "text": "The lead architect leaves in April. Hand-over to her deputy starts in January."},
       {"level": "Low", "title": "Supplier", "text": "Interface partner delivers two weeks late; a workaround is tested."}],
     "next_steps": {"until": "end of January", "steps": ["Second migration test run", "Close all class A defects", "Train the 40 key users"]},
-    "decisions": ["Go-live on 15 March instead of 1 March", "Release 50 k€ of reserve for data migration"]
+    "decisions": ["Go-live on 15 March instead of 1 March", "Move 50 k€ from training to data migration"]
   },
   "slides": [
     {"layout": "title", "title": "{{project}}", "subtitle": "{{ labels.status_for | default:'Status for the' }} {{audience}} · {{period}}"},

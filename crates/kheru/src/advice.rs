@@ -68,6 +68,24 @@ fn look<'a>(content: &'a Content, path: &str, depth: usize, held: &mut Held<'a>)
                     look(column, &format!("{at}/columns/{k}"), depth + 1, held);
                 }
             }
+            Block::Text(t) if depth < DEPTH => {
+                look(&t.content, &format!("{at}/content"), depth + 1, held);
+            }
+            Block::Group(g) if depth < DEPTH => {
+                look(&g.elements, &format!("{at}/elements"), depth + 1, held);
+            }
+            Block::Cards(c) if depth < DEPTH => {
+                held.seen = true;
+                for (k, card) in c.items.iter().enumerate() {
+                    look(&card.text, &format!("{at}/items/{k}/text"), depth + 1, held);
+                }
+            }
+            Block::Shape(shape) if depth < DEPTH => {
+                held.seen = true;
+                look(&shape.content, &format!("{at}/content"), depth + 1, held);
+            }
+            // A line between two texts shows nothing.
+            Block::Line(_) => {}
             Block::Chart(c) => {
                 held.seen = true;
                 held.charts.push((at, c));

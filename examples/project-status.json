@@ -49,6 +49,6 @@
         "Second migration test run", "Close all class A defects", "Train the 40 key users"]}],
      "right": [{"type": "heading", "text": "Decisions today"}, {"type": "list", "items": [
         "Go-live on 15 March instead of 1 March",
-        "Release 50 k€ of reserve for data migration"]}]}
+        "Move 50 k€ from training to data migration"]}]}
   ]
 }

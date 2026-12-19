@@ -284,6 +284,16 @@ impl Part {
             ten = v.abs().log10().floor() as i32;
             // In two steps: the power itself may be too small to be held.
             v = v / 10.0_f64.powi(ten / 2) / 10.0_f64.powi(ten - ten / 2);
+            // 9.999 is 1.00E+01, not 10.00E+00.
+            let places = self.tokens.iter().find_map(|t| match t {
+                Digits(d) => Some(d.split_once('.').map_or(0, |(_, f)| f.len())),
+                _ => None,
+            });
+            let places = places.unwrap_or(0).min(15);
+            if exact(v.abs(), places).starts_with("10") {
+                v /= 10.0;
+                ten += 1;
+            }
         }
         let mut out = String::new();
         let mut after = false;
@@ -499,6 +509,10 @@ mod tests {
             (46_000.0, "mmm yy", "Dec 25"),
             (12.0, "General \"kg\"", "12 kg"),
             (12_345.0, "0.00E+00", "1.23E+04"),
+            (9.999, "0.00E+00", "1.00E+01"),
+            (-99_999.0, "0.00E+00", "-1.00E+05"),
+            (0.099_99, "0.0E+00", "1.0E-01"),
+            (9.99, "0.00E+00", "9.99E+00"),
             (0.00012, "0.0E+0", "1.2E-4"),
             (2.5, "# ?/?", "2.5"),
             (12.0, "[>=20]\"big\";\"small\"", "small"),
