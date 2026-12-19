@@ -6,6 +6,8 @@
 //! Everything after this point works on a `Design` and does not care where
 //! it came from.
 
+use std::sync::Arc;
+
 use kheru_ooxml::chart::ChartStyle;
 use kheru_ooxml::color::{Color, Rgb, SchemeColor, contrast};
 use kheru_ooxml::drawing::{Fill, Geometry, Line, Shadow};
@@ -150,8 +152,9 @@ pub struct Design {
     pub code_font: String,
     /// Date, footer text and slide number.
     pub footers: Vec<PhDef>,
-    /// The layouts.
-    pub layouts: Vec<LayoutDef>,
+    /// The layouts. The designs of one master with other colour maps share
+    /// them.
+    pub layouts: Arc<Vec<LayoutDef>>,
     /// Measures.
     pub tokens: Tokens,
     /// The colour of large coloured areas, such as the section slide.
@@ -459,9 +462,26 @@ impl Design {
         find(kind)
             .or_else(|| match kind {
                 Layout::Closing => find(Layout::Title),
+                Layout::Statement => find(Layout::Section),
                 Layout::Comparison => find(Layout::TwoColumns),
                 Layout::Picture | Layout::Quote => find(Layout::Text),
                 _ => None,
+            })
+            .or_else(|| {
+                // Some designs have a page of decoration with a title far
+                // down under that name. Content belongs on another one.
+                let usual = |l: &LayoutDef| {
+                    l.first(&[PhKind::Title, PhKind::CenterTitle])
+                        .is_some_and(|t| t.frame.y + t.frame.h / 2.0 < self.size.height * 0.4)
+                };
+                self.layouts
+                    .iter()
+                    .position(|l| l.kind == Layout::TitleOnly && usual(l))
+                    .or_else(|| {
+                        self.layouts
+                            .iter()
+                            .position(|l| l.kind == Layout::Text && usual(l))
+                    })
             })
             .or_else(|| find(Layout::TitleOnly))
             .or_else(|| find(Layout::Text))
@@ -653,7 +673,7 @@ impl Design {
             PhKind::Title,
             0,
             "Title",
-            r(54.0, 46.0, 852.0, 64.0),
+            r(54.0, 38.0, 852.0, 72.0),
             title_levels.clone(),
             VAlign::Top,
         );
@@ -695,7 +715,6 @@ impl Design {
         let bar = |x: f64, y: f64, w: f64, h: f64, color: Color| {
             Shape::block("Accent", r(x, y, w, h), Geometry::rect(), color)
         };
-        let accent_bar = || bar(54.0, 32.0, 40.0, 4.0, accent);
         let titled = |kind: Layout, name: &str, type_attr: &'static str, extra: Vec<PhDef>| {
             let mut placeholders = vec![title.clone()];
             placeholders.extend(extra);
@@ -705,7 +724,7 @@ impl Design {
                 type_attr,
                 placeholders,
                 background: None,
-                decor: vec![accent_bar()],
+                decor: Vec::new(),
                 footer: true,
                 ink: ink(),
                 part: None,
@@ -746,7 +765,7 @@ impl Design {
                     PhKind::CenterTitle,
                     0,
                     "Title",
-                    r(54.0, 130.0, 570.0, 160.0),
+                    r(54.0, 130.0, 590.0, 170.0),
                     single(FontRef::Heading, pt(44.0), true, ink(), Align::Left),
                     VAlign::Bottom,
                 ),
@@ -754,17 +773,17 @@ impl Design {
                     PhKind::SubTitle,
                     1,
                     "Subtitle",
-                    r(54.0, 322.0, 570.0, 90.0),
+                    r(54.0, 316.0, 590.0, 90.0),
                     no_markers(single(FontRef::Body, pt(20.0), false, muted(), Align::Left)),
                     VAlign::Top,
                 ),
             ],
             background: None,
-            decor: vec![
-                bar(672.0, 0.0, 288.0, 540.0, accent),
-                bar(672.0, 396.0, 288.0, 144.0, accent.darker(0.25)),
-                bar(54.0, 302.0, 56.0, 5.0, accent),
-            ],
+            decor: pattern(&|x, y, side| r(x, y, side, side), &{
+                let mut panel = bar(690.0, 0.0, 270.0, 540.0, accent);
+                panel.name = "Panel".into();
+                panel
+            }),
             footer: false,
             ink: ink(),
             part: None,
@@ -782,7 +801,7 @@ impl Design {
                     PhKind::Title,
                     0,
                     "Title",
-                    r(54.0, 160.0, 780.0, 130.0),
+                    r(54.0, 150.0, 780.0, 150.0),
                     single(FontRef::Heading, pt(38.0), true, on_panel, Align::Left),
                     VAlign::Bottom,
                 ),
@@ -790,15 +809,46 @@ impl Design {
                     PhKind::Body,
                     1,
                     "Subtitle",
-                    r(54.0, 318.0, 780.0, 80.0),
+                    r(54.0, 314.0, 780.0, 80.0),
                     no_markers(single(FontRef::Body, pt(18.0), false, on_soft, Align::Left)),
                     VAlign::Top,
                 ),
             ],
             background: Some(accent),
-            decor: vec![bar(54.0, 300.0, 56.0, 5.0, on_panel)],
+            decor: Vec::new(),
             footer: false,
             ink: on_panel,
+            part: None,
+            mapped: None,
+        });
+
+        // Statement: one sentence, large, on the quiet background.
+        layouts.push(LayoutDef {
+            kind: Layout::Statement,
+            name: "Statement".into(),
+            type_attr: "obj",
+            placeholders: vec![
+                ph(
+                    PhKind::Title,
+                    0,
+                    "Title",
+                    r(54.0, 110.0, 800.0, 210.0),
+                    single(FontRef::Heading, pt(46.0), true, ink(), Align::Left),
+                    VAlign::Bottom,
+                ),
+                ph(
+                    PhKind::Body,
+                    1,
+                    "Subtitle",
+                    r(54.0, 338.0, 800.0, 110.0),
+                    no_markers(single(FontRef::Body, pt(20.0), false, muted(), Align::Left)),
+                    VAlign::Top,
+                ),
+            ],
+            background: None,
+            decor: Vec::new(),
+            footer: true,
+            ink: ink(),
             part: None,
             mapped: None,
         });
@@ -839,7 +889,7 @@ impl Design {
                 ),
             ],
         );
-        picture.placeholders[0].frame = r(54.0, 46.0, 400.0, 64.0);
+        picture.placeholders[0].frame = r(54.0, 38.0, 400.0, 72.0);
         picture.footer = false;
         layouts.push(picture);
 
@@ -852,7 +902,7 @@ impl Design {
             };
             let mut s = Shape::new(
                 "Quotation mark",
-                r(54.0, 78.0, 140.0, 150.0),
+                r(48.0, 78.0, 140.0, 150.0),
                 ShapeKind::Text(Box::new(TextShape {
                     text: Text {
                         paras: vec![Para {
@@ -903,21 +953,21 @@ impl Design {
                     PhKind::Body,
                     1,
                     "Quote",
-                    r(130.0, 140.0, 710.0, 210.0),
+                    r(54.0, 176.0, 800.0, 200.0),
                     no_markers(single(
                         FontRef::Heading,
-                        pt(30.0),
+                        pt(32.0),
                         false,
                         ink(),
                         Align::Left,
                     )),
-                    VAlign::Middle,
+                    VAlign::Top,
                 ),
                 ph(
                     PhKind::Body,
                     2,
                     "Speaker",
-                    r(130.0, 366.0, 710.0, 70.0),
+                    r(54.0, 396.0, 800.0, 70.0),
                     no_markers(single(FontRef::Body, pt(16.0), false, muted(), Align::Left)),
                     VAlign::Top,
                 ),
@@ -959,7 +1009,7 @@ impl Design {
             Vec::new(),
         ));
 
-        // Closing: centred on the accent colour.
+        // Closing: like a section, on the accent colour.
         layouts.push(LayoutDef {
             kind: Layout::Closing,
             name: "Closing".into(),
@@ -969,27 +1019,21 @@ impl Design {
                     PhKind::Title,
                     0,
                     "Title",
-                    r(120.0, 130.0, 720.0, 140.0),
-                    single(FontRef::Heading, pt(40.0), true, on_panel, Align::Center),
+                    r(54.0, 150.0, 780.0, 150.0),
+                    single(FontRef::Heading, pt(40.0), true, on_panel, Align::Left),
                     VAlign::Bottom,
                 ),
                 ph(
                     PhKind::Body,
                     1,
                     "Text",
-                    r(120.0, 300.0, 720.0, 150.0),
-                    no_markers(single(
-                        FontRef::Body,
-                        pt(18.0),
-                        false,
-                        on_soft,
-                        Align::Center,
-                    )),
+                    r(54.0, 314.0, 780.0, 150.0),
+                    no_markers(single(FontRef::Body, pt(18.0), false, on_soft, Align::Left)),
                     VAlign::Top,
                 ),
             ],
             background: Some(accent),
-            decor: vec![bar(452.0, 282.0, 56.0, 5.0, on_panel)],
+            decor: Vec::new(),
             footer: false,
             ink: on_panel,
             part: None,
@@ -1020,7 +1064,7 @@ impl Design {
             other: other_level(scale),
             code_font,
             footers,
-            layouts,
+            layouts: Arc::new(layouts),
             tokens: Tokens {
                 margin: 54.0 * sx,
                 gap: 24.0 * sx,
@@ -1037,6 +1081,65 @@ impl Design {
             unusable: Vec::new(),
         }
     }
+}
+
+/// The panel of the title slide: quarter circles in tints of the accent
+/// colour, laid like tiles. `at` places a tile by its corner and its side.
+fn pattern(at: &dyn Fn(f64, f64, f64) -> Rect, panel: &Shape) -> Vec<Shape> {
+    use kheru_ooxml::drawing::{MID_SITES, Path, PathCommand};
+    let accent = Color::scheme(SchemeColor::Accent(1));
+    // Which corner the circle is drawn around, and its tint: above zero
+    // lighter, below darker.
+    let tiles: [[(u8, f64); 2]; 4] = [
+        [(2, 0.18), (3, -0.22)],
+        [(0, -0.22), (1, 0.34)],
+        [(1, 0.34), (2, -0.22)],
+        [(3, -0.22), (0, 0.18)],
+    ];
+    const SIDE: f64 = 135.0;
+    const UNIT: i64 = 100_000;
+    let mut out = vec![panel.clone()];
+    for (row, pair) in tiles.iter().enumerate() {
+        for (col, (corner, tint)) in pair.iter().enumerate() {
+            // The corner, and the angle the arc begins with from there.
+            let (x, y, from) = match corner {
+                0 => (0, 0, 0),
+                1 => (UNIT, 0, 90),
+                2 => (UNIT, UNIT, 180),
+                _ => (0, UNIT, 270),
+            };
+            let first = match corner {
+                0 => (UNIT, 0),
+                1 => (UNIT, UNIT),
+                2 => (0, UNIT),
+                _ => (0, 0),
+            };
+            let quarter = Path {
+                w: UNIT,
+                h: UNIT,
+                fill: true,
+                stroke: false,
+                commands: vec![
+                    PathCommand::MoveTo(x, y),
+                    PathCommand::LineTo(first.0, first.1),
+                    PathCommand::ArcTo(UNIT, UNIT, from * 60_000, 90 * 60_000),
+                    PathCommand::Close,
+                ],
+            };
+            let color = if *tint > 0.0 {
+                accent.lighter(*tint)
+            } else {
+                accent.darker(-tint)
+            };
+            out.push(Shape::block(
+                "Pattern",
+                at(690.0 + SIDE * col as f64, SIDE * row as f64, SIDE),
+                Geometry::Custom(vec![quarter], MID_SITES),
+                color,
+            ));
+        }
+    }
+    out
 }
 
 /// The style of text outside placeholders.
@@ -1150,6 +1253,25 @@ mod tests {
     }
 
     #[test]
+    fn content_avoids_a_page_of_decoration() {
+        let mut problems = Vec::new();
+        let mut d = Design::builtin(&ThemeParts::default(), SlideSize::default(), &mut problems);
+        let table = d.layout(Layout::Numbers);
+        assert_eq!(d.layouts[table].kind, Layout::TitleOnly);
+        for l in Arc::make_mut(&mut d.layouts) {
+            if l.kind == Layout::TitleOnly {
+                l.placeholders[0].frame.y = 400.0;
+            }
+        }
+        assert_eq!(d.layouts[d.layout(Layout::Numbers)].kind, Layout::Text);
+        // Who asks for that page gets it.
+        assert_eq!(
+            d.layouts[d.layout(Layout::TitleOnly)].kind,
+            Layout::TitleOnly
+        );
+    }
+
+    #[test]
     fn layouts_scale_with_the_slide() {
         let mut problems = Vec::new();
         let size = SlideSize {
@@ -1158,7 +1280,7 @@ mod tests {
         };
         let d = Design::builtin(&ThemeParts::default(), size, &mut problems);
         assert!(d.content().right() <= 720.0 - d.tokens.margin + 0.01);
-        for l in &d.layouts {
+        for l in d.layouts.iter() {
             for p in &l.placeholders {
                 assert!(
                     p.frame.right() <= 720.01 && p.frame.bottom() <= 540.01,

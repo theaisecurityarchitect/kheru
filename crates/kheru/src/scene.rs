@@ -273,7 +273,7 @@ pub fn flat<'a>(shapes: &'a [Shape], out: &mut Vec<&'a Shape>) {
 
 /// How much work may still be done to find out what lies below a point of
 /// the slide. Outlines are looked at as exactly as that allows.
-pub(crate) struct Work(Cell<usize>);
+pub(crate) struct Work(Cell<usize>, Cell<bool>);
 
 impl Work {
     /// Enough for every slide a person can read.
@@ -283,7 +283,7 @@ impl Work {
 
     /// So many steps.
     pub(crate) fn of(steps: usize) -> Self {
-        Self(Cell::new(steps))
+        Self(Cell::new(steps), Cell::new(false))
     }
 
     /// Takes the steps if there are enough of them left.
@@ -291,13 +291,23 @@ impl Work {
         let enough = self.0.get() >= steps;
         if enough {
             self.spend(steps);
+        } else {
+            self.1.set(true);
         }
         enough
+    }
+
+    /// Whether more was asked for than was left.
+    pub(crate) fn fell_short(&self) -> bool {
+        self.1.get()
     }
 
     fn spend(&self, steps: usize) -> bool {
         let left = self.0.get();
         self.0.set(left.saturating_sub(steps));
+        if left < steps {
+            self.1.set(true);
+        }
         left >= steps
     }
 }
@@ -592,6 +602,14 @@ pub struct SceneSlide {
 mod tests {
     use super::*;
     use kheru_ooxml::drawing::MID_SITES;
+
+    #[test]
+    fn work_that_was_not_done_is_known() {
+        let work = Work::of(10);
+        assert!(work.take(9) && !work.fell_short());
+        assert!(!work.take(2) && work.fell_short());
+        assert!(work.take(1));
+    }
 
     fn shape(geometry: Geometry, rotate: f64) -> Shape {
         let text = TextShape {

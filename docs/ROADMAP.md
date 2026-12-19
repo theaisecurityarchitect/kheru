@@ -17,13 +17,15 @@ brackets say how far an open item is.
 
 ## 2. Design
 - [x] Themes with colours, fonts and effects; masters and layouts as real PowerPoint layouts
-      (six themes, a master and twelve layouts with placeholders; the shadow of the theme, which cards and elements refer to; shadows, also inner ones, glows and soft edges on elements, looked at in PowerPoint with `examples/effects.json`. The same and reflections on lines, groups and tables, as PowerPoint draws them. Not yet: bevels and other 3-D effects; effects on charts)
-- [x] A layout for every common purpose: title, section, text, two columns, picture, comparison, quote, numbers, timeline, table, chart, team, closing
+      (six themes, a master and thirteen layouts with placeholders; the shadow of the theme, which cards and elements refer to; shadows, also inner ones, glows and soft edges on elements, looked at in PowerPoint with `examples/effects.json`. The same and reflections on lines, groups and tables, as PowerPoint draws them. Not yet: bevels and other 3-D effects; effects on charts)
+- [x] A layout for every common purpose: title, section, text, two columns, picture, comparison, quote, numbers, timeline, table, chart, team, statement, closing
 - [x] Placement by layout, by grid or exact
       (tested in `tests/placement.rs`, described in `docs/FORMAT.md`)
 - [x] Text is measured: overflow is reported or the size adapted, elements do not overlap unnoticed
       (in a shape the room it leaves counts: a triangle has room only in its middle. Measured in PowerPoint for every preset with `tools/text-rooms.sh`, at three sizes; a test compares)
 - [x] Contrast and smallest text size are checked
+- [x] Slides that are good, not only correct
+      (what studies and practice say is collected with sources in `docs/GOOD_SLIDES.md`; content grows into free room, names stand at the lines, `highlight` greys what is beside the point, `source`, the layout `statement`; `advice` says what could be better. The examples and templates follow it, looked at in PowerPoint. Not yet: judging whether a chart proves its title)
 
 ## 3. Content
 - [x] Text with levels, lists, links, columns, all character formats, right-to-left text

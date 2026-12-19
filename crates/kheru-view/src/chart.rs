@@ -1168,9 +1168,11 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
             .collect();
 
         let (x, y, w, h) = area;
-        let manual = c(plot, "layout")
-            .and_then(|l| c(l, "manualLayout"))
-            .filter(|l| val(l, "layoutTarget") == Some("inner"));
+        // A layout by hand says where the plot is, or where it is together
+        // with the labels of its axes, but without their titles.
+        let given = c(plot, "layout").and_then(|l| c(l, "manualLayout"));
+        let inner = given.filter(|l| val(l, "layoutTarget") == Some("inner"));
+        let outer = given.filter(|_| inner.is_none());
         let lies = |a: &Axis| matches!(val(a.el, "axPos"), Some("b" | "t"));
         for (i, axis) in all.iter_mut().enumerate() {
             if !axis.values {
@@ -1218,6 +1220,7 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
 
         // Room for the labels and titles of the axes.
         let mut sides = [0.0_f64; 4]; // left, top, right, bottom
+        let mut words = [0.0_f64; 4]; // the same without titles
         struct Side {
             axis: usize,
             side: usize,
@@ -1298,6 +1301,7 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
             });
             let own = labels + deep;
             sides[side] = sides[side].max(own);
+            words[side] = words[side].max(labels);
             drawn.push(Side {
                 axis: i,
                 side,
@@ -1310,9 +1314,25 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
         }
         // The first label reaches over the end of its axis.
         let over = look.size * 0.6;
-        let plot_area = match manual {
-            Some(l) => {
-                let of = |n: &str, usual: f64| num(l, n).unwrap_or(usual).clamp(0.0, 1.0);
+        let of = |l: &Element, n: &str, usual: f64| {
+            num(l, n)
+                .filter(|v| v.is_finite())
+                .unwrap_or(usual)
+                .clamp(0.0, 1.0)
+        };
+        let plot_area = match (inner, outer) {
+            (None, Some(l)) => {
+                let (x, y) = (of(l, "x", 0.0) * self.w, of(l, "y", 0.0) * self.h);
+                let (w, h) = (of(l, "w", 1.0) * self.w, of(l, "h", 1.0) * self.h);
+                (
+                    x + words[0].max(over),
+                    y + words[1].max(over),
+                    (w - words[0].max(over) - words[2]).max(1.0),
+                    (h - words[1].max(over) - words[3].max(over)).max(1.0),
+                )
+            }
+            (Some(l), _) => {
+                let of = |n: &str, usual: f64| of(l, n, usual);
                 (
                     of("x", 0.1) * self.w,
                     of("y", 0.1) * self.h,
@@ -1320,7 +1340,7 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                     of("h", 0.8) * self.h,
                 )
             }
-            None => (
+            (None, None) => (
                 x + sides[0].max(over),
                 y + sides[1].max(over),
                 (w - sides[0].max(over) - sides[2].max(over)).max(1.0),

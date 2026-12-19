@@ -9,6 +9,7 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::collections::HashSet;
 
 use medu_template::{Filler, Insertion, Place, Rules};
 use serde_json::Value;
@@ -195,19 +196,34 @@ fn is_formula(at: &Place) -> bool {
 /// Whether the last name in a path is one the author chose: of a parameter,
 /// or of a shape whose text is changed. A parameter, a component or a shape
 /// may be called like a property, and a whole slide may be handed over as a
-/// parameter; so what counts is where exactly the name stands.
+/// parameter; so what counts is where exactly the name stands. In doubt it is
+/// a property: a formula takes data as text, and too much care does no harm.
 fn is_free_name(path: &[String]) -> bool {
-    let up = |n: usize| {
-        let i = path.len().checked_sub(n)?;
-        path.get(i).map(String::as_str)
+    let Some(i) = path.len().checked_sub(2) else {
+        return false;
     };
-    match up(2) {
-        // What a component or a change is given, not what is inside it.
-        Some("with" | "texts") => !matches!(up(3), Some("with" | "params")),
+    let above = &path[..i];
+    match path[i].as_str() {
+        // What a change is given, not something that is handed over and has
+        // such a property.
+        "texts" => {
+            above.first().is_some_and(|p| p == "changes")
+                && above.iter().skip(1).all(|p| is_control(p))
+        }
+        // What a component is given. The name of a component may be any.
+        "with" => !above.iter().enumerate().any(|(n, p)| {
+            let named = n == 1 && above[0] == "components";
+            !named && matches!(p.as_str(), "with" | "params" | "let" | "texts" | "data")
+        }),
         // The defaults of a component.
-        Some("params") => path.len() == 4 && up(4) == Some("components"),
+        "params" => i == 2 && above[0] == "components",
         _ => false,
     }
+}
+
+/// Whether a step of a path only says which of several things it is.
+fn is_control(step: &str) -> bool {
+    matches!(step, "content" | "else" | "empty") || step.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// Whether the data may give a whole object: only as a value a change hands
@@ -221,10 +237,7 @@ fn takes_objects(at: &Place) -> bool {
     first == "changes"
         && rest
             .iter()
-            .find(|p| {
-                !matches!(p.as_str(), "content" | "else" | "empty")
-                    && !p.bytes().all(|b| b.is_ascii_digit())
-            })
+            .find(|p| !is_control(p))
             .is_some_and(|p| p == "with")
 }
 
@@ -258,6 +271,94 @@ impl Reading {
     }
 }
 
+/// The signs that steer a formula.
+const NOTATION: [char; 10] = ['\\', '{', '}', '^', '_', '&', '%', '$', '#', '~'];
+
+/// How much text is compared at most to find data in formulas, in bytes.
+const MAX_COMPARED: usize = 200_000_000;
+
+/// The texts of the data, to tell a formula that comes from the data as a
+/// whole from one that was put together with data before it got here.
+struct Known<'d> {
+    /// Every text with a sign that steers.
+    all: HashSet<&'d str>,
+    /// Those among them that the document does not write itself.
+    foreign: Vec<&'d str>,
+    left: usize,
+}
+
+impl<'d> Known<'d> {
+    fn of(doc: &'d Value, data: Option<&'d Value>) -> Self {
+        let mut all = HashSet::new();
+        for data in doc.get("data").into_iter().chain(data) {
+            each_text(data, &mut |t| {
+                if t.contains(NOTATION) {
+                    all.insert(t);
+                }
+            });
+        }
+        let mut known = Self {
+            foreign: Vec::new(),
+            all,
+            left: MAX_COMPARED,
+        };
+        if known.all.is_empty() {
+            return known;
+        }
+        // Signs the author writes as well mean the same in both.
+        let mut own = String::new();
+        for (key, part) in doc.as_object().into_iter().flatten() {
+            if key != "data" {
+                each_text(part, &mut |t| {
+                    if t.contains("{{") && t.contains(NOTATION) {
+                        for (i, piece) in t.split("{{").enumerate() {
+                            let words = match i {
+                                0 => piece,
+                                _ => piece.split_once("}}").map_or("", |(_, after)| after),
+                            };
+                            own.push_str(words);
+                            own.push('\n');
+                        }
+                    }
+                });
+            }
+        }
+        let mut foreign: Vec<&str> = known.all.iter().copied().collect();
+        foreign.retain(|t| !known.spend(own.len()) || !own.contains(*t));
+        known.foreign = foreign;
+        known
+    }
+
+    fn spend(&mut self, bytes: usize) -> bool {
+        let enough = self.left >= bytes;
+        self.left = self.left.saturating_sub(bytes);
+        enough
+    }
+
+    /// Whether a formula was put together with signs from the data.
+    fn mixes(&mut self, formula: &str) -> bool {
+        if !formula.contains(NOTATION) || self.all.contains(formula) || self.foreign.is_empty() {
+            return false;
+        }
+        let cost = formula.len().saturating_mul(self.foreign.len());
+        !self.spend(cost) || self.foreign.iter().any(|t| formula.contains(t))
+    }
+}
+
+/// Goes through all texts of a value.
+fn each_text<'v>(value: &'v Value, f: &mut impl FnMut(&'v str)) {
+    // Not by recursion: the data may be nested deeply.
+    let mut open = vec![value];
+    while let Some(value) = open.pop() {
+        match value {
+            Value::String(t) => f(t),
+            Value::Array(items) => open.extend(items),
+            Value::Object(map) => open.extend(map.values()),
+            _ => {}
+        }
+    }
+}
+
 /// Tells the compiler that a closure works for texts of any lifetime.
 fn asked<F>(f: F) -> F
 where
@@ -282,14 +383,28 @@ pub fn expand(
     limits: &FillLimits,
 ) -> Result<(Value, Filler), Vec<Problem>> {
     let reading = RefCell::new(Reading::default());
+    let known = RefCell::new(None);
     let put = asked(|at| {
-        // A formula that comes from the data as a whole is read as one.
         let place = Place {
             key: at.key,
             path: at.path,
             kind: at.kind,
         };
-        if at.whole || !is_formula(&place) {
+        if !is_formula(&place) {
+            return Ok(Cow::Borrowed(at.text));
+        }
+        if at.whole {
+            // A formula that comes from the data as a whole is read as one.
+            // Values in one that was put together earlier would be read as
+            // notation too, and nobody can tell them apart any more.
+            let mut known = known.borrow_mut();
+            let known = known.get_or_insert_with(|| Known::of(doc, data));
+            if !at.own && known.mixes(at.text) {
+                return Err(
+                    "this formula was put together with data before it was handed over, and signs of the data would be read as notation; write the formula where it stands and hand over only the values"
+                        .into(),
+                );
+            }
             return Ok(Cow::Borrowed(at.text));
         }
         // What the document hands to its own component is notation: only a

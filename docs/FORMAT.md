@@ -57,16 +57,17 @@ whether the cards of numbers cast it.
 ## Slides
 
 A slide says what it is for and what it holds. Where things go follows from
-that.
+that. What makes slides good rather than only correct is in
+[What makes slides good](GOOD_SLIDES.md).
 
 ```json
-{"title": "Where we stand", "bullets": ["Design is done", "Build is on track"],
+{"title": "The design is done and the build is on track", "bullets": ["All 42 requirements are agreed", "Testing begins in May"],
  "takeaway": "We keep the date.", "notes": "Mention the test run."}
 ```
 
 | Field | Meaning |
 |---|---|
-| `layout` | What the slide is for: `title`, `section`, `text`, `two_columns`, `picture`, `comparison`, `quote`, `numbers`, `timeline`, `table`, `chart`, `team`, `closing`, `title_only`, `blank`. Left out, it follows from the content. |
+| `layout` | What the slide is for: `title`, `section`, `text`, `two_columns`, `picture`, `comparison`, `quote`, `numbers`, `timeline`, `table`, `chart`, `team`, `statement` (one sentence, large), `closing`, `title_only`, `blank`. Left out, it follows from the content. |
 | `title`, `subtitle` | The title; the second line of a title, section or closing slide. |
 | `content` | The body: text and elements, one below the other. |
 | `bullets` | A shortcut for a bulleted list as the body. |
@@ -74,6 +75,7 @@ that.
 | `picture`, `chart`, `table`, `quote`, `diagram`, `code`, `equation` | The one thing the slide shows. |
 | `numbers`, `timeline`, `team` | The items of such a slide. |
 | `takeaway` | One line under the content that sums the slide up. |
+| `source` | Where the figures come from: a small line at the foot of the content. |
 | `elements` | Elements placed by hand, on top of what the layout holds. |
 | `notes` | Speaker notes. |
 | `comments` | Comments for the people who work on the presentation. See [Comments](#comments). |
@@ -88,7 +90,12 @@ that.
 
 Without `layout`, a slide with a `chart` is a chart slide, one with `left`
 or `right` has two columns, and so on; the first slide with nothing but a
-title is the title slide.
+title is the title slide. A `picture` on a slide with the layout `title`
+fills the coloured panel at its side.
+
+Figures, cards, timelines, people, tables and status lines become larger
+while there is room on the slide, up to one and a half times. One or two
+figures are shown very large.
 
 ## Comments
 
@@ -685,10 +692,14 @@ workbook, so "Edit data" in PowerPoint works.
 | `stacking` | `none`, `stacked`, `percent`. |
 | `x_axis`, `y_axis`, `y2_axis` | The horizontal, the vertical and the second value axis, as they are seen: in a `bar` chart `x_axis` is the value axis. Each takes `title`, `format`, `min`, `max`, `step`, `log`, `reversed`, `gridlines`, `hidden`. Columns, bars and areas start at zero unless `min` or `max` says otherwise, because their length shows the value; lines and points get the range PowerPoint chooses. |
 | `labels` | `true`, or `value`, `category`, `percent`, `format`, `position` (`outside`, `inside`, `center`, `above`, `below`). |
-| `legend` | `auto`, `bottom`, `top`, `left`, `right`, `none`. |
+| `legend` | `auto`, `bottom`, `top`, `left`, `right`, `none`, or `direct`: the lines of a line chart carry their names at their ends. `auto` does that for two to five lines whose ends keep apart. |
+| `highlight` | Names of series or categories that the chart is about: they keep their colour, the rest turns grey. A colour you give stays. In a waterfall or a funnel it has no effect. |
 | `format` | A number format for values, such as `#,##0`, `0.0` or `0%`. |
 | `title`, `colors`, `smooth`, `markers`, `gap`, `hole`, `filled`, `alt` | A title inside the chart; colours of the series; curved lines; markers on points; the gap between groups of bars; the hole of a doughnut; a filled radar; a description. |
 | `totals` | In a waterfall: the names of the categories that are totals. |
+
+Where the bars of a single series say their values, the axis of values and
+its lines are left out, unless something is said about that axis.
 
 ```json
 {"type": "chart", "kind": "waterfall",
@@ -703,7 +714,7 @@ out where its value is `null`. If a total is given and the steps do not lead
 to it, a warning says so. `colors` are those of what is added, what is taken
 away, and totals. A `funnel` shows stages that become fewer, the first at the
 top; `"labels": {"percent": true}` shows the share of the first stage instead
-of the number.
+of the number, and then `format` of the labels is for the share.
 
 Both show one series and have labels unless `labels` is `false`. They are
 made of stacked bars, some of which nobody sees, not of the kinds PowerPoint
@@ -793,7 +804,9 @@ stands after `\\` or has a space behind it. `&` aligns several lines at a sign.
   a placeholder: `\frac{ {{a}} }{2}`. A value brings braces of its own, so
   `x^{{n}}` and `\frac{{a}}{{b}}` work as well. It is a number or text, its
   signs are not notation; within `\text{...}` it is part of that text. A formula that is nothing but one
-  placeholder is taken whole from the data.
+  placeholder is taken whole from the data. Hand values over to a component,
+  not a formula with values in it: where signs of the data would become
+  notation that way, it is an error.
 - A formula that would show nothing is a mistake. Structures stand in each
   other up to 30 deep.
 - PowerPoint draws the formula, so some things are its own choice: the size of
@@ -1003,6 +1016,9 @@ A template is not trusted:
 - Nothing of its old slides stays: not their notes or comments, the names
   of those who commented, custom properties, or buttons on the master that
   jumped to a slide.
+- Charts, tables and figures go on the layout that holds a title alone, or
+  on the one for text where the title of the former stands far down: then it
+  is a page of decoration. `layout_name` decides otherwise.
 - Up to 50 masters and 200 layouts of it can be used. A further master that
   goes beyond that stays in the file but cannot be chosen; if the first one
   alone does, the file is refused. It may hold 100 placeholders on each and 10 000 slides.
@@ -1205,7 +1221,7 @@ slide. They are for looking a deck over, not a replacement for PowerPoint:
   curved trend lines and data tables of charts are left out.
 
 Where something is not drawn as it would be, a line says so: `note: slide
-3: reflections are not drawn`. Such a note is no warning: `--strict` does
+3: ink is not drawn`. Such a note is no warning: `--strict` does
 not count it.
 
 A program that uses Kheru as a library calls the crate `kheru-view`.
@@ -1233,7 +1249,7 @@ it. Kheru writes what such a program needs, and says what is missing.
   box without words and without `alt` is marked as decoration, and so is
   every line; a shape with text needs no description. A chart or a table
   is never decoration: a chart without `alt` is described by its kind and
-  the names of its series, a table is read cell by cell.
+  the names of its series, a waterfall or a funnel by its categories, a table is read cell by cell.
 - **Tables** say which row is the header. A table without `header` gets the
   warning "the table has no header row".
 - **Language.** `lang` of the presentation is written on every piece of
@@ -1245,8 +1261,9 @@ it. Kheru writes what such a program needs, and says what is missing.
   gets a warning (4.5 to 1, or 3 to 1 for large text). With a template,
   what its layouts put behind the slides counts too: pictures, gradients,
   bars. Some templates have colours that are weak by themselves; the
-  warning is then about the template. Text in tables and charts is not
-  looked at.
+  warning is then about the template. Text in tables is checked cell by
+  cell. Of a chart the axes, the legend and the title are checked; labels on
+  bars and slices get a colour that fits.
 
 Checked in the written file and after PowerPoint saved it again. It has not
 been listened to with a screen reader.
@@ -1267,6 +1284,11 @@ text, pictures without a description, words that have no effect. With a
 template there is also a warning where something covers a logo or words of
 its layouts. A large picture or a band across the slide counts as
 background, not as a logo.
+
+Lines that begin with `advice:` say what could be better: a title that only
+names a topic, too many points, a chart without a source. Nothing is wrong
+with such a file, and `--strict` does not count them. A library caller finds
+them in `Output::advice`. See [What makes slides good](GOOD_SLIDES.md).
 
 ## Limits
 

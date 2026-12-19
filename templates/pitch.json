@@ -19,20 +19,20 @@
       "summary": "The technology is ready. The way to buy it is not."
     },
     "solution": {
-      "title": "Our answer: a heat pump in six weeks",
+      "title": "We deliver a heat pump in six weeks instead of nine months",
       "what": ["Measure the plant with clip-on sensors in one day", "Size the system automatically from the data", "Deliver a pre-built module on a truck"],
       "gain": ["A fixed price before signing", "40 % lower heat cost from the first month", "One contract for hardware, service and monitoring"]
     },
     "traction": {
-      "title": "Traction after 18 months",
+      "title": "31 plants run after 18 months, and no customer has left",
       "figures": [
         {"value": "31", "label": "plants running", "detail": "12 a year ago", "trend": "up", "state": "good"},
-        {"value": "4.2 M€", "label": "revenue 2026", "detail": "+160 % year on year", "trend": "up", "state": "good"},
+        {"value": "4.2 M€", "label": "revenue 2026", "detail": "+265 % year on year", "trend": "up", "state": "good"},
         {"value": "38 %", "label": "gross margin", "detail": "target 45 % in 2027", "trend": "flat"},
         {"value": "0", "label": "customers lost", "detail": "since the first delivery", "state": "good"}]
     },
     "revenue": {
-      "title": "Revenue is growing with every quarter",
+      "title": "Revenue has tripled within a year, and service grows with it",
       "unit": "Million €",
       "periods": ["Q1 25", "Q2 25", "Q3 25", "Q4 25", "Q1 26", "Q2 26", "Q3 26", "Q4 26"],
       "streams": [
@@ -41,18 +41,19 @@
       "summary": "Service revenue repeats every year and already covers a fifth of our costs."
     },
     "market": {
-      "title": "A market that has to change",
+      "title": "Three quarters of Europe's process heat still burns fossil fuel",
       "chart_title": "Process heat in Europe by source",
       "segments": ["Gas", "Oil", "Coal", "Electric", "Other"],
       "shares": [52, 14, 11, 15, 8],
       "points": ["190,000 plants in our temperature range", "Carbon price doubles by 2030", "Subsidies cover up to 40 % of the investment"],
-      "size": "Reachable market: 11 bn € a year"
+      "size": "Reachable market: 11 bn € a year",
+      "source": "Source: own estimate from public energy statistics, 2025"
     },
     "roadmap": [
       {"when": "2025", "title": "First plant", "text": "Pilot with a dairy in Bavaria", "state": "done"},
       {"when": "2026", "title": "Series product", "text": "31 plants, one module design", "state": "done"},
       {"when": "2027", "title": "Second country", "text": "Austria and the Netherlands", "state": "active"},
-      {"when": "2028", "title": "200 plants a year", "text": "Own assembly line", "state": "planned"}],
+      {"when": "2028", "title": "120 plants a year", "text": "Own assembly line", "state": "planned"}],
     "team": [
       {"name": "Mara Lindqvist", "role": "CEO", "text": "Built two energy service companies"},
       {"name": "Jonas Behrendt", "role": "CTO", "text": "15 years of heat pump design"},
@@ -83,9 +84,9 @@
          "series": [{"type": "each", "in": "revenue.streams", "as": "s", "content": [
            {"name": "{{s.name}}", "values": "{{s.values}}"}]}],
          "stacking": "stacked", "format": "0.0", "y_axis": {"title": "{{ revenue.unit | default:'' }}"}},
-       "takeaway": "{{ revenue.summary | default:'' }}"}]},
+       "takeaway": "{{ revenue.summary | default:'' }}", "source": "{{ revenue.source | default:'' }}"}]},
     {"type": "if", "test": "market", "content": [
-      {"title": "{{market.title}}", "layout": "two_columns",
+      {"title": "{{market.title}}", "layout": "two_columns", "source": "{{ market.source | default:'' }}",
        "left": {"type": "chart", "kind": "doughnut", "title": "{{ market.chart_title | default:'' }}",
          "categories": "{{market.segments}}",
          "series": [{"name": "{{ labels.share | default:'Share' }}", "values": "{{market.shares}}"}], "labels": {"percent": true, "value": false}},

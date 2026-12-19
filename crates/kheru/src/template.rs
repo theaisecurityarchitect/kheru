@@ -6,6 +6,8 @@
 //! effects, embedded fonts) stays as it is. What is read here is only what
 //! is needed to place content and to measure text.
 
+use std::sync::Arc;
+
 use kheru_ooxml::color::{Color, SchemeColor, contrast, luminance};
 use kheru_ooxml::drawing::Shadow;
 use kheru_ooxml::opc::{Package, ROOT};
@@ -394,6 +396,9 @@ fn purpose(kind_attr: Option<&str>, name: &str, phs: &[PhDef]) -> Layout {
     let pictures = count(&[PhKind::Picture]);
     if has(&["quote", "zitat"]) {
         return Layout::Quote;
+    }
+    if has(&["statement", "aussage", "key message", "kernaussage"]) && titles > 0 {
+        return Layout::Statement;
     }
     if has(&["closing", "thank", "danke", "schluss", "ende", "end slide"]) {
         return Layout::Closing;
@@ -867,7 +872,7 @@ fn master_design(
             .filter(|p| matches!(p.kind, PhKind::Date | PhKind::Footer | PhKind::SlideNumber))
             .map(|p| master.resolve(p, size))
             .collect(),
-        layouts: Vec::new(),
+        layouts: Arc::default(),
         tokens: Tokens {
             margin: 54.0,
             gap: 24.0,
@@ -901,6 +906,7 @@ fn master_design(
         card_shadow: false,
     };
 
+    let mut layouts: Vec<LayoutDef> = Vec::new();
     for id in layout_ids {
         let Some(name) = package.target(master_name, id) else {
             continue;
@@ -931,15 +937,12 @@ fn master_design(
             // There are no more of them than layouts, whose number is
             // limited. What was read so far is not copied along.
             known.unwrap_or_else(|| {
-                let aside = (
-                    std::mem::take(&mut design.layouts),
-                    std::mem::take(&mut design.mapped),
-                );
+                let aside = std::mem::take(&mut design.mapped);
                 let mut other = Design {
                     color_map: map,
                     ..design.clone()
                 };
-                (design.layouts, design.mapped) = aside;
+                design.mapped = aside;
                 other.settle(&master_bg);
                 design.mapped.push(other);
                 design.mapped.len() - 1
@@ -962,7 +965,7 @@ fn master_design(
         } else {
             Color::rgb(17, 24, 39)
         };
-        design.layouts.push(LayoutDef {
+        layouts.push(LayoutDef {
             kind: purpose(root.attr("type"), &title, &placeholders),
             name: title,
             type_attr: "",
@@ -980,12 +983,12 @@ fn master_design(
             mapped,
         });
     }
-    if design.layouts.is_empty() {
+    if layouts.is_empty() {
         return Err(fail("layouts"));
     }
-    let layouts = &design.layouts;
+    design.layouts = Arc::new(layouts);
     for other in &mut design.mapped {
-        other.layouts.clone_from(layouts);
+        other.layouts = Arc::clone(&design.layouts);
     }
     Ok(design)
 }

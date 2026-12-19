@@ -27,13 +27,13 @@ Kheru is young. What works is ticked in the [roadmap](docs/ROADMAP.md).
   "theme": "midnight",
   "slides": [
     {"layout": "title", "title": "Heat pumps that pay for themselves", "subtitle": "Seed round"},
-    {"title": "The problem", "bullets": [
+    {"title": "Planning a heat pump takes longer than building it", "bullets": [
       "Small factories burn gas for process heat",
       ["Planning a heat pump ", {"type": "strong", "text": "takes nine months"}]]},
-    {"title": "Traction", "numbers": [
+    {"title": "31 plants run, and revenue follows", "numbers": [
       {"value": "31", "label": "plants running", "detail": "12 a year ago", "trend": "up", "state": "good"},
       {"value": "4.2 M€", "label": "revenue 2026"}]},
-    {"title": "Revenue by quarter", "chart": {
+    {"title": "Revenue has more than doubled within the year", "source": "Source: monthly accounts", "chart": {
       "kind": "column", "categories": ["Q1", "Q2", "Q3", "Q4"],
       "series": [{"name": "2026", "values": [0.6, 0.9, 1.2, 1.5]}]}}
   ]
@@ -49,7 +49,7 @@ kheru schema                          # the JSON Schema of the format
 A slide says what it is for and what it holds; where things go follows from
 that. The fields of a slide are shortcuts for the common cases (`bullets`,
 `chart`, `table`, `numbers`, `timeline`, `team`, `quote`, `left` and `right`,
-`takeaway`, `notes`, `comments`); `content` takes any mix of elements, and each element
+`takeaway`, `source`, `notes`, `comments`); `content` takes any mix of elements, and each element
 can be placed by hand with `x`, `y`, `width` and `height`. The schema
 describes every field.
 
@@ -66,7 +66,9 @@ warning: /slides/3/content: the text "Our customers tell us that ..." needs 412 
 
 Errors stop the file from being written. Warnings do not: they point at text
 that does not fit, elements that overlap or leave the slide, weak contrast,
-small text and pictures without a description.
+small text and pictures without a description. Lines that begin with
+`advice:` go further and say what would make the slides better; the reasons,
+with sources, are in [What makes slides good](docs/GOOD_SLIDES.md).
 
 Everything the format knows is described in [the format
 reference](docs/FORMAT.md).

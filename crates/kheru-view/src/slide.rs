@@ -601,7 +601,9 @@ impl<'d, 'a> Page<'d, 'a> {
         );
         if let Some(whole) = whole.filter(|m| m.is_small(w, h)) {
             watch.marks.truncate(known);
-            watch.marks.push(whole);
+            if known < MAX_MARKS {
+                watch.marks.push(whole);
+            }
         }
     }
 
@@ -712,7 +714,7 @@ impl<'d, 'a> Page<'d, 'a> {
         let effects = self.look.effects(props.child(ns::A, "effectLst"), None);
         if self.layers(&effects, "a group") {
             let m = self.zoom.then_inner(space.m).then_inner(frame.matrix());
-            return self.layer(&effects, &m, &frame, |page| {
+            return self.layer(&effects, &m, (&frame, 0.0), |page| {
                 page.group(el, source, space, depth);
             });
         }
@@ -829,7 +831,7 @@ impl<'d, 'a> Page<'d, 'a> {
             && line
                 .as_ref()
                 .is_some_and(|l| l.head.is_some() || l.tail.is_some());
-        let mut apart = if ends && !effects.soft.is_empty() {
+        let apart = if ends && !effects.soft.is_empty() {
             effects.clone()
         } else {
             Effects {
@@ -837,13 +839,13 @@ impl<'d, 'a> Page<'d, 'a> {
                 ..Effects::default()
             }
         };
-        if let (Some(mirror), Some(l)) = (&mut apart.mirror, &line) {
-            // The outline reaches out of the shape by half its width.
-            mirror.gap += l.pen.width;
-        }
         if self.layers(&apart, "a shape") {
             self.bare = ends;
-            self.layer(&apart, &m, &frame, |page| page.single(el, source, space));
+            // The outline reaches out of the shape by half its width.
+            let rim = line.as_ref().map_or(0.0, |l| l.pen.width / 2.0);
+            self.layer(&apart, &m, (&frame, rim), |page| {
+                page.single(el, source, space);
+            });
             self.bare = false;
             return;
         }
@@ -968,21 +970,38 @@ impl<'d, 'a> Page<'d, 'a> {
     }
 
     /// Draws something by itself, and then its shadows, its reflection and
-    /// it over what is there.
-    fn layer(&mut self, effects: &Effects, m: &Matrix, frame: &Frame, draw: impl Fn(&mut Self)) {
+    /// it over what is there. It reaches out of its frame by its rim.
+    fn layer(
+        &mut self,
+        effects: &Effects,
+        m: &Matrix,
+        (frame, rim): (&Frame, f64),
+        draw: impl Fn(&mut Self),
+    ) {
+        if self.canvas.late() {
+            return;
+        }
         self.layered = true;
         let below = std::mem::take(&mut self.canvas.data);
-        let [black, white] = [0u8, 255].map(|ground| {
-            self.canvas.data = vec![ground; below.len()];
-            draw(self);
-            std::mem::take(&mut self.canvas.data)
-        });
+        let layer = {
+            let [black, white] = [0u8, 255].map(|ground| {
+                self.canvas.data = vec![ground; below.len()];
+                draw(self);
+                std::mem::take(&mut self.canvas.data)
+            });
+            crate::canvas::Layer::between(&black, &white, self.canvas.width)
+        };
         self.canvas.data = below;
         self.layered = false;
-        let mut layer = crate::canvas::Layer::between(&black, &white, self.canvas.width);
+        let Some(mut layer) = layer else {
+            return;
+        };
         let zoom = self.zoom.0;
         let size = self.zoom.size();
         for soft in &effects.soft {
+            if self.canvas.late() {
+                return;
+            }
             let mut cover = layer.cover().blurred((soft.blur + soft.grow * 2.0) * size);
             if soft.grow > 0.0 {
                 // A glow is still strong some way from the edge.
@@ -1008,10 +1027,11 @@ impl<'d, 'a> Page<'d, 'a> {
             ]
             .map(|(x, y)| m.apply(x, y).1);
             let top = corners.into_iter().fold(f64::INFINITY, f64::min);
-            let bottom = corners.into_iter().fold(f64::NEG_INFINITY, f64::max);
+            let bottom = corners.into_iter().fold(f64::NEG_INFINITY, f64::max) + rim * m.size();
             let high = (bottom - top).max(1.0);
             let ((from, to), (start, end)) = (mirror.strong, mirror.reach);
-            let image = layer.mirrored(bottom, mirror.gap * zoom[3], |below| {
+            let height = self.canvas.height;
+            let image = layer.mirrored(bottom, mirror.gap * zoom[3], height, |below| {
                 let at = below / high;
                 if at > end.max(start) {
                     return 0.0;
@@ -1019,7 +1039,9 @@ impl<'d, 'a> Page<'d, 'a> {
                 let done = ((at - start) / (end - start).max(1e-6)).clamp(0.0, 1.0);
                 from + (to - from) * done
             });
-            self.canvas.lay(&image.blurred(mirror.blur * size));
+            if let Some(image) = image.filter(|_| !self.canvas.late()) {
+                self.canvas.lay(&image.blurred(mirror.blur * size));
+            }
         }
         if !self.wordless {
             self.canvas.lay(&layer);
@@ -1842,7 +1864,7 @@ impl<'d, 'a> Page<'d, 'a> {
             if self.layers(&effects, "a table") {
                 // The words of a table have no shadow and no reflection.
                 self.wordless = true;
-                self.layer(&effects, &m, &frame, |page| {
+                self.layer(&effects, &m, (&frame, 0.0), |page| {
                     page.graphic(el, source, space);
                 });
                 self.wordless = false;

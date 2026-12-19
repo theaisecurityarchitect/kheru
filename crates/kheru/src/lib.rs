@@ -13,6 +13,7 @@
 //! [`template`] reads the design of a PPTX or POTX that is handed over, and
 //! [`edit`] changes a presentation that exists.
 
+mod advice;
 mod bridge;
 pub mod check;
 mod code;
@@ -193,6 +194,8 @@ pub struct Output {
     pub pptx: Vec<u8>,
     /// Things worth a look, such as text that does not fit.
     pub warnings: Vec<Problem>,
+    /// What would make the presentation better, though nothing is wrong.
+    pub advice: Vec<Problem>,
     /// The number of slides.
     pub slides: usize,
 }
@@ -211,6 +214,8 @@ pub struct Laid {
     pub clips: Vec<media::Clip>,
     /// Things worth a look.
     pub warnings: Vec<Problem>,
+    /// What would make the presentation better, though nothing is wrong.
+    pub advice: Vec<Problem>,
     /// Whether comments are written in the form PowerPoint writes since 2021.
     pub newer_comments: bool,
     /// The template the design was read from, or the file that is changed.
@@ -446,6 +451,7 @@ fn lay_out_from(
     match lay_out_raw(json, data, files, limits) {
         Ok(mut laid) => {
             laid.warnings = tidy_all(laid.warnings);
+            laid.advice = tidy_all(laid.advice);
             Ok(laid)
         }
         Err(f) => Err(Failure {
@@ -675,7 +681,8 @@ fn lay_out_raw(
         ));
     }
     check::close(&mut warnings);
-    for w in &mut warnings {
+    let mut advice = advice::of(&document, &slides);
+    for w in warnings.iter_mut().chain(&mut advice) {
         w.path = settle(&w.path, &value);
     }
     Ok(Laid {
@@ -685,6 +692,7 @@ fn lay_out_raw(
         media,
         clips,
         warnings,
+        advice,
         newer_comments,
         template,
         plan,
@@ -758,6 +766,7 @@ fn render_from(
             .as_ref()
             .map_or(laid.slides.len(), |p| p.order.len()),
         warnings: laid.warnings,
+        advice: laid.advice,
     })
 }
 
@@ -786,6 +795,28 @@ pub fn check_looking_up(
     limits: &Limits,
 ) -> Result<Vec<Problem>, Failure> {
     lay_out_from(json, data, Files::Found(files), limits).map(|l| l.warnings)
+}
+
+/// What [`review_looking_up`] found.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Review {
+    /// Things worth a look, such as text that does not fit.
+    pub warnings: Vec<Problem>,
+    /// What would make the presentation better, though nothing is wrong.
+    pub advice: Vec<Problem>,
+}
+
+/// As [`check_looking_up`], with the advice as well.
+pub fn review_looking_up(
+    json: &[u8],
+    data: Option<&serde_json::Value>,
+    files: &dyn Fn(&serde_json::Value) -> Assets,
+    limits: &Limits,
+) -> Result<Review, Failure> {
+    lay_out_from(json, data, Files::Found(files), limits).map(|l| Review {
+        warnings: l.warnings,
+        advice: l.advice,
+    })
 }
 
 /// The JSON Schema of a presentation.

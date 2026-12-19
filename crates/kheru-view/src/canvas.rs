@@ -825,94 +825,135 @@ fn blur(from: &[u8], to: &mut [u8], w: usize, h: usize, r: usize) {
 }
 
 /// Something drawn by itself: the colour of each pixel, already weakened by
-/// how much it covers, and that.
+/// how much it covers, and that. It is only as large as what it shows.
 pub struct Layer {
     color: Vec<[u8; 3]>,
-    pub alpha: Vec<u8>,
-    width: usize,
+    /// How much it covers, and where.
+    cover: Cover,
 }
 
 impl Layer {
     /// From the same thing drawn on black and on white: where the two
-    /// differ, what was there before shines through.
-    pub fn between(black: &[u8], white: &[u8], width: usize) -> Self {
-        let mut color = Vec::with_capacity(black.len() / 4);
-        let mut alpha = Vec::with_capacity(black.len() / 4);
-        for (b, w) in black
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .zip(white.as_chunks::<4>().0)
-        {
-            let through = (0..3).map(|i| w[i].saturating_sub(b[i])).max().unwrap_or(0);
-            alpha.push(255 - through);
-            color.push([b[0], b[1], b[2]]);
+    /// differ, what was there before shines through. Nothing if there is
+    /// nothing to see.
+    pub fn between(black: &[u8], white: &[u8], width: usize) -> Option<Self> {
+        let width = width.max(1);
+        let (black, white) = (black.as_chunks::<4>().0, white.as_chunks::<4>().0);
+        // Where the paper is as it was, there is nothing.
+        let empty = |b: &[u8; 4], w: &[u8; 4]| b[..3] == [0; 3] && w[..3] == [255; 3];
+        let (mut left, mut right, mut top, mut bottom) = (width, 0, usize::MAX, 0);
+        let rows = black.chunks_exact(width).zip(white.chunks_exact(width));
+        for (y, (b, w)) in rows.enumerate() {
+            let mut pairs = b.iter().zip(w);
+            let Some(first) = pairs.position(|(b, w)| !empty(b, w)) else {
+                continue;
+            };
+            let after = pairs.rev().position(|(b, w)| !empty(b, w));
+            // Counted from the end of the row.
+            let last = after.map_or(first, |n| width - 1 - n);
+            (left, right) = (left.min(first), right.max(last + 1));
+            (top, bottom) = (top.min(y), y + 1);
         }
-        Self {
+        if bottom == 0 {
+            return None;
+        }
+        let (wide, high) = (right - left, bottom - top);
+        let mut color = Vec::with_capacity(wide * high);
+        let mut alpha = Vec::with_capacity(wide * high);
+        for y in top..bottom {
+            let row = y * width + left..y * width + right;
+            for (b, w) in black[row.clone()].iter().zip(&white[row]) {
+                let through = (0..3).map(|i| w[i].saturating_sub(b[i])).max().unwrap_or(0);
+                alpha.push(255 - through);
+                color.push([b[0], b[1], b[2]]);
+            }
+        }
+        Some(Self {
             color,
-            alpha,
-            width: width.max(1),
-        }
+            cover: Cover {
+                alpha,
+                left: left as i64,
+                top: top as i64,
+                width: wide,
+                height: high,
+            },
+        })
     }
 
     /// What it covers.
-    pub fn cover(&self) -> Cover {
-        Cover {
-            alpha: self.alpha.clone(),
-            left: 0,
-            top: 0,
-            width: self.width,
-            height: self.alpha.len() / self.width,
-        }
+    pub fn cover(&self) -> &Cover {
+        &self.cover
     }
 
     /// The same with the alpha of something that covers less, such as
     /// softened edges.
-    pub fn within(mut self, cover: &Cover) -> Self {
-        for i in 0..self.alpha.len() {
-            let x = (i % self.width) as i64 - cover.left;
-            let y = (i / self.width) as i64 - cover.top;
+    pub fn within(mut self, other: &Cover) -> Self {
+        let Cover {
+            left, top, width, ..
+        } = self.cover;
+        for (i, (alpha, color)) in self.cover.alpha.iter_mut().zip(&mut self.color).enumerate() {
+            let x = left + (i % width) as i64 - other.left;
+            let y = top + (i / width) as i64 - other.top;
             let new =
-                if (0..cover.width as i64).contains(&x) && (0..cover.height as i64).contains(&y) {
-                    cover.alpha[y as usize * cover.width + x as usize].min(self.alpha[i])
+                if (0..other.width as i64).contains(&x) && (0..other.height as i64).contains(&y) {
+                    other.alpha[y as usize * other.width + x as usize].min(*alpha)
                 } else {
                     0
                 };
-            let old = u32::from(self.alpha[i]).max(1);
-            for c in &mut self.color[i] {
+            let old = u32::from(*alpha).max(1);
+            for c in color {
                 *c = (u32::from(*c) * u32::from(new) / old).min(255) as u8;
             }
-            self.alpha[i] = new;
+            *alpha = new;
         }
         self
     }
 
-    /// The mirror image below a line: `share` says how much is left so many
-    /// rows below it.
-    pub fn mirrored(&self, bottom: f64, gap: f64, share: impl Fn(f64) -> f64) -> Self {
-        let height = self.alpha.len() / self.width;
-        let mut out = Self {
-            color: vec![[0; 3]; self.color.len()],
-            alpha: vec![0; self.alpha.len()],
-            width: self.width,
-        };
-        for y in 0..height {
+    /// The mirror image below a line, as far as a picture of this height
+    /// shows it: `share` says how much is left so many rows below it.
+    pub fn mirrored(
+        &self,
+        bottom: f64,
+        gap: f64,
+        height: usize,
+        share: impl Fn(f64) -> f64,
+    ) -> Option<Self> {
+        // The rows that show something of it.
+        let end = (2.0 * bottom + gap - self.cover.top as f64 + 1.0).min(height as f64);
+        let first = (bottom + gap - 1.0).max(0.0);
+        if !(bottom + gap).is_finite() || end <= first {
+            return None;
+        }
+        let (first, end) = (first as usize, end as usize);
+        let wide = self.cover.width;
+        let mut color = vec![[0; 3]; wide * (end - first)];
+        let mut alpha = vec![0; wide * (end - first)];
+        for y in first..end {
             let below = y as f64 + 0.5 - bottom - gap;
-            let from = (bottom - below).floor();
-            if below <= 0.0 || from < 0.0 || from >= height as f64 {
+            let from = (bottom - below).floor() - self.cover.top as f64;
+            if below <= 0.0 || from < 0.0 || from >= self.cover.height as f64 {
                 continue;
             }
             let part = (share(below).clamp(0.0, 1.0) * 256.0) as u32;
             if part == 0 {
                 continue;
             }
-            let (to, from) = (y * self.width, from as usize * self.width);
-            for x in 0..self.width {
-                out.alpha[to + x] = (u32::from(self.alpha[from + x]) * part / 256) as u8;
-                out.color[to + x] = self.color[from + x].map(|c| (u32::from(c) * part / 256) as u8);
+            let (to, from) = ((y - first) * wide, from as usize * wide);
+            for x in 0..wide {
+                alpha[to + x] = (u32::from(self.cover.alpha[from + x]) * part / 256) as u8;
+                color[to + x] = self.color[from + x].map(|c| (u32::from(c) * part / 256) as u8);
             }
         }
-        out
+        Some(Self {
+            color,
+            cover: Cover {
+                alpha,
+                left: self.cover.left,
+                top: first as i64,
+                width: wide,
+                height: end - first,
+            },
+        })
     }
 
     /// Blurred as a whole.
@@ -920,27 +961,16 @@ impl Layer {
         if radius < 1.0 {
             return self;
         }
-        let height = self.alpha.len() / self.width;
-        let soft = |values: Vec<u8>| -> Vec<u8> {
-            let all = Cover {
-                alpha: values,
-                left: 0,
-                top: 0,
-                width: self.width,
-                height,
-            };
-            let wide = all.blurred(radius);
-            let by = all.left.abs_diff(wide.left) as usize;
-            (0..height)
-                .flat_map(|y| {
-                    let at = (y + by) * wide.width + by;
-                    wide.alpha[at..at + all.width].to_vec()
-                })
-                .collect()
+        let soft = |alpha: Vec<u8>| {
+            Cover {
+                alpha,
+                ..self.cover
+            }
+            .blurred(radius)
+            .alpha
         };
         let one = |i: usize| soft(self.color.iter().map(|c| c[i]).collect());
         let (r, g, b) = (one(0), one(1), one(2));
-        let alpha = soft(self.alpha.clone());
         Self {
             color: r
                 .into_iter()
@@ -948,8 +978,7 @@ impl Layer {
                 .zip(b)
                 .map(|((r, g), b)| [r, g, b])
                 .collect(),
-            alpha,
-            width: self.width,
+            cover: self.cover.blurred(radius),
         }
     }
 }
@@ -1122,11 +1151,26 @@ impl Canvas {
 
     /// Lays something drawn by itself over the picture.
     pub fn lay(&mut self, layer: &Layer) {
-        let pixels = self.data.as_chunks_mut::<4>().0.iter_mut();
-        for ((to, color), alpha) in pixels.zip(&layer.color).zip(&layer.alpha) {
-            for (to, c) in to.iter_mut().zip(color) {
-                let rest = u32::from(*to) * (255 - u32::from(*alpha)) / 255;
-                *to = (rest + u32::from(*c)).min(255) as u8;
+        let at = &layer.cover;
+        let rows = layer
+            .color
+            .chunks_exact(at.width.max(1))
+            .zip(at.alpha.chunks_exact(at.width.max(1)));
+        for (row, (colors, alphas)) in rows.enumerate() {
+            let y = at.top + row as i64;
+            if y < 0 || y >= self.height as i64 {
+                continue;
+            }
+            for (col, (color, alpha)) in colors.iter().zip(alphas).enumerate() {
+                let x = at.left + col as i64;
+                if x < 0 || x >= self.width as i64 {
+                    continue;
+                }
+                let i = (y as usize * self.width + x as usize) * 4;
+                for (to, c) in self.data[i..i + 3].iter_mut().zip(color) {
+                    let rest = u32::from(*to) * (255 - u32::from(*alpha)) / 255;
+                    *to = (rest + u32::from(*c)).min(255) as u8;
+                }
             }
         }
     }
@@ -1239,6 +1283,39 @@ mod tests {
                 assert!(!dark(x, 96) && dark(x, 104) && dark(x, 199), "{far} {x}");
             }
         }
+    }
+
+    #[test]
+    fn layers_are_as_large_as_what_they_show() {
+        let drawn = |ground: u8| {
+            let mut c = Canvas::new(40, 30);
+            c.data.fill(ground);
+            let o = Outline::rect(10.0, 5.0, 8.0, 4.0);
+            c.fill(&o, &Matrix::ONE, &Paint::Solid([200, 0, 0, 128]));
+            c.data
+        };
+        let layer = Layer::between(&drawn(0), &drawn(255), 40).unwrap();
+        let at = layer.cover();
+        assert_eq!((at.left, at.top, at.width, at.height), (10, 5, 8, 4));
+        // Laid on white it looks as if it had been drawn there.
+        let mut c = Canvas::new(40, 30);
+        c.lay(&layer);
+        for (a, b) in c.data.iter().zip(drawn(255)) {
+            assert!(a.abs_diff(b) <= 2 || b == 0, "{a} {b}");
+        }
+        // The mirror image begins below the line and the gap.
+        let image = layer.mirrored(9.0, 2.0, 30, |_| 1.0).unwrap();
+        let mut c = Canvas::new(40, 30);
+        c.lay(&image);
+        let red = |y: usize| c.data[(y * 40 + 12) * 4 + 1] < 200;
+        assert_eq!(
+            (0..30).filter(|y| red(*y)).collect::<Vec<_>>(),
+            [11, 12, 13, 14]
+        );
+        // What lies beyond the picture is not drawn, and takes no room.
+        assert!(layer.mirrored(9.0, 1.0e12, 30, |_| 1.0).is_none());
+        assert!(layer.mirrored(f64::NAN, 0.0, 30, |_| 1.0).is_none());
+        assert!(Layer::between(&[0; 16], &[255; 16], 2).is_none());
     }
 
     #[test]

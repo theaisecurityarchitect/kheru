@@ -688,3 +688,53 @@ fn data_never_becomes_notation_wherever_the_formula_stands() {
     ));
     assert!(slide.contains(r"50 \frac{1}{2}"), "{slide}");
 }
+
+/// Whether the data became notation: then there is a fraction.
+fn fraction_of(doc: Value) -> Result<bool, kheru::Problem> {
+    let mut doc = doc;
+    doc["kheru"] = json!(1);
+    doc["data"] = json!({"n": r"\frac{1}{2}"});
+    kheru::render(
+        doc.to_string().as_bytes(),
+        &kheru::Assets::new(),
+        &kheru::Limits::default(),
+    )
+    .map(|out| text(&sound(&out.pptx), "/ppt/slides/slide1.xml").contains("<m:f>"))
+    .map_err(|mut f| f.problems.remove(0))
+}
+
+#[test]
+fn data_stays_text_in_what_is_handed_over() {
+    // Names that mean something elsewhere, in what a component is given.
+    let eq = json!({"title": "T", "equation": "x {{n}}"});
+    for name in ["texts", "with", "params", "let", "a"] {
+        let given = json!({"a": {name: eq.clone()}});
+        let content = json!([format!("{{{{a.{name}}}}}")]);
+        let doc = json!({"components": {"c": {"params": {"a": null}, "content": content}},
+                         "slides": [{"type": "use", "component": "c", "with": given}]});
+        assert_eq!(fraction_of(doc), Ok(false), "{name}");
+        // The same as what the component has by itself.
+        let doc = json!({"components": {"c": {"params": given, "content": content}},
+                         "slides": [{"type": "use", "component": "c"}]});
+        assert_eq!(fraction_of(doc), Ok(false), "{name}");
+    }
+}
+
+#[test]
+fn a_formula_put_together_before_it_is_handed_over_is_refused() {
+    let with = |equation: Value, given: &str| {
+        fraction_of(json!({
+            "components": {"c": {"params": {"v": null}, "content": [{"title": "T", "equation": equation}]}},
+            "slides": [{"type": "use", "component": "c", "with": {"v": given}}]
+        }))
+    };
+    for equation in [json!("{{v}}"), json!({"tex": "{{v}}"})] {
+        let problem = with(equation.clone(), "x {{n}}").unwrap_err();
+        assert!(problem.message.contains("put together"), "{problem:?}");
+        // What the document writes itself is notation, and so is a formula
+        // that is data from end to end.
+        assert_eq!(with(equation.clone(), r"\frac{a}{b}"), Ok(true));
+        assert_eq!(with(equation, "{{n}}"), Ok(true));
+    }
+    assert_eq!(with(json!("y {{v}}"), "x {{n}}"), Ok(false));
+}

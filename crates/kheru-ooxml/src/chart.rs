@@ -85,7 +85,8 @@ impl PlotKind {
         matches!(self, Self::Scatter { .. } | Self::Bubble)
     }
 
-    fn is_round(self) -> bool {
+    /// Whether it is a pie or a ring.
+    pub fn is_round(self) -> bool {
         matches!(self, Self::Pie | Self::Doughnut { .. })
     }
 
@@ -167,6 +168,9 @@ pub struct PointLabel {
     pub text: String,
     /// Its character properties, on top of those of the other labels.
     pub look: Option<RunProps>,
+    /// Whether it says the name of the series, beside the point: a line that
+    /// carries its name at its end needs no legend.
+    pub series_name: bool,
 }
 
 /// A column of the workbook that no series shows, but that they are
@@ -291,6 +295,9 @@ pub struct Chart {
     /// Columns of the workbook the series are calculated from. They stand
     /// after the categories, before the series.
     pub source: Vec<SourceColumn>,
+    /// The part of the chart its plot and axes take, if not all that is left:
+    /// left, top, width and height, each as a share of the chart from 0 to 1.
+    pub plot_area: Option<[f64; 4]>,
     /// The look.
     pub style: ChartStyle,
 }
@@ -320,6 +327,7 @@ impl Chart {
             },
             secondary_axis: Axis::default(),
             source: Vec::new(),
+            plot_area: None,
             style: ChartStyle::default(),
         }
     }
@@ -523,7 +531,7 @@ fn write_point_labels(
             w.end();
             continue;
         }
-        if !cells && label.look.is_none() {
+        if !cells && label.look.is_none() && !label.series_name {
             continue;
         }
         w.start("c:dLbl");
@@ -553,6 +561,12 @@ fn write_point_labels(
             w.end();
             w.end().end();
         }
+        let named = DataLabels {
+            series_name: true,
+            position: Some("r"),
+            ..labels.clone()
+        };
+        let labels = if label.series_name { &named } else { labels };
         label_parts(w, labels, label.look.as_ref(), kind, style, cells);
         if cells {
             marked(w, true);
@@ -716,7 +730,11 @@ fn write_series(
         w.end();
     }
 
-    if s.label_column.is_some() || s.point_labels.iter().any(|l| l.look.is_some()) {
+    if s.label_column.is_some()
+        || s.point_labels
+            .iter()
+            .any(|l| l.look.is_some() || l.series_name)
+    {
         write_point_labels(w, s, index, kind, style);
     } else if let Some(labels) = &s.labels {
         write_labels(w, labels, kind, style);
@@ -1014,6 +1032,12 @@ impl Chart {
         if self.plots.is_empty() {
             return bad("a chart needs at least one plot");
         }
+        if self
+            .plot_area
+            .is_some_and(|a| a.iter().any(|v| !v.is_finite()))
+        {
+            return bad("the area of a plot must be given in numbers");
+        }
         let series: usize = self.plots.iter().map(|p| p.series.len()).sum();
         if series == 0 {
             return bad("a chart needs at least one series");
@@ -1181,7 +1205,18 @@ impl Chart {
         }
         w.val("c:autoTitleDeleted", u8::from(self.title.is_none()));
         w.start("c:plotArea");
-        w.start("c:layout").end();
+        w.start("c:layout");
+        if let Some(area) = self.plot_area {
+            w.start("c:manualLayout");
+            w.val("c:layoutTarget", "outer");
+            w.val("c:xMode", "edge");
+            w.val("c:yMode", "edge");
+            for (name, share) in ["c:x", "c:y", "c:w", "c:h"].into_iter().zip(area) {
+                w.val(name, (share.clamp(0.0, 1.0) * 10_000.0).round() / 10_000.0);
+            }
+            w.end();
+        }
+        w.end();
         let mut index = 0;
         for plot in &self.plots {
             write_plot(&mut w, self, plot, index, &cols);

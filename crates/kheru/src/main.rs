@@ -38,7 +38,8 @@ become out-1.png, out-2.png and so on; --sheet puts them on one picture.
 --width is the width of a slide, 1600 pixels if it is not given and 640 on a
 sheet. What does not look as in PowerPoint is told as a note, which is no
 warning. Pictures are never encrypted. Problems are printed one per line as
-\"/path/in/json: what is wrong (how to fix it)\".
+\"/path/in/json: what is wrong (how to fix it)\". Lines that begin with
+\"advice\" say what would make the slides better; they are no warnings.
 
 Exit codes: 0 fine, 1 the presentation has problems, 2 wrong usage or a
 file could not be read or written.
@@ -567,14 +568,15 @@ fn run() -> Result<bool, String> {
                 None => Assets::new(),
             };
             if args.command == "check" {
-                let checked = kheru::check_looking_up(&json, data, &files, &limits);
+                let checked = kheru::review_looking_up(&json, data, &files, &limits);
                 if let Some(problem) = failed.take() {
                     return Err(problem);
                 }
                 return match checked {
-                    Ok(warnings) => {
-                        print("warning", &warnings);
-                        Ok(warnings.is_empty() || !args.strict)
+                    Ok(found) => {
+                        print("warning", &found.warnings);
+                        print("advice", &found.advice);
+                        Ok(found.warnings.is_empty() || !args.strict)
                     }
                     Err(f) => {
                         print("error", &f.problems);
@@ -592,6 +594,7 @@ fn run() -> Result<bool, String> {
             match rendered {
                 Ok(out) => {
                     print("warning", &out.warnings);
+                    print("advice", &out.advice);
                     if args.strict && !out.warnings.is_empty() {
                         return Ok(false);
                     }

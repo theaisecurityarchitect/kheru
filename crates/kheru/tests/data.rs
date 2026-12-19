@@ -68,7 +68,9 @@ fn slides_are_repeated_over_data_and_values_are_formatted() {
         .unwrap()
         .to_owned();
     assert!(text(&pkg, &chart).contains("<c:v>3</c:v>"));
-    assert!(!out.pptx.windows(2).any(|w| w == b"{{"));
+    for name in pkg.names().filter(|n| n.ends_with(".xml")) {
+        assert!(!text(&pkg, name).contains("{{"), "{name}");
+    }
 
     // The same in German: the language decides how numbers and dates read.
     let german = REPORT.replace("en-GB", "de-DE");

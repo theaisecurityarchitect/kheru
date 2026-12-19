@@ -6,6 +6,8 @@
 //! step by step. The workbook holds what the author gave and formulas for the
 //! rest, so a number that is changed there moves the bars and their labels.
 
+use std::collections::HashSet;
+
 use kheru_ooxml::chart::{
     self as c, Chart, DataLabels, Plot, PlotKind, PointLabel, Series, SourceColumn,
 };
@@ -19,17 +21,32 @@ use crate::model::{AxisChoice, AxisSpec, ChartEl, ChartKind, LegendPos, Stacking
 use crate::scene::{Ph, Rect, Shape};
 use crate::values::Paint;
 
+/// How many unknown names get a hint.
+const HINTS: usize = 5;
+
 /// A format for numbers that have none: as many places as the values need,
-/// but no more than three.
+/// but no more than three, unless they are so small that nothing would be
+/// left of them.
 fn usual_format(values: &[f64]) -> String {
-    let places = (0..=3usize)
+    let most = values.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    let limit = if most > 0.0 {
+        // Three digits of the largest value.
+        (2.0 - most.log10().floor()).max(3.0)
+    } else {
+        3.0
+    };
+    if limit > 12.0 {
+        return "0.00E+00".to_owned();
+    }
+    let limit = limit as usize;
+    let places = (0..=limit)
         .find(|p| {
             let by = 10f64.powi(*p as i32);
             values
                 .iter()
                 .all(|v| ((v * by).round() / by - v).abs() <= v.abs() * 1e-9)
         })
-        .unwrap_or(3);
+        .unwrap_or(limit);
     if places == 0 {
         "#,##0".to_owned()
     } else {
@@ -38,12 +55,32 @@ fn usual_format(values: &[f64]) -> String {
 }
 
 /// The same format with a sign before what is added and what is taken away.
+/// One that has parts or conditions of its own stays as it is.
 fn signed(format: &str) -> String {
-    if format.contains(';') {
-        format.to_owned()
-    } else {
-        format!("+{format};-{format};{format}")
+    if crate::parts::format_parts(format) != Some(1) {
+        return format.to_owned();
     }
+    // A colour stands in front of everything else.
+    let mut at = 0;
+    while let Some(inner) = format[at..]
+        .strip_prefix('[')
+        .and_then(|f| f.split(']').next())
+    {
+        if inner.starts_with(['<', '>', '=']) {
+            return format.to_owned();
+        }
+        if inner.starts_with('$')
+            || matches!(
+                inner.to_lowercase().as_str(),
+                "h" | "hh" | "m" | "mm" | "s" | "ss"
+            )
+        {
+            break;
+        }
+        at += inner.len() + 2;
+    }
+    let (color, rest) = format.split_at(at);
+    format!("{color}+{rest};{color}-{rest};{format}")
 }
 
 /// A bar of a waterfall: where it starts and where it ends.
@@ -51,6 +88,9 @@ fn signed(format: &str) -> String {
 struct Step {
     from: f64,
     to: f64,
+    /// What the author gave, or what was worked out for a total. Not the
+    /// difference of the two, which is not exactly the same.
+    value: Option<f64>,
     total: bool,
 }
 
@@ -123,6 +163,10 @@ impl Builder<'_> {
                 "legend",
                 !matches!(e.legend, LegendPos::Auto | LegendPos::None),
             ),
+            (
+                "highlight",
+                e.highlight.0.iter().any(|h| !h.trim().is_empty()),
+            ),
             ("y2_axis", e.y2_axis != AxisSpec::default()),
             (
                 "x_axis",
@@ -173,26 +217,46 @@ impl Builder<'_> {
         }
     }
 
-    /// The format of the numbers: the one asked for, or one that suits them.
-    fn number_format(&mut self, e: &ChartEl, values: &[f64], path: &str) -> String {
-        let own = e.labels.0.as_ref().and_then(|l| l.format.as_ref());
-        let key = match own {
-            Some(_) if e.series[0].labels.is_some() => "series/0/labels/format",
-            Some(_) => "labels/format",
-            None => "format",
-        };
-        match own.or(e.format.as_ref()) {
-            Some(f) if crate::parts::is_number_format(f) => f.clone(),
-            Some(f) => {
-                self.error(
-                    &format!("{path}/{key}"),
-                    format!("\"{f}\" is not a number format"),
-                    Some("for example \"#,##0\", \"0.0\" or \"0%\""),
-                );
-                usual_format(values)
-            }
-            None => usual_format(values),
+    /// A format somebody asked for, if it is one.
+    fn format_asked(&mut self, format: Option<&String>, at: &str) -> Option<String> {
+        let f = format?;
+        if crate::parts::is_number_format(f) {
+            return Some(f.clone());
         }
+        self.error(
+            at,
+            format!("\"{f}\" is not a number format"),
+            Some("for example \"#,##0\", \"0.0\" or \"0%\""),
+        );
+        None
+    }
+
+    /// The formats of the values and of their shares: the ones asked for, or
+    /// those that suit them. The format of the labels is for what they show.
+    fn number_formats(
+        &mut self,
+        e: &ChartEl,
+        values: &[f64],
+        percent: bool,
+        path: &str,
+    ) -> (String, String) {
+        let own = e.labels.0.as_ref().and_then(|l| l.format.as_ref());
+        let key = if e.series[0].labels.is_some() {
+            "series/0/labels/format"
+        } else {
+            "labels/format"
+        };
+        let labels = self.format_asked(own, &format!("{path}/{key}"));
+        let chart = self.format_asked(e.format.as_ref(), &format!("{path}/format"));
+        let (values_as, shares_as) = if percent {
+            (chart, labels)
+        } else {
+            (labels.or(chart), None)
+        };
+        (
+            values_as.unwrap_or_else(|| usual_format(values)),
+            shares_as.unwrap_or_else(|| "0%".to_owned()),
+        )
     }
 
     fn waterfall(
@@ -203,38 +267,62 @@ impl Builder<'_> {
         path: &str,
     ) -> Option<Chart> {
         let spec = &e.series[0];
-        let mut is_total = vec![false; categories.len()];
-        for (i, name) in e.totals.iter().enumerate() {
-            let mut found = false;
-            for (c, t) in categories.iter().zip(&mut is_total) {
-                if c == name {
-                    *t = true;
-                    found = true;
-                }
-            }
-            if !found {
-                let near = crate::decode::closest(name, categories.iter().map(String::as_str));
-                let hint = near.map(|n| format!("did you mean \"{n}\"?"));
-                self.error(
-                    &format!("{path}/totals/{i}"),
-                    format!("no category is named \"{name}\""),
-                    hint.as_deref(),
-                );
-            }
+        if e.totals.len() > categories.len() {
+            self.error(
+                &format!("{path}/totals"),
+                format!(
+                    "{} totals for {} categories",
+                    e.totals.len(),
+                    categories.len()
+                ),
+                None,
+            );
+            return None;
+        }
+        let names: HashSet<&str> = categories.iter().map(String::as_str).collect();
+        let totals: HashSet<&str> = e.totals.iter().map(String::as_str).collect();
+        let is_total: Vec<bool> = categories
+            .iter()
+            .map(|c| totals.contains(c.as_str()))
+            .collect();
+        let unknown = e.totals.iter().enumerate();
+        for (n, (i, name)) in unknown
+            .filter(|(_, t)| !names.contains(t.as_str()))
+            .enumerate()
+        {
+            // To look for a name like it takes a while.
+            let near = (n < HINTS)
+                .then(|| crate::decode::closest(name, categories.iter().map(String::as_str)))
+                .flatten();
+            let hint = near.map(|n| format!("did you mean \"{n}\"?"));
+            let short: String = name.chars().take(80).collect();
+            self.error(
+                &format!("{path}/totals/{i}"),
+                format!("no category is named \"{short}\""),
+                hint.as_deref(),
+            );
+        }
+        if let Some(i) = (3..e.colors.len()).next() {
+            self.warn(
+                &format!("{path}/colors/{i}"),
+                "a waterfall has three colours: for what is added, for what is taken away and for the totals",
+                None,
+            );
         }
 
         // Where each bar starts and ends.
         let mut level = 0.0f64;
-        let mut steps: Vec<Option<Step>> = Vec::new();
+        let mut steps: Vec<Step> = Vec::new();
         for (i, total) in is_total.iter().copied().enumerate() {
             let at = format!("{path}/series/0/values/{i}");
             let value = spec.values.get(i).copied().flatten();
             let step = match (total, value) {
-                (true, None) => Some(Step {
+                (true, None) => Step {
                     from: 0.0,
                     to: level,
+                    value: Some(level),
                     total,
-                }),
+                },
                 (true, Some(v)) => {
                     let off = (v - level).abs() > 1e-6 * v.abs().max(level.abs()).max(1e-9);
                     if i > 0 && off {
@@ -248,27 +336,35 @@ impl Builder<'_> {
                             Some("write null to have it worked out"),
                         );
                     }
-                    Some(Step {
+                    Step {
                         from: 0.0,
                         to: v,
+                        value,
                         total,
-                    })
+                    }
                 }
-                (false, Some(v)) => Some(Step {
+                (false, Some(v)) => Step {
                     from: level,
                     to: level + v,
+                    value,
                     total,
-                }),
+                },
                 (false, None) => {
                     self.warn(
                         &at,
                         format!("the step \"{}\" has no value", categories[i]),
                         Some("a sum is worked out for the categories named in \"totals\""),
                     );
-                    None
+                    // It stays where the step before it ended.
+                    Step {
+                        from: level,
+                        to: level,
+                        value: None,
+                        total,
+                    }
                 }
             };
-            level = step.map_or(level, |s| s.to);
+            level = step.to;
             if !level.is_finite() || level.abs() > 1e100 {
                 self.error(&at, "the sum of the steps is too large", None);
                 return None;
@@ -276,8 +372,8 @@ impl Builder<'_> {
             steps.push(step);
         }
 
-        let sizes: Vec<f64> = steps.iter().flatten().map(|s| s.to - s.from).collect();
-        let plain = self.number_format(e, &sizes, path);
+        let sizes: Vec<f64> = steps.iter().filter_map(|s| s.value).collect();
+        let (plain, _) = self.number_formats(e, &sizes, false, path);
         let change = signed(&plain);
 
         // The workbook: A the names, B what each step changes, C the level
@@ -288,17 +384,12 @@ impl Builder<'_> {
                 .enumerate()
                 .map(|(i, s)| {
                     let row = i + 2;
-                    let before = match s {
-                        Some(s) if s.total => "0".to_owned(),
-                        _ if i == 0 => "0".to_owned(),
-                        _ => format!("C{}", i + 1),
+                    let before = if s.total || i == 0 {
+                        "0".to_owned()
+                    } else {
+                        format!("C{}", i + 1)
                     };
-                    let still = Step {
-                        from: 0.0,
-                        to: 0.0,
-                        total: false,
-                    };
-                    let (formula, value) = f(s.as_ref().unwrap_or(&still), before, format!("C{row}"));
+                    let (formula, value) = f(s, before, format!("C{row}"));
                     (formula, Some(value))
                 })
                 .unzip()
@@ -312,33 +403,25 @@ impl Builder<'_> {
         };
         let mut given = Vec::new();
         let mut levels = Vec::new();
-        let mut level = 0.0;
         for (i, s) in steps.iter().enumerate() {
             let row = i + 2;
-            let value = spec.values.get(i).copied().flatten();
-            match s {
-                Some(s) => {
+            given.push(match s.value {
+                Some(v) => {
                     // A total that was left out is the level before it.
-                    let formula = if value.is_none() {
-                        before_of(i)
-                    } else {
-                        String::new()
+                    let formula = match spec.values.get(i).copied().flatten() {
+                        Some(_) => String::new(),
+                        None => before_of(i),
                     };
-                    let format = if s.total { &plain } else { &change };
-                    given.push(made(formula, s.to - s.from, format));
-                    let formula = if s.total {
-                        format!("B{row}")
-                    } else {
-                        format!("{}+B{row}", before_of(i))
-                    };
-                    level = s.to;
-                    levels.push(made(formula, level, &plain));
+                    made(formula, v, if s.total { &plain } else { &change })
                 }
-                None => {
-                    given.push(CellValue::Empty);
-                    levels.push(made(before_of(i), level, &plain));
-                }
-            }
+                None => CellValue::Empty,
+            });
+            let formula = if s.total {
+                format!("B{row}")
+            } else {
+                format!("{}+B{row}", before_of(i))
+            };
+            levels.push(made(formula, s.to, &plain));
         }
 
         let mut bars: Vec<Series> = Vec::new();
@@ -448,11 +531,12 @@ impl Builder<'_> {
             let point_labels = steps
                 .iter()
                 .map(|s| PointLabel {
-                    text: s.map_or(String::new(), |s| {
+                    text: s.value.map_or(String::new(), |v| {
                         let format = if s.total { &plain } else { &change };
-                        kheru_view::number_text(s.to - s.from, format, &lang)
+                        kheru_view::number_text(v, format, &lang)
                     }),
                     look: None,
+                    ..PointLabel::default()
                 })
                 .collect();
             plots.push(Plot {
@@ -504,6 +588,7 @@ impl Builder<'_> {
             category_axis,
             value_axis,
             secondary_axis: c::Axis::default(),
+            plot_area: None,
             source: vec![
                 SourceColumn {
                     name: name_of(&spec.name, "Change"),
@@ -557,15 +642,30 @@ impl Builder<'_> {
             );
             return None;
         }
-        let plain = self.number_format(e, &values, path);
+        // As in a pie, the share takes the place of the value.
+        let percent = e.labels.0.as_ref().is_some_and(|l| l.percent);
+        let (plain, share_as) = self.number_formats(e, &values, percent, path);
+        if percent && values[0] <= 0.0 {
+            self.warn(
+                &format!("{path}/series/0/values/0"),
+                "the labels show shares of the first stage, which is 0: all of them are 0",
+                Some("put the largest stage first, or leave \"percent\" out"),
+            );
+        }
+        let unused = usize::from(spec.color.is_none());
+        if e.colors.len() > unused {
+            self.warn(
+                &format!("{path}/colors/{unused}"),
+                "a funnel has one colour",
+                Some("\"colors\" of the series gives each stage its own"),
+            );
+        }
         let last = n + 1;
         let color = spec
             .color
             .or(e.colors.first().copied())
             .map(|p| p.0)
             .or_else(|| Paint::parse("accent1").ok())?;
-        // As in a pie, the share takes the place of the value.
-        let percent = e.labels.0.as_ref().is_some_and(|l| l.percent);
         let labelled = !e.labels.1 && e.labels.0.as_ref().is_none_or(|l| l.value || l.percent);
         let lang = self.lang.clone().unwrap_or_default();
         let shares: Vec<f64> = values
@@ -585,7 +685,7 @@ impl Builder<'_> {
                 cells: shares
                     .iter()
                     .enumerate()
-                    .map(|(i, s)| made(format!("IF(B$2>0,B{}/B$2,0)", i + 2), *s, "0%"))
+                    .map(|(i, s)| made(format!("IF(B$2>0,B{}/B$2,0)", i + 2), *s, &share_as))
                     .collect(),
             });
         }
@@ -612,7 +712,7 @@ impl Builder<'_> {
         let (on_bar, beside): (Vec<PointLabel>, Vec<PointLabel>) = (0..n)
             .map(|i| {
                 let text = if percent {
-                    kheru_view::number_text(shares[i], "0%", &lang)
+                    kheru_view::number_text(shares[i], &share_as, &lang)
                 } else {
                     kheru_view::number_text(values[i], &plain, &lang)
                 };
@@ -622,12 +722,26 @@ impl Builder<'_> {
                     values[i] / most * wide > (text.chars().count() as f64 + 1.0) * size * 0.6;
                 if !fits {
                     let look = Some(dark.clone());
-                    return (PointLabel::default(), PointLabel { text, look });
+                    return (
+                        PointLabel::default(),
+                        PointLabel {
+                            text,
+                            look,
+                            ..PointLabel::default()
+                        },
+                    );
                 }
                 let light = kheru_ooxml::color::contrast([255; 3], on)
                     >= kheru_ooxml::color::contrast([17, 24, 39], on);
                 let look = Some(look(if light { [255; 3] } else { [17, 24, 39] }));
-                (PointLabel { text, look }, PointLabel::default())
+                (
+                    PointLabel {
+                        text,
+                        look,
+                        ..PointLabel::default()
+                    },
+                    PointLabel::default(),
+                )
             })
             .unzip();
         let column = labelled.then_some(usize::from(percent));
@@ -698,6 +812,7 @@ impl Builder<'_> {
             value_axis,
             secondary_axis: c::Axis::default(),
             source,
+            plot_area: None,
             style,
         })
     }

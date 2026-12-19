@@ -688,6 +688,17 @@ pub fn slide(design: &Design, slide: &SceneSlide, back: Option<&Behind>, out: &m
             note(path, ratio, need, None);
         }
     }
+    if [&view.work, &view.points, &view.pixels]
+        .iter()
+        .any(|w| w.fell_short())
+    {
+        push(
+            out,
+            &slide.path,
+            "the slide holds so much that not everything was checked exactly: some colours behind texts and some signs of the template were not looked at".into(),
+            "split the slide, and look at it yourself",
+        );
+    }
     for (path, (ratio, need, cell)) in faint {
         let place = cell.map_or(String::new(), |(r, c)| format!(" in row {r}, column {c}"));
         push(
@@ -712,7 +723,9 @@ pub fn slide(design: &Design, slide: &SceneSlide, back: Option<&Behind>, out: &m
             ),
             if path == "/footer" {
                 "the design sets this size; a template can be changed to use larger text"
-            } else if path.ends_with("/source") || path.ends_with("/diagram") {
+            } else if path.ends_with("/diagram")
+                || path.ends_with("/source") && path != format!("{}/source", slide.path)
+            {
                 "give the diagram more room, shorten its labels, or split it over several slides; a flowchart can also run the other way (LR or TB)"
             } else {
                 "shorten the text or split the slide"

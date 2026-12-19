@@ -942,6 +942,17 @@ fn the_calculated_bars_of_a_waterfall_are_not_taken_for_data() {
             && problems[0].path.ends_with("/charts/W/series"),
         "{problems:?}"
     );
+    // Other names would leave the labels and the workbook behind.
+    let changes = json!([{"slide": 1, "charts": {"W": {"categories": ["c", "d"]}}}]);
+    let problems = run(file.clone(), &doc(changes)).expect_err("it should fail");
+    assert!(
+        problems[0].path.ends_with("/charts/W/categories"),
+        "{problems:?}"
+    );
+    // As many series as the file has are no better.
+    let all: Vec<_> = (0..7).map(|_| json!({"values": [1, 2]})).collect();
+    let changes = json!([{"slide": 1, "charts": {"W": {"series": all}}}]);
+    run(file.clone(), &doc(changes)).expect_err("it should fail");
     // Its description can be changed.
     run(
         file,

@@ -29,12 +29,13 @@
       {"when": "Feb 2027", "title": "Code freeze", "state": "planned"},
       {"when": "15 Mar 2027", "title": "Go-live", "text": "Was 1 March", "state": "warning"}],
     "trend": {
-      "title": "Defects are found faster than they are closed",
+      "title": "Since week 50 we close more defects than we find",
       "unit": "Defects per week",
       "periods": ["CW 44", "CW 45", "CW 46", "CW 47", "CW 48", "CW 49", "CW 50"],
       "series": [{"name": "Opened", "values": [8, 11, 14, 12, 15, 13, 9]},
                  {"name": "Closed", "values": [6, 7, 9, 12, 11, 12, 13]}],
-      "summary": "Since week 50 more defects are closed than opened."
+      "summary": "If the rate holds, the 17 open class A defects are closed by the end of January.",
+      "source": "Source: defect tracker, 14 December 2026"
     },
     "budget": {
       "header": ["Work package", "Budget", "Spent", "Forecast", "Status"],
@@ -77,12 +78,13 @@
          "series": [{"type": "each", "in": "trend.series", "as": "s", "content": [
            {"name": "{{s.name}}", "values": "{{s.values}}"}]}],
          "markers": true, "y_axis": {"title": "{{ trend.unit | default:'' }}"}},
-       "takeaway": "{{ trend.summary | default:'' }}"}]},
+       "takeaway": "{{ trend.summary | default:'' }}", "source": "{{ trend.source | default:'' }}"}]},
     {"type": "if", "test": "budget", "content": [
       {"title": "{{ labels.budget | default:'Budget by work package' }}",
        "table": {"header": ["{{budget.header}}"], "rows": "{{budget.rows}}",
          "footer": [{"type": "if", "test": "budget.total", "content": ["{{budget.total}}"]}],
-         "column_align": ["left", "right", "right", "right", "left"]}}]},
+         "column_align": ["left", "right", "right", "right", "left"]},
+       "source": "{{ budget.source | default:'' }}"}]},
     {"type": "if", "test": "risks", "content": [
       {"title": "{{ labels.risks | default:'Risks and what we do about them' }}", "content": {"type": "cards", "items": [
         {"type": "each", "in": "risks", "as": "r", "content": [

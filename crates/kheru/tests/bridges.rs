@@ -33,13 +33,16 @@ fn rows(pkg: &Package) -> Vec<Vec<(String, Option<String>)>> {
     let data = sheet.path(ns::S, &["sheetData"]).unwrap();
     data.elements()
         .map(|r| {
-            r.elements()
-                .map(|c| {
-                    let formula = c.child(ns::S, "f").map(|f| f.text());
-                    let value = c.child(ns::S, "v").map_or_else(|| c.text(), |v| v.text());
-                    (value, formula)
-                })
-                .collect()
+            // Empty cells are not written: each has its place in the row.
+            let mut row = Vec::new();
+            for c in r.elements() {
+                let formula = c.child(ns::S, "f").map(|f| f.text());
+                let value = c.child(ns::S, "v").map_or_else(|| c.text(), |v| v.text());
+                let at = usize::from(c.attr("r").unwrap().as_bytes()[0] - b'A');
+                row.resize(at, (String::new(), None));
+                row.push((value, formula));
+            }
+            row
         })
         .collect()
 }
@@ -47,8 +50,7 @@ fn rows(pkg: &Package) -> Vec<Vec<(String, Option<String>)>> {
 /// The numbers of a column of the workbook, found by its name.
 fn column(pkg: &Package, name: &str) -> Vec<f64> {
     let rows = rows(pkg);
-    // The corner is empty and not written.
-    let at = rows[0].iter().position(|c| c.0 == name).expect(name) + 1;
+    let at = rows[0].iter().position(|c| c.0 == name).expect(name);
     rows[1..]
         .iter()
         .map(|r| (r[at].0.parse::<f64>().unwrap() * 1e6).round() / 1e6)
@@ -195,4 +197,96 @@ fn the_bars_come_category_by_category() {
     let slide = text(&pkg, "/ppt/slides/slide1.xml");
     assert!(slide.contains(r#"bldStep="category""#), "{slide}");
     assert!(!slide.contains(r#"bldStep="series""#), "{slide}");
+}
+
+#[test]
+fn the_workbook_holds_what_was_given() {
+    // 0.1 + 0.2 is a little more than 0.3 in a machine; nobody gave that.
+    let (pkg, _) = done(&waterfall(&json!([0.1, 0.2, 0.3, null]), &json!(["d"])));
+    let rows = rows(&pkg);
+    let given: Vec<&str> = rows[1..4].iter().map(|r| r[1].0.as_str()).collect();
+    assert_eq!(given, ["0.1", "0.2", "0.3"]);
+    let chart = text(&pkg, "/ppt/charts/chart1.xml");
+    assert!(chart.contains("<a:t>+0,2</a:t>"), "{chart}");
+}
+
+#[test]
+fn a_step_without_a_value_stays_where_the_others_are() {
+    // So the bars are the same before and after Excel works them out.
+    let (pkg, _) = done(&waterfall(&json!([10, null, 5, null]), &json!(["d"])));
+    assert_eq!(column(&pkg, "Level"), [10.0, 10.0, 15.0, 15.0]);
+    assert_eq!(column(&pkg, "Base"), [0.0, 10.0, 10.0, 0.0]);
+    assert_eq!(column(&pkg, "Labels"), [10.0, 10.0, 15.0, 15.0]);
+}
+
+#[test]
+fn formats_belong_to_what_is_shown() {
+    let funnel = json!({"kind": "funnel", "alt": "x", "categories": ["a", "b"], "format": "0.0",
+                        "labels": {"percent": true, "format": "0.0%"}, "series": [{"values": [8, 3]}]});
+    let (pkg, _) = done(&funnel);
+    let chart = text(&pkg, "/ppt/charts/chart1.xml");
+    assert!(chart.contains("<a:t>37,5%</a:t>"), "{chart}");
+
+    // Values that three places would make nothing of.
+    let small = json!({"kind": "funnel", "alt": "x", "categories": ["a", "b"],
+                       "series": [{"values": [0.0004, 0.00012]}]});
+    let (pkg, _) = done(&small);
+    assert!(text(&pkg, "/ppt/charts/chart1.xml").contains("0,00012"));
+
+    // A colour stands before the sign; what is within quotes divides nothing.
+    let with = |format: &str| {
+        let mut chart = waterfall(&json!([10, -3, 1, null]), &json!(["d"]));
+        chart["format"] = json!(format);
+        run(&chart)
+    };
+    let book = |pkg: &Package| {
+        let books = pkg.targets_by_type("/ppt/charts/chart1.xml", ns::rel::PACKAGE);
+        let limits = kheru_ooxml::Limits::default();
+        let book = Package::read(&pkg.get(&books[0]).unwrap().data, &limits).unwrap();
+        text(&book, "/xl/styles.xml")
+    };
+    let (pkg, _) = with("[Red]0").unwrap();
+    assert!(
+        book(&pkg).contains("[Red]+0;[Red]-0;[Red]0"),
+        "{}",
+        book(&pkg)
+    );
+    let (pkg, _) = with("0\"a;b\"").unwrap();
+    assert!(text(&pkg, "/ppt/charts/chart1.xml").contains("<a:t>+10a;b</a:t>"));
+    for bad in ["0\"a", "[Red0", "0]", "0;0;0;0;0", "0\\"] {
+        assert!(with(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn colours_and_shares_that_say_nothing_are_told() {
+    let mut chart = waterfall(&json!([10, -3, 1, null]), &json!(["d"]));
+    chart["colors"] = json!(["good", "bad", "accent1", "accent2"]);
+    assert_eq!(done(&chart).1[0].path, "/slides/0/chart/colors/3");
+    let funnel = json!({"kind": "funnel", "alt": "x", "categories": ["a", "b"], "labels": {"percent": true},
+                        "colors": ["accent1", "accent2"], "series": [{"values": [0, 3]}]});
+    let warnings = done(&funnel).1;
+    let told: Vec<&str> = warnings.iter().map(|w| w.path.as_str()).collect();
+    assert_eq!(
+        told,
+        [
+            "/slides/0/chart/series/0/values/0",
+            "/slides/0/chart/colors/1"
+        ]
+    );
+}
+
+#[test]
+fn many_wrong_totals_take_no_time() {
+    let long = "x".repeat(58);
+    let names =
+        |mark: &str| -> Vec<String> { (0..1600).map(|i| format!("{long}{mark}{i:05}")).collect() };
+    let begun = std::time::Instant::now();
+    let mut chart = json!({"kind": "waterfall", "alt": "x", "categories": names(""), "totals": names("q"),
+                           "series": [{"values": vec![1; 1600]}]});
+    assert!(run(&chart).is_err());
+    chart["totals"] = json!(vec!["a"; 1601]);
+    let problems = run(&chart).unwrap_err();
+    assert_eq!(problems[0].path, "/slides/0/chart/totals");
+    assert!(begun.elapsed().as_secs() < 20, "{:?}", begun.elapsed());
 }

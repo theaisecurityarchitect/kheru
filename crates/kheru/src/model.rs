@@ -1310,8 +1310,9 @@ words! {
 }
 
 words! {
-    /// Where the legend sits.
-    pub enum LegendPos { Auto = "auto", Bottom = "bottom", Top = "top", Left = "left", Right = "right", None = "none" }
+    /// Where the legend sits. "direct": there is none, each line carries its
+    /// name at its end.
+    pub enum LegendPos { Auto = "auto", Direct = "direct", Bottom = "bottom", Top = "top", Left = "left", Right = "right", None = "none" }
 }
 
 words! {
@@ -1440,8 +1441,12 @@ object! {
         pub totals: Vec<String>,
         /// How series share the space.
         pub stacking: Stacking,
-        /// Where the legend sits. By default at the bottom when there is
-        /// more than one series, and none otherwise.
+        /// What the chart is about: the names of series or of categories.
+        /// They keep their colours, everything else becomes grey.
+        pub highlight: OneOrMany<String>,
+        /// Where the legend sits. By default the lines of a line chart carry
+        /// their names at their ends where there is room for that; otherwise
+        /// the legend is at the bottom when there is more than one series.
         pub legend: LegendPos,
         /// Labels on the points.
         pub labels: Labels,
@@ -2047,6 +2052,8 @@ words! {
         Title = "title",
         /// The start of a section.
         Section = "section",
+        /// One sentence, large and alone: the title.
+        Statement = "statement",
         /// A title and text.
         Text = "text",
         /// A title and two columns.
@@ -2083,7 +2090,8 @@ object! {
         pub layout: Layout,
         /// The title. Every slide should have one, even if hidden layouts do not show it.
         pub title: Inline,
-        /// A second line under the title of a title, section or closing slide.
+        /// A second line under the title of a title, section, statement or
+        /// closing slide.
         pub subtitle: Inline,
         /// The body: text and elements, one below the other.
         pub content: Content,
@@ -2097,7 +2105,8 @@ object! {
         pub left_title: Inline,
         /// The heading of the right side of a comparison.
         pub right_title: Inline,
-        /// The picture of a picture slide.
+        /// The picture of a picture slide; on a title slide it fills the
+        /// coloured area.
         pub picture: Option<Picture>,
         /// The chart of a chart slide.
         pub chart: Option<ChartEl>,
@@ -2122,6 +2131,9 @@ object! {
         pub quote: Option<Quote>,
         /// One line under the content that sums the slide up.
         pub takeaway: Inline,
+        /// Where the figures of the slide come from: a small line under the
+        /// content, such as "Source: annual accounts 2026".
+        pub source: Inline,
         /// Elements placed freely, on top of what the layout holds.
         pub elements: Content,
         /// Speaker notes.

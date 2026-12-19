@@ -6,45 +6,45 @@
   "footer": {"text": "Project Atlas · Steering committee", "date": "18 December 2026"},
   "slides": [
     {"layout": "title", "title": "Project Atlas", "subtitle": "Status for the steering committee · December 2026"},
-    {"title": "Where we stand", "content": {"type": "status", "items": [
+    {"title": "Atlas is on budget but two weeks late; quality decides the date", "content": {"type": "status", "items": [
       {"label": "Schedule", "state": "warning", "text": "Go-live moves from 1 March to 15 March; data migration needs a second test run"},
       {"label": "Budget", "state": "good", "text": "1.84 of 2.40 M€ spent, forecast 2.35 M€"},
       {"label": "Scope", "state": "good", "text": "All 42 must-have requirements are built"},
       {"label": "Quality", "state": "bad", "text": "17 open defects of class A, target is zero before the freeze", "badge": "Critical"},
       {"label": "Team", "state": "good", "text": "Fully staffed; two new testers started in November"}]},
      "takeaway": "Decision needed today: accept the new go-live date."},
-    {"title": "Key figures", "numbers": [
+    {"title": "78 % is done, and 17 defects stand between us and the freeze", "numbers": [
       {"value": "78 %", "label": "work completed", "detail": "+9 points since November", "trend": "up", "state": "good"},
       {"value": "1.84 M€", "label": "spent of 2.40 M€", "detail": "77 % of budget", "trend": "flat"},
       {"value": "17", "label": "class A defects", "detail": "+5 since November", "trend": "up", "state": "bad"},
       {"value": "14 days", "label": "delay", "detail": "new go-live 15 March", "state": "warning"}]},
-    {"title": "Milestones", "timeline": [
+    {"title": "The second migration test in January sets the new go-live", "timeline": [
       {"when": "Jun 2026", "title": "Design approved", "state": "done"},
       {"when": "Oct 2026", "title": "Build complete", "state": "done"},
       {"when": "Jan 2027", "title": "Second migration test", "text": "Added after the first run", "state": "active"},
       {"when": "Feb 2027", "title": "Code freeze", "state": "planned"},
       {"when": "15 Mar 2027", "title": "Go-live", "text": "Was 1 March", "state": "warning"}]},
-    {"title": "Defects are found faster than they are closed",
+    {"title": "Since week 50 we close more defects than we find",
      "chart": {"kind": "line", "categories": ["CW 44", "CW 45", "CW 46", "CW 47", "CW 48", "CW 49", "CW 50"],
        "series": [{"name": "Opened", "values": [8, 11, 14, 12, 15, 13, 9]},
-                  {"name": "Closed", "values": [6, 7, 9, 12, 11, 12, 13]},
-                  {"name": "Open class A", "values": [9, 12, 15, 14, 18, 19, 17], "kind": "column", "axis": "secondary"}],
-       "markers": true, "y_axis": {"title": "Defects per week"}, "y2_axis": {"title": "Open class A"}},
-     "takeaway": "Since week 50 more defects are closed than opened."},
-    {"title": "Budget by work package",
+                  {"name": "Closed", "values": [6, 7, 9, 12, 11, 12, 13]}],
+       "highlight": "Closed", "y_axis": {"title": "Defects per week", "min": 0}},
+     "takeaway": "If the rate holds, the 17 open class A defects are closed by the end of January.",
+     "source": "Source: defect tracker, 14 December 2026"},
+    {"title": "Data migration costs 50 k€ more, training and test save it again",
      "table": {"header": [["Work package", "Budget", "Spent", "Forecast", "Status"]],
        "rows": [["Design", "310", "305", "305", "Done"],
                 ["Build", "980", "940", "990", "On track"],
-                ["Data migration", "420", "310", "470", "Over by 50"],
+                ["Data migration", "420", "310", "470", {"type": "strong", "text": "Over by 50"}],
                 ["Test", "390", "185", "360", "On track"],
                 ["Training and roll-out", "300", "100", "220", "Under by 80"]],
        "footer": [["Total (k€)", "2,400", "1,840", "2,345", ""]],
        "column_align": ["left", "right", "right", "right", "left"], "columns": [3, 1.2, 1.2, 1.2, 1.8]}},
-    {"title": "Risks and what we do about them", "content": {"type": "cards", "items": [
+    {"title": "Migration quality is the one risk that can still move the date", "content": {"type": "cards", "items": [
       {"kicker": "High", "title": "Migration quality", "text": "8 % of customer records failed the first run. Second run on 12 January with corrected rules."},
       {"kicker": "Medium", "title": "Key people", "text": "The lead architect leaves in April. Hand-over to her deputy starts in January."},
       {"kicker": "Low", "title": "Supplier", "text": "Interface partner delivers two weeks late; a workaround is tested."}]}},
-    {"title": "Next steps", "layout": "two_columns",
+    {"title": "We need two decisions today to keep 15 March", "layout": "two_columns",
      "left": [{"type": "heading", "text": "Until end of January"}, {"type": "enum", "items": [
         "Second migration test run", "Close all class A defects", "Train the 40 key users"]}],
      "right": [{"type": "heading", "text": "Decisions today"}, {"type": "list", "items": [

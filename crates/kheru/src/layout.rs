@@ -123,6 +123,46 @@ pub struct Builder<'a> {
     pub(crate) ground: Option<kheru_ooxml::color::Rgb>,
     /// Where the next slide stands in the JSON, if not under "slides".
     pub(crate) slide_path: Option<String>,
+    /// How much larger than usual the element being laid out is, because
+    /// the slide has room for it.
+    zoom: f64,
+    /// How often text was made smaller so far.
+    pub(crate) squeezed: usize,
+}
+
+/// The width of the widest word of a text.
+fn widest_word(text: &Text, fonts: &Fonts) -> f64 {
+    let mut widest = 0.0_f64;
+    for para in &text.paras {
+        for run in &para.runs {
+            for word in run.text.split([' ', '\n', '-']) {
+                let mut one = para.clone();
+                one.runs = vec![Run {
+                    text: word.to_owned(),
+                    ..run.clone()
+                }];
+                let probe = Text {
+                    paras: vec![one],
+                    insets: [0.0; 4],
+                    ..Text::empty()
+                };
+                widest = widest.max(crate::text::natural_width(&probe, fonts));
+            }
+        }
+    }
+    widest
+}
+
+/// How much larger than usual an element may be set where there is room;
+/// nothing for elements whose size is their own or that fill their room
+/// anyway. Small print becomes as large as text, not larger.
+fn most_zoom(block: &Block) -> Option<f64> {
+    match block {
+        Block::Numbers(_) | Block::Cards(_) | Block::Timeline(_) | Block::Team(_) => Some(1.5),
+        Block::Status(_) | Block::Quote(_) => Some(1.4),
+        Block::Table(_) => Some(1.3),
+        _ => None,
+    }
 }
 
 /// The shapes one entry of a content became, and the numbers their effects
@@ -438,6 +478,8 @@ impl<'a> Builder<'a> {
             current: 0,
             ground: None,
             slide_path: None,
+            zoom: 1.0,
+            squeezed: 0,
         };
         builder.own_icons(&doc.icons);
         if let Some(name) = &doc.master {
@@ -604,6 +646,12 @@ impl<'a> Builder<'a> {
     }
 
     pub(crate) fn scale(&self) -> f64 {
+        self.design.tokens.scale * self.zoom
+    }
+
+    /// The same without what an element is enlarged by: how many things stand
+    /// side by side does not depend on that.
+    pub(crate) fn plain_scale(&self) -> f64 {
         self.design.tokens.scale
     }
 
@@ -1218,10 +1266,15 @@ impl<'a> Builder<'a> {
         let inner_w = (width - text.insets[0] - text.insets[2]).max(1.0);
         let inner_h = height - text.insets[1] - text.insets[3];
         let pad = text.insets[1] + text.insets[3];
+        // An element is not enlarged until its words break.
+        if self.zoom > 1.0 && widest_word(text, &self.fonts) > inner_w {
+            self.squeezed += 1;
+        }
         let mut need = measure(text, inner_w, &self.fonts).height;
         if need <= inner_h + 0.5 || text.is_blank() {
             return need + pad;
         }
+        self.squeezed += 1;
         if text.fit == Fit::Shrink {
             let original = text.clone();
             for step in [0.95, 0.9, 0.85, 0.8, 0.75, 0.7, 0.65, MIN_SCALE] {
@@ -1685,8 +1738,15 @@ impl<'a> Builder<'a> {
                     grows: false,
                 }
             }
+            Block::Numbers(n) if n.items.len() == 1 => Want {
+                min: 110.0 * s,
+                pref: 220.0 * s,
+                grows: false,
+            },
             Block::Numbers(n) => {
-                let rows = if n.items.len() > 4 || n.items.len() == 4 && width < 600.0 * s {
+                let rows = if n.items.len() > 4
+                    || n.items.len() == 4 && width < 600.0 * self.plain_scale()
+                {
                     2.0
                 } else {
                     1.0
@@ -1697,11 +1757,14 @@ impl<'a> Builder<'a> {
                     grows: false,
                 }
             }
-            Block::Timeline(_) => Want {
-                min: 150.0 * s,
-                pref: 230.0 * s,
-                grows: false,
-            },
+            Block::Timeline(t) => {
+                let h = self.timeline_height(&t.items, width);
+                Want {
+                    min: h.min(150.0 * s),
+                    pref: h,
+                    grows: false,
+                }
+            }
             Block::Status(st) => {
                 let h = st.items.len() as f64 * 46.0 * s;
                 Want {
@@ -2159,6 +2222,8 @@ impl<'a> Builder<'a> {
         }
 
         // What each segment wants.
+        let gaps = gap * (segments.len() as f64 - 1.0);
+        let room = (region.h - gaps).max(1.0);
         let mut wants: Vec<Want> = Vec::new();
         for (seg, text) in segments.iter().zip(&texts) {
             wants.push(match (seg, text) {
@@ -2180,11 +2245,25 @@ impl<'a> Builder<'a> {
             });
         }
 
+        // Figures, cards, steps and tables are set larger where the slide has
+        // room for it: small print in the middle of an empty slide reads
+        // badly and looks lost.
+        let zoom = self.room_to_grow(&segments, &wants, region.w, room, ink, path);
+        if zoom > 1.0 {
+            self.zoom = zoom;
+            for (seg, want) in segments.iter().zip(&mut wants) {
+                if let Segment::Element(b, _) = seg
+                    && most_zoom(b).is_some()
+                {
+                    *want = self.want(b, region.w);
+                }
+            }
+            self.zoom = 1.0;
+        }
+
         // Share the height: everyone gets what they would like; whoever
         // grows takes the rest; if there is too little, all give in down to
         // their minimum, in proportion.
-        let gaps = gap * (segments.len() as f64 - 1.0);
-        let room = (region.h - gaps).max(1.0);
         let pref: f64 = wants.iter().map(|w| w.pref).sum();
         let min: f64 = wants.iter().map(|w| w.min).sum();
         let growers = wants.iter().filter(|w| w.grows).count();
@@ -2213,11 +2292,12 @@ impl<'a> Builder<'a> {
             wants.iter().map(|w| w.min * room / min.max(1e-9)).collect()
         };
 
-        // A single element that does not fill the region sits in its middle.
+        // A single element that does not fill the region sits in its middle,
+        // but what is read line by line begins at the top.
         let used: f64 = heights.iter().sum::<f64>() + gaps;
         // Text starts at the top, as text does everywhere else.
         let lone_element = segments.len() == 1
-            && matches!(segments[0], Segment::Element(b, _) if !matches!(b, Block::Text(_) | Block::Code(_) | Block::Equation(_)));
+            && matches!(segments[0], Segment::Element(b, _) if !matches!(b, Block::Text(_) | Block::Code(_) | Block::Equation(_) | Block::Table(_) | Block::Status(_)));
         let mut y = region.y
             + if lone_element {
                 ((region.h - used) / 2.0).max(0.0)
@@ -2270,7 +2350,9 @@ impl<'a> Builder<'a> {
                                 )
                         })
                         .map(|h| h.ph);
+                    self.zoom = most_zoom(block).map_or(1.0, |most| zoom.min(most));
                     self.element(block, frame, ink, &format!("{path}/{i}"), ph, out);
+                    self.zoom = 1.0;
                 }
                 (Segment::Text(_), None) => {}
             }
@@ -2284,6 +2366,90 @@ impl<'a> Builder<'a> {
                 after: self.effect_seq,
             });
         }
+    }
+
+    /// How much larger the elements of a region can be set so that all of it
+    /// still fits: nothing is cut, no text is made smaller, no word broken.
+    fn room_to_grow(
+        &mut self,
+        segments: &[Segment],
+        wants: &[Want],
+        width: f64,
+        room: f64,
+        ink: Color,
+        path: &str,
+    ) -> f64 {
+        let growing: Vec<(&Block, usize, f64)> = segments
+            .iter()
+            .zip(0..)
+            .filter_map(|(seg, at)| match seg {
+                Segment::Element(b, _) => most_zoom(b).map(|most| (*b, at, most)),
+                Segment::Text(_) => None,
+            })
+            .collect();
+        // A chart or a picture beside them takes what is left over.
+        let others = segments.len() - growing.len();
+        let texts = segments
+            .iter()
+            .filter(|s| matches!(s, Segment::Text(_)))
+            .count();
+        if growing.is_empty() || others > texts || self.zoom > 1.0 || self.fit != Fit::Shrink {
+            return 1.0;
+        }
+        let fixed: f64 = segments
+            .iter()
+            .zip(wants)
+            .filter(|(s, _)| matches!(s, Segment::Text(_)))
+            .map(|(_, w)| w.pref)
+            .sum();
+        let most = growing.iter().map(|g| g.2).fold(1.0, f64::max);
+        let mut best = 1.0;
+        let mut usual = None;
+        for step in 0..=5 {
+            let zoom = 1.0 + f64::from(step) * 0.1;
+            if zoom > most + 1e-9 || self.spent() {
+                break;
+            }
+            let squeezed = self.squeezed;
+            let remarks = self.warnings.len() + self.errors.len();
+            let found = self.trial(|b| {
+                let mut heights = Vec::new();
+                for (block, _, most) in &growing {
+                    b.zoom = zoom.min(*most);
+                    let want = b.want(block, width);
+                    // What takes all the room it gets says how much it needs
+                    // by making its text smaller.
+                    let height = if want.grows { want.min } else { want.pref };
+                    heights.push((height, want.grows));
+                }
+                let sum: f64 = fixed + heights.iter().map(|h| h.0).sum::<f64>();
+                let growers = heights.iter().filter(|h| h.1).count().max(1) as f64;
+                // What does not even fit in height needs no closer look.
+                if sum <= room {
+                    for ((block, _, most), (pref, grows)) in growing.iter().zip(&heights) {
+                        b.zoom = zoom.min(*most);
+                        let more = if *grows { (room - sum) / growers } else { 0.0 };
+                        let frame = Rect::new(0.0, 0.0, width, pref + more);
+                        let mut shapes = Vec::new();
+                        let seq = b.effect_seq;
+                        b.element_shapes(block, frame, ink, path, None, &mut shapes);
+                        b.effect_seq = seq;
+                    }
+                }
+                let more = b.warnings.len() + b.errors.len() - remarks;
+                (sum <= room && b.squeezed == squeezed).then_some(more)
+            });
+            self.zoom = 1.0;
+            self.squeezed = squeezed;
+            // What is worth a remark in the usual size as well, such as a
+            // table without a header, has nothing to do with the size.
+            match (found, usual) {
+                (Some(remarks), None) => usual = Some(remarks),
+                (Some(remarks), Some(before)) if remarks == before => best = zoom,
+                _ => break,
+            }
+        }
+        best
     }
 
     // ----- slides -----
@@ -2349,7 +2515,7 @@ impl<'a> Builder<'a> {
         shape
     }
 
-    fn infer(slide: &Slide, index: usize) -> Layout {
+    pub(crate) fn infer(slide: &Slide, index: usize) -> Layout {
         if slide.layout != Layout::Auto {
             return slide.layout;
         }
@@ -2376,7 +2542,11 @@ impl<'a> Builder<'a> {
             Layout::Picture
         } else if has_body {
             Layout::Text
-        } else if index == 0 && !slide.title.is_empty() {
+        } else if index == 0
+            && !slide.title.is_empty()
+            // What is drawn freely needs the room that a title slide fills.
+            && (slide.elements.is_empty() || !slide.subtitle.is_empty())
+        {
             Layout::Title
         } else if !slide.subtitle.is_empty() {
             Layout::Section
@@ -2674,7 +2844,7 @@ impl<'a> Builder<'a> {
                         .main
                         .masters()
                         .filter(|d| slide.master.is_none() || std::ptr::eq(*d, design))
-                        .flat_map(|d| &d.layouts)
+                        .flat_map(|d| d.layouts.iter())
                         .map(|l| l.name.as_str())
                         .collect();
                     let hint = crate::decode::closest(name, names.iter().copied()).map_or_else(
@@ -2759,11 +2929,21 @@ impl<'a> Builder<'a> {
         unused(
             "subtitle",
             !slide.subtitle.is_empty(),
-            &[Layout::Title, Layout::Section, Layout::Closing],
+            &[
+                Layout::Title,
+                Layout::Section,
+                Layout::Statement,
+                Layout::Closing,
+            ],
             self,
         );
         unused("quote", slide.quote.is_some(), &[Layout::Quote], self);
-        unused("picture", slide.picture.is_some(), &[Layout::Picture], self);
+        unused(
+            "picture",
+            slide.picture.is_some(),
+            &[Layout::Picture, Layout::Title],
+            self,
+        );
         const MAIN: [Layout; 8] = [
             Layout::Text,
             Layout::Chart,
@@ -2803,7 +2983,11 @@ impl<'a> Builder<'a> {
         if !slide.takeaway.is_empty()
             && matches!(
                 kind,
-                Layout::Title | Layout::Section | Layout::Closing | Layout::Blank
+                Layout::Title
+                    | Layout::Section
+                    | Layout::Statement
+                    | Layout::Closing
+                    | Layout::Blank
             )
         {
             self.warn(
@@ -2899,19 +3083,57 @@ impl<'a> Builder<'a> {
         }
         let style = TextStyle::default();
 
+        // Where the figures come from stands at the very bottom.
+        let mut origin: Option<Shape> = None;
+        let mut foot = design.content().bottom();
+        let mut bottom: Option<f64> = None;
+        let bare = matches!(
+            kind,
+            Layout::Title | Layout::Section | Layout::Statement | Layout::Closing | Layout::Blank
+        );
+        if !slide.source.is_empty() {
+            let p = format!("{path}/source");
+            if bare {
+                self.warn(
+                    &p,
+                    format!(
+                        "\"source\" is not shown by the layout \"{}\"",
+                        kind.as_str()
+                    ),
+                    Some("it belongs to slides with a body, such as content, two_columns or chart"),
+                );
+            } else {
+                let full = design.content();
+                let h = 18.0 * s;
+                let at = Rect::new(full.x, full.bottom() - h, full.w, h);
+                let size = self.pt(10.5);
+                let mut quiet = ink.with_alpha(0.65);
+                if def.part.is_some() {
+                    quiet = ink;
+                }
+                let para = self.line(&slide.source, size, false, quiet, Align::Left, &p);
+                let mut text = Text {
+                    paras: vec![para],
+                    insets: [0.0; 4],
+                    anchor: VAlign::Bottom,
+                    fit: self.fit,
+                    ..Text::empty()
+                };
+                self.fit_text(&mut text, at.w, at.h, &p);
+                origin = Some(self.text_shape("Source", at, text, &p));
+                foot = at.y - 6.0 * s;
+                region.h = (foot - region.y).min(region.h).max(40.0);
+                bottom = Some(foot);
+            }
+        }
+
         // A takeaway takes a band at the bottom of the region. It is read
         // after the body, so it is added after it.
         let mut takeaway: Vec<Shape> = Vec::new();
-        let mut bottom: Option<f64> = None;
-        if !slide.takeaway.is_empty()
-            && !matches!(
-                kind,
-                Layout::Title | Layout::Section | Layout::Closing | Layout::Blank
-            )
-        {
+        if !slide.takeaway.is_empty() && !bare {
             let h = 44.0 * s;
             let full = design.content();
-            let band = Rect::new(full.x, full.bottom() - h, full.w, h);
+            let band = Rect::new(full.x, foot - h, full.w, h);
             let group = self.group();
             let mut bg = Shape::block(
                 "Takeaway",
@@ -2957,10 +3179,41 @@ impl<'a> Builder<'a> {
         };
 
         match kind {
-            Layout::Title | Layout::Section | Layout::Closing => {
+            Layout::Title | Layout::Section | Layout::Statement | Layout::Closing => {
                 let sub = def
                     .first(&[PhKind::SubTitle])
                     .or_else(|| bodies.first().copied());
+                // A picture fills the coloured area of the title slide. In a
+                // template it goes where the layout has a place for one.
+                if let Some(p) = slide.picture.as_ref().filter(|_| kind == Layout::Title) {
+                    let at = format!("{path}/picture");
+                    let place = def.first(&[PhKind::Picture]);
+                    let panel = def
+                        .decor
+                        .iter()
+                        .find(|d| def.part.is_none() && d.name == "Panel");
+                    match place.map(|p| p.frame).or(panel.map(|d| d.frame)) {
+                        Some(frame) => {
+                            let mut p = p.clone();
+                            if p.fit == crate::model::PictureFit::Contain && p.mask == Mask::None {
+                                p.fit = crate::model::PictureFit::Cover;
+                            }
+                            self.element(
+                                &Block::Picture(Box::new(p)),
+                                frame,
+                                ink,
+                                &at,
+                                place.map(|p| p.ph),
+                                &mut shapes,
+                            );
+                        }
+                        None => self.warn(
+                            &at,
+                            "the title layout of the template has no place for a picture",
+                            Some("put it into \"elements\" with a place of its own"),
+                        ),
+                    }
+                }
                 let mut lines: Vec<Block> = Vec::new();
                 if !slide.subtitle.is_empty() {
                     lines.push(Block::Par(crate::model::Par {
@@ -3137,6 +3390,10 @@ impl<'a> Builder<'a> {
                             text_bodies[0].frame.h,
                             &p,
                         );
+                        // The speaker stands right below the words, however
+                        // many there are.
+                        let said = measure(&text, text_bodies[0].frame.w, &self.fonts).height;
+                        let end = text_bodies[0].frame.y + said + 24.0 * s;
                         let mut shape =
                             self.text_shape(&text_bodies[0].name, text_bodies[0].frame, text, &p);
                         if let ShapeKind::Text(t) = &mut shape.kind {
@@ -3170,10 +3427,15 @@ impl<'a> Builder<'a> {
                                 columns: 1,
                                 wrap: true,
                             };
-                            let mut shape = self.text_shape(&by.name, by.frame, text, &p);
+                            let own = def.part.is_none();
+                            let mut frame = by.frame;
+                            if own {
+                                frame.y = end.min(by.frame.y);
+                            }
+                            let mut shape = self.text_shape(&by.name, frame, text, &p);
                             if let ShapeKind::Text(t) = &mut shape.kind {
                                 t.ph = Some(by.ph);
-                                t.inherit_frame = true;
+                                t.inherit_frame = !own;
                             }
                             shapes.push(shape);
                         }
@@ -3302,6 +3564,7 @@ impl<'a> Builder<'a> {
         }
 
         shapes.append(&mut takeaway);
+        shapes.extend(origin);
 
         // Elements placed freely lie on top.
         for (i, block) in slide.elements.0.iter().enumerate() {

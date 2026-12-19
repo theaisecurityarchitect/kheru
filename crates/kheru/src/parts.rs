@@ -1,6 +1,8 @@
 //! The elements a slide is made of: pictures, tables, charts and the
 //! composed ones such as key figures, timelines and cards.
 
+use std::collections::HashSet;
+
 use kheru_ooxml::chart::{self as c, Chart, Plot, PlotKind};
 use kheru_ooxml::color::{Color, SchemeColor};
 use kheru_ooxml::drawing::{Fill, Geometry, Line};
@@ -73,6 +75,56 @@ pub(crate) fn is_number_format(f: &str) -> bool {
         && f.chars().count() <= 64
         && f.chars()
             .all(|ch| ch.is_alphanumeric() || " #,.%?_-+()[]$€£¥\"';:/*@\\°".contains(ch))
+        && format_parts(f).is_some_and(|n| n <= 4)
+}
+
+/// How many parts a number format has, for numbers above zero, below zero
+/// and so on. None if quotes or brackets in it stay open.
+pub(crate) fn format_parts(f: &str) -> Option<usize> {
+    let mut parts = 1;
+    let mut chars = f.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                chars.find(|c| *c == '"')?;
+            }
+            '[' => {
+                chars.find(|c| *c == ']')?;
+            }
+            ']' => return None,
+            // The next sign stands for itself.
+            '\\' | '_' | '*' => {
+                chars.next()?;
+            }
+            ';' => parts += 1,
+            _ => {}
+        }
+    }
+    Some(parts)
+}
+
+/// The same text with every number kept together with its unit: in a narrow
+/// card "2.40 M€" would leave the unit alone in a line.
+fn with_unit(text: &Inline) -> Inline {
+    let one = |t: &str| {
+        let mut out = String::with_capacity(t.len());
+        for (i, word) in t.split(' ').enumerate() {
+            if i > 0 {
+                let unit = word.chars().count() <= 5
+                    && word.contains(['%', '‰', '€', '$', '£', '¥', '°'])
+                    && !word.contains(|c: char| c.is_ascii_digit());
+                let after = out.ends_with(|c: char| c.is_ascii_digit());
+                out.push(if unit && after { '\u{a0}' } else { ' ' });
+            }
+            out.push_str(word);
+        }
+        out
+    };
+    let spans = text.0.iter().map(|s| match s {
+        Span::Text(t) => Span::Text(one(t)),
+        other => other.clone(),
+    });
+    Inline(spans.collect())
 }
 
 /// Where the icon of a card stands, and how large it is at most.
@@ -1193,6 +1245,7 @@ impl Builder<'_> {
         if !e.colors.is_empty() {
             style.palette = e.colors.iter().map(|p| p.0).collect();
         }
+        self.highlight(e, &categories, &mut plots, &style.palette, ink, path);
         if let Some(spec) = &e.labels.0 {
             for p in &mut plots {
                 let mut labels = self.labels(spec, p.kind, value_format, &format!("{path}/labels"));
@@ -1202,8 +1255,10 @@ impl Builder<'_> {
                     let back = self.design.rgb(&Color::scheme(SchemeColor::Bg1));
                     let slices: Vec<_> = (0..points.clamp(1, 24))
                         .map(|i| {
-                            self.design
-                                .rgb_over(&style.palette[i % style.palette.len()], back)
+                            let own = p.series.first().and_then(|s| s.point_colors.get(i));
+                            let usual = style.palette[i % style.palette.len()];
+                            let color = own.copied().flatten().unwrap_or(usual);
+                            self.design.rgb_over(&color, back)
                         })
                         .collect();
                     let worst = |text: [u8; 3]| {
@@ -1222,6 +1277,26 @@ impl Builder<'_> {
                     text.fill = Some(Fill::Solid(Color::rgb(r, g, b)));
                     text.bold = Some(true);
                     labels.text = Some(text);
+                    // Grey slices and the one that matters are too far apart
+                    // for one colour of text: each label has its own.
+                    if let Some(s) = p.series.first_mut()
+                        && s.point_colors.iter().any(Option::is_some)
+                    {
+                        let each = slices.iter().map(|on| {
+                            let better = kheru_ooxml::color::contrast(light, *on)
+                                >= kheru_ooxml::color::contrast(dark, *on);
+                            let [r, g, b] = if better { light } else { dark };
+                            c::PointLabel {
+                                look: Some(kheru_ooxml::text::RunProps {
+                                    fill: Some(Fill::Solid(Color::rgb(r, g, b))),
+                                    ..kheru_ooxml::text::RunProps::default()
+                                }),
+                                ..c::PointLabel::default()
+                            }
+                        });
+                        s.point_labels = each.collect();
+                        s.labels.get_or_insert_with(|| labels.clone());
+                    }
                 }
                 p.labels = Some(labels);
             }
@@ -1246,26 +1321,42 @@ impl Builder<'_> {
                 if let (PlotKind::Bar { .. }, Some(mut labels), Some(fill)) = (p.kind, labels, fill)
                     && inside(&labels)
                 {
-                    let on = self.design.rgb_over(&fill, back);
-                    let (light, dark) = ([255, 255, 255], [17, 24, 39]);
-                    let pick = if kheru_ooxml::color::contrast(light, on)
-                        >= kheru_ooxml::color::contrast(dark, on)
-                    {
-                        light
-                    } else {
-                        dark
+                    let readable = |fill: &Color| {
+                        let on = self.design.rgb_over(fill, back);
+                        let (light, dark) = ([255, 255, 255], [17, 24, 39]);
+                        let [r, g, b] = if kheru_ooxml::color::contrast(light, on)
+                            >= kheru_ooxml::color::contrast(dark, on)
+                        {
+                            light
+                        } else {
+                            dark
+                        };
+                        Some(Fill::Solid(Color::rgb(r, g, b)))
                     };
                     let mut text = style.text.clone();
-                    text.fill = Some(Fill::Solid(Color::rgb(pick[0], pick[1], pick[2])));
+                    text.fill = readable(&fill);
                     labels.text = Some(text);
+                    // Bars with a colour of their own decide for themselves.
+                    if series.point_colors.iter().any(Option::is_some) {
+                        let each = series.point_colors.iter().map(|own| c::PointLabel {
+                            look: own.as_ref().map(|own| kheru_ooxml::text::RunProps {
+                                fill: readable(own),
+                                ..kheru_ooxml::text::RunProps::default()
+                            }),
+                            ..c::PointLabel::default()
+                        });
+                        series.point_labels = each.collect();
+                    }
                     series.labels = Some(labels);
                 }
             }
         }
 
+        let named = self.name_lines(e, &mut plots, &style.palette, frame, path);
         let legend = match e.legend {
             LegendPos::None => None,
-            LegendPos::Auto => {
+            _ if named.is_some() => None,
+            LegendPos::Auto | LegendPos::Direct => {
                 if round {
                     Some("r")
                 } else if e.series.len() > 1 {
@@ -1311,8 +1402,22 @@ impl Builder<'_> {
             ),
             secondary_axis: self.axis(&e.y2_axis, false, false, None, &format!("{path}/y2_axis")),
             source: Vec::new(),
+            plot_area: named,
             style,
         };
+        // Bars that all say their value need no axis to read it from.
+        let spoken = matches!(&chart.plots[..], [p] if p.series.len() == 1
+            && matches!(p.kind, PlotKind::Bar { .. })
+            && p.series[0].labels.as_ref().or(p.labels.as_ref()).is_some_and(|l| l.value));
+        if spoken
+            && val_spec.title.is_none()
+            && val_spec.gridlines.is_none()
+            && val_spec.step.is_none()
+            && val_spec.log.is_none()
+        {
+            chart.value_axis.hidden = true;
+            chart.value_axis.gridlines = false;
+        }
         // Bars and areas show a value by their length, so they start at
         // zero unless the author says otherwise: PowerPoint would cut them
         // off where the values lie close together, and small differences
@@ -1342,6 +1447,301 @@ impl Builder<'_> {
             }
         }
         self.finish_chart(e, chart, frame, path, ph, out);
+    }
+
+    /// A colour for what is not the point: grey, in the tint of the text.
+    /// `step` tells several of them apart.
+    fn aside(&self, ink: Color, step: usize) -> Color {
+        let away = 0.30 + 0.13 * (step % 3) as f64;
+        let back = self.ground_rgb();
+        let dark = self.design.rgb(&ink);
+        // Mixed, not see-through: grid lines must not shine through bars.
+        let mix = |a: u8, b: u8| (f64::from(a) * away + f64::from(b) * (1.0 - away)).round() as u8;
+        Color::rgb(
+            mix(dark[0], back[0]),
+            mix(dark[1], back[1]),
+            mix(dark[2], back[2]),
+        )
+    }
+
+    /// The colour behind the slide being laid out, as far as it is one.
+    fn ground_rgb(&self) -> kheru_ooxml::color::Rgb {
+        self.ground
+            .unwrap_or_else(|| self.design.rgb(&Color::scheme(SchemeColor::Bg1)))
+    }
+
+    /// Leaves the colours to the series or categories the chart is about and
+    /// makes the others grey. Colours the author gave stay.
+    fn highlight(
+        &mut self,
+        e: &ChartEl,
+        categories: &[String],
+        plots: &mut [Plot],
+        palette: &[Color],
+        ink: Color,
+        path: &str,
+    ) {
+        let wanted: HashSet<&str> = e
+            .highlight
+            .0
+            .iter()
+            .map(|h| h.trim())
+            .filter(|h| !h.is_empty())
+            .collect();
+        if wanted.is_empty() || palette.is_empty() {
+            return;
+        }
+        let at = format!("{path}/highlight");
+        let names: Vec<String> = plots
+            .iter()
+            .flat_map(|p| &p.series)
+            .map(|s| s.name.trim().to_owned())
+            .collect();
+        let known = names
+            .iter()
+            .map(String::as_str)
+            .chain(categories.iter().map(|c| c.trim()));
+        let all: HashSet<&str> = known.clone().collect();
+        let mut missing = 0;
+        for name in &wanted {
+            if !all.contains(name) {
+                missing += 1;
+                let short: String = name.chars().take(80).collect();
+                self.warn(
+                    &at,
+                    format!("the chart has no series and no category \"{short}\""),
+                    // To look for a name like it takes a while.
+                    (missing <= 5)
+                        .then(|| crate::decode::closest(name, known.clone()))
+                        .flatten()
+                        .map(|c| format!("did you mean \"{c}\"?"))
+                        .as_deref(),
+                );
+            }
+        }
+        let by_series = names.iter().any(|n| wanted.contains(n.as_str()));
+        let chosen: Vec<bool> = categories
+            .iter()
+            .map(|c| wanted.contains(c.trim()))
+            .collect();
+        let by_category = chosen.contains(&true);
+        if !by_series && !by_category {
+            return;
+        }
+        let pointwise = |kind: PlotKind| kind.is_round() || matches!(kind, PlotKind::Bar { .. });
+        if !by_series && !plots.iter().any(|p| pointwise(p.kind)) {
+            self.warn(
+                &at,
+                "only bars and slices can be highlighted one by one; the chart keeps its colours",
+                Some("name a series instead"),
+            );
+            return;
+        }
+        let (mut strong, mut weak) = (0, 0);
+        for plot in plots {
+            // The points of a line have no colour of their own.
+            let pointwise = pointwise(plot.kind);
+            for s in &mut plot.series {
+                let this = wanted.contains(s.name.trim());
+                if by_series && !this {
+                    s.color = s.color.or_else(|| Some(self.aside(ink, weak)));
+                    weak += 1;
+                    continue;
+                }
+                let own = s.color.unwrap_or(palette[strong % palette.len()]);
+                strong += 1;
+                if !plot.kind.is_round() {
+                    s.color = Some(own);
+                }
+                if by_category && pointwise {
+                    s.point_colors.resize(categories.len(), None);
+                    let mut turn = 0;
+                    for (point, chosen) in s.point_colors.iter_mut().zip(&chosen) {
+                        let usual = if *chosen && plot.kind.is_round() {
+                            turn += 1;
+                            palette[(turn - 1) % palette.len()]
+                        } else if *chosen {
+                            own
+                        } else {
+                            self.aside(ink, 0)
+                        };
+                        *point = point.or(Some(usual));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Writes the names of lines at their ends instead of a legend, where
+    /// that is asked for, or where it is not said and they keep apart.
+    /// Returns the part of the chart that is left for the plot.
+    fn name_lines(
+        &mut self,
+        e: &ChartEl,
+        plots: &mut [Plot],
+        palette: &[Color],
+        frame: Rect,
+        path: &str,
+    ) -> Option<[f64; 4]> {
+        let asked = e.legend == LegendPos::Direct;
+        if !asked && e.legend != LegendPos::Auto {
+            return None;
+        }
+        let at = format!("{path}/legend");
+        let lines = match plots {
+            [p] if matches!(p.kind, PlotKind::Line { .. }) && !p.secondary => p,
+            _ => {
+                if asked {
+                    self.warn(
+                        &at,
+                        "only the lines of a line chart with one axis can carry their names; the chart has a legend",
+                        None,
+                    );
+                }
+                return None;
+            }
+        };
+        let ends: Vec<Option<usize>> = lines
+            .series
+            .iter()
+            .map(|s| s.values.iter().rposition(Option::is_some))
+            .collect();
+        if !asked {
+            let last = lines.series.iter().map(|s| s.values.len()).max()?;
+            let plain = (2..=5).contains(&lines.series.len())
+                && lines.labels.is_none()
+                && lines
+                    .series
+                    .iter()
+                    .all(|s| s.labels.is_none() && s.trendline.is_none())
+                && ends.iter().all(|e| *e == Some(last - 1));
+            if !plain || !self.ends_keep_apart(lines, &e.y_axis) {
+                return None;
+            }
+        }
+        let size = self.pt(12.0);
+        let mut widest = 0.0_f64;
+        for s in &lines.series {
+            let name = Inline::plain(&s.name);
+            let para = self.trial(|b| {
+                b.line(
+                    &name,
+                    size,
+                    true,
+                    Color::scheme(SchemeColor::Tx1),
+                    Align::Left,
+                    path,
+                )
+            });
+            let probe = Text {
+                paras: vec![para],
+                insets: [0.0; 4],
+                ..Text::empty()
+            };
+            widest = widest.max(natural_width(&probe, &self.fonts) * 1.06);
+        }
+        let room = (widest + 14.0 * self.scale()) / frame.w.max(1.0);
+        if room > 0.35 {
+            if asked {
+                self.warn(
+                    &at,
+                    "the names are too long to stand at the ends of the lines; the chart has a legend",
+                    Some("use shorter names or make the chart wider"),
+                );
+            }
+            return None;
+        }
+        let back = self.ground_rgb();
+        for (i, (s, end)) in lines.series.iter_mut().zip(ends).enumerate() {
+            let Some(end) = end else { continue };
+            let color = s.color.unwrap_or(palette[i % palette.len().max(1)]);
+            // Small words need more contrast than a line does.
+            let seen = self.design.rgb_over(&color, back);
+            let light = kheru_ooxml::color::contrast([255; 3], back)
+                > kheru_ooxml::color::contrast([0; 3], back);
+            let mut strong = seen;
+            for _ in 0..20 {
+                if kheru_ooxml::color::contrast(strong, back) >= 4.6 {
+                    break;
+                }
+                let toward = if light { 255.0 } else { 0.0 };
+                strong = strong.map(|v| (f64::from(v) * 0.92 + toward * 0.08).round() as u8);
+            }
+            let color = if strong == seen {
+                color
+            } else {
+                Color::rgb(strong[0], strong[1], strong[2])
+            };
+            s.point_labels.resize(end + 1, c::PointLabel::default());
+            s.point_labels[end] = c::PointLabel {
+                series_name: true,
+                look: Some(kheru_ooxml::text::RunProps {
+                    bold: Some(true),
+                    fill: Some(Fill::Solid(color)),
+                    ..kheru_ooxml::text::RunProps::default()
+                }),
+                ..c::PointLabel::default()
+            };
+            if s.labels.is_none() {
+                s.labels.clone_from(&lines.labels);
+            }
+        }
+        let above = if e.title.as_deref().is_some_and(|t| !t.trim().is_empty()) {
+            (30.0 * self.scale() / frame.h.max(1.0)).min(0.3)
+        } else {
+            0.01
+        };
+        // The titles of the axes stand outside of the plot.
+        let side = |title: &Option<String>, whole: f64| {
+            if title.as_deref().is_some_and(|t| !t.trim().is_empty()) {
+                (22.0 * self.scale() / whole.max(1.0)).min(0.2)
+            } else {
+                0.0
+            }
+        };
+        let (left, below) = (
+            side(&e.y_axis.title, frame.w),
+            side(&e.x_axis.title, frame.h),
+        );
+        Some([left, above, 1.0 - left - room, 1.0 - above - below - 0.01])
+    }
+
+    /// Whether the lines of a chart end so far apart that their names do
+    /// not run into each other.
+    fn ends_keep_apart(&self, plot: &Plot, axis: &AxisSpec) -> bool {
+        if axis.log.is_some() || axis.hidden {
+            return false;
+        }
+        let all = plot
+            .series
+            .iter()
+            .flat_map(|s| s.values.iter().flatten().copied())
+            .filter(|v| v.is_finite());
+        let (low, high) = all.fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), v| {
+            (l.min(v), h.max(v))
+        });
+        // PowerPoint starts an axis at zero unless the values lie close
+        // together, and leaves a little room at the top.
+        let low = if low >= 0.0 && high - low > high / 6.0 {
+            0.0
+        } else {
+            low
+        };
+        let range = axis.max.unwrap_or(high) - axis.min.unwrap_or(low);
+        let mut ends: Vec<f64> = plot
+            .series
+            .iter()
+            .filter_map(|s| s.values.last().copied().flatten())
+            .collect();
+        ends.sort_by(f64::total_cmp);
+        let stacked = !matches!(
+            plot.kind,
+            PlotKind::Line {
+                grouping: c::Grouping::Standard,
+                ..
+            }
+        );
+        range > 0.0 && !stacked && ends.windows(2).all(|w| w[1] - w[0] >= range * 0.1)
     }
 
     /// The look of a chart. Its small text is a little paler than other text,
@@ -1499,13 +1899,20 @@ impl Builder<'_> {
         // Four figures stand in one row only where the row is wide enough.
         let per_row = match items.len() {
             n if n > 4 => n.div_ceil(2),
-            4 if frame.w < 600.0 * s => 2,
+            4 if frame.w < 600.0 * self.plain_scale() => 2,
             n => n,
         };
         let rows = items.len().div_ceil(per_row);
         let gap = self.design.tokens.gap;
         let dark = self.design.dark;
-        let max_h = 190.0 * s * rows as f64 + gap * (rows as f64 - 1.0);
+        // One or two figures carry the slide alone and are as large as that.
+        let largest = match items.len() {
+            1 => 88.0,
+            2 => 56.0,
+            _ => 40.0,
+        };
+        let cards = cards && items.len() > 1;
+        let max_h = (150.0 + largest) * s * rows as f64 + gap * (rows as f64 - 1.0);
         let area = if frame.h > max_h {
             Rect::new(frame.x, frame.y + (frame.h - max_h) / 2.0, frame.w, max_h)
         } else {
@@ -1547,11 +1954,11 @@ impl Builder<'_> {
         // the longest figure decides.
         let avail = (cell_w - 2.0 * inset - beside).max(10.0);
         let family = self.fonts.family(&crate::text::FontRef::Heading).to_owned();
-        let mut size = self.pt(40.0);
+        let mut size = self.pt(largest);
         for item in items {
             let mut para = self.line(
                 &Inline::plain(&unbroken(&item.value)),
-                self.pt(40.0),
+                self.pt(largest),
                 true,
                 ink,
                 Align::Left,
@@ -1573,8 +1980,13 @@ impl Builder<'_> {
             };
             let natural = natural_width(&probe, &self.fonts) * slack;
             if natural > avail {
-                let fitting = (self.pt(40.0) * avail / natural * 2.0).floor() / 2.0;
+                let fitting = (self.pt(largest) * avail / natural * 2.0).floor() / 2.0;
                 size = size.min(fitting.max(self.pt(18.0)));
+                // A figure that stays small while its words grow loses its
+                // rank.
+                if size < self.pt(largest * 0.6) {
+                    self.squeezed += 1;
+                }
             }
         }
 
@@ -1586,56 +1998,81 @@ impl Builder<'_> {
             );
         }
 
+        // The words of every figure first: all figures stand at one height,
+        // that of the cell with the most to say in the middle of its card.
+        let mut texts: Vec<Vec<Para>> = Vec::new();
+        for (i, item) in items.iter().enumerate() {
+            let p = format!("{path}/{i}");
+            let color = item.color.map_or_else(|| self.accent_on(ink), |c| c.0);
+            let value = Inline::plain(&unbroken(&item.value));
+            let mut para = self.line(&value, size, true, color, Align::Left, &p);
+            for r in &mut para.runs {
+                r.style.font = crate::text::FontRef::Heading;
+            }
+            let mut paras = vec![para];
+            if !item.label.is_empty() {
+                let size = self.pt(14.0);
+                let label = with_unit(&item.label);
+                let mut label = self.line(&label, size, false, ink, Align::Left, &p);
+                label.style.before = 2.0 * s;
+                paras.push(label);
+            }
+            if !item.detail.is_empty() {
+                let arrow = match item.trend {
+                    Trending::Up => "▲ ",
+                    Trending::Down => "▼ ",
+                    Trending::Flat => "→ ",
+                    Trending::None => "",
+                };
+                let mut spans = vec![Span::Text(arrow.to_owned())];
+                spans.extend(with_unit(&item.detail).0);
+                let size = self.pt(12.0);
+                let mut detail = self.line(
+                    &Inline(spans),
+                    size,
+                    false,
+                    state_color(item.state, dark, true),
+                    Align::Left,
+                    &p,
+                );
+                detail.style.before = 6.0 * s;
+                paras.push(detail);
+            }
+            texts.push(paras);
+        }
+        let mut tallest = 0.0_f64;
+        for paras in &texts {
+            let probe = Text {
+                paras: paras.clone(),
+                insets: [0.0; 4],
+                ..Text::empty()
+            };
+            tallest = tallest.max(measure(&probe, avail, &self.fonts).height);
+        }
+        let mut texts = texts.into_iter();
+
         for (r, row) in area.rows(rows, gap).into_iter().enumerate() {
             let in_row = &items[r * per_row..((r + 1) * per_row).min(items.len())];
             for (i, (item, cell)) in in_row.iter().zip(row.columns(per_row, gap)).enumerate() {
                 let p = format!("{path}/{}", r * per_row + i);
                 let color = item.color.map_or_else(|| self.accent_on(ink), |c| c.0);
-                let value = Inline::plain(&unbroken(&item.value));
-                let mut para = self.line(&value, size, true, color, Align::Left, &p);
-                for r in &mut para.runs {
-                    r.style.font = crate::text::FontRef::Heading;
-                }
-                let mut paras = vec![para];
-                if !item.label.is_empty() {
-                    let size = self.pt(14.0);
-                    let mut label = self.line(&item.label, size, false, ink, Align::Left, &p);
-                    label.style.before = 2.0 * s;
-                    paras.push(label);
-                }
-                if !item.detail.is_empty() {
-                    let arrow = match item.trend {
-                        Trending::Up => "▲ ",
-                        Trending::Down => "▼ ",
-                        Trending::Flat => "→ ",
-                        Trending::None => "",
-                    };
-                    let mut spans = vec![Span::Text(arrow.to_owned())];
-                    spans.extend(item.detail.0.iter().cloned());
-                    let size = self.pt(12.0);
-                    let mut detail = self.line(
-                        &Inline(spans),
-                        size,
-                        false,
-                        state_color(item.state, dark, true),
-                        Align::Left,
-                        &p,
-                    );
-                    detail.style.before = 6.0 * s;
-                    paras.push(detail);
-                }
-                let insets = [inset + beside, inset + on_top, inset, inset];
+                let paras = texts.next().unwrap_or_default();
+                let free = cell.h - 2.0 * inset - on_top - tallest;
+                let insets = [
+                    inset + beside,
+                    inset + on_top + (free / 2.0).max(0.0),
+                    inset,
+                    inset,
+                ];
                 let mut shapes = vec![self.card("Key figure", cell, fill, paras, insets, &p)];
+                if let Some(ShapeKind::Text(t)) = shapes.first_mut().map(|s| &mut s.kind) {
+                    t.text.anchor = VAlign::Top;
+                }
                 if let Some(icon) = item.icon {
                     let d = badge.min(cell.h * 0.8);
                     let y = if above {
-                        // Right above the text, which stands in the middle.
-                        let t = shapes[0].text().map_or(0.0, |t| {
-                            let wide = (cell.w - 2.0 * inset).max(1.0);
-                            measure(t, wide, &self.fonts).height
-                        });
-                        let room = cell.h - 2.0 * inset - on_top;
-                        cell.y + inset + ((room - t) / 2.0).max(0.0) - 4.0 * s
+                        // Right above the text.
+                        cell.y + inset + (free / 2.0).max(0.0) - 4.0 * s
                     } else {
                         cell.y + (cell.h - d) / 2.0
                     };
@@ -1653,6 +2090,35 @@ impl Builder<'_> {
                 out.append(&mut shapes);
             }
         }
+    }
+
+    /// How tall a timeline has to be for its longest step.
+    pub(crate) fn timeline_height(&mut self, items: &[TimelineItem], width: f64) -> f64 {
+        let s = self.scale();
+        // The line hangs at a share of the height, up to a fixed distance:
+        // any height well beyond that gives the same.
+        let frame = Rect::new(0.0, 0.0, width, 2000.0 * s);
+        let mut shapes = Vec::new();
+        let squeezed = self.squeezed;
+        self.trial(|b| {
+            b.timeline(
+                items,
+                frame,
+                Color::scheme(SchemeColor::Tx1),
+                "",
+                &mut shapes,
+            );
+        });
+        self.squeezed = squeezed;
+        let need = shapes
+            .iter()
+            .filter(|f| f.name == "Step text")
+            .filter_map(|f| {
+                let t = f.text()?;
+                Some(f.frame.y + measure(t, f.frame.w, &self.fonts).height)
+            })
+            .fold(0.0, f64::max);
+        (need + 8.0 * s).max(110.0 * s)
     }
 
     pub(crate) fn timeline(
@@ -2022,7 +2488,11 @@ impl Builder<'_> {
         }
         let s = self.scale();
         let gap = self.design.tokens.gap * 0.75;
-        let cols = Self::grid(e.items.len(), e.columns, frame.w > 600.0 * s);
+        let cols = Self::grid(
+            e.items.len(),
+            e.columns,
+            frame.w > 600.0 * self.plain_scale(),
+        );
         let rows = e.items.len().div_ceil(cols);
 
         // Lay the cards out once to learn how tall the tallest one has to
@@ -2086,7 +2556,11 @@ impl Builder<'_> {
     ) {
         let s = self.scale();
         let gap = self.design.tokens.gap * 0.75;
-        let cols = Self::grid(e.items.len(), e.columns, frame.w > 600.0 * s);
+        let cols = Self::grid(
+            e.items.len(),
+            e.columns,
+            frame.w > 600.0 * self.plain_scale(),
+        );
         let rows = e.items.len().div_ceil(cols);
         let fill = self.card_fill(ink);
         let beside = badge.beside && e.items.iter().any(|i| i.icon.is_some());
@@ -2442,6 +2916,18 @@ fn unbroken(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn units_stay_with_their_numbers() {
+        for (text, want) in [
+            ("spent of 2.40 M€", "spent of 2.40\u{a0}M€"),
+            ("target below 9 % now", "target below 9\u{a0}% now"),
+            ("5 $10 notes", "5 $10 notes"),
+            ("a % b", "a % b"),
+        ] {
+            assert_eq!(with_unit(&Inline::plain(text)), Inline::plain(want));
+        }
+    }
 
     #[test]
     fn number_formats_are_checked() {

@@ -20,6 +20,11 @@ how dates and numbers are written, and `labels`: the fixed words of the
 slides, each with an English default. The names of the labels are listed
 with each template.
 
+A good title says what the slide shows ("31 plants run, and no customer has
+left"), not what it is about ("Key figures"). The template cannot know that
+sentence: every label that is a title takes it. Left at its default, the
+title names the topic, and `kheru check` gives the advice to change it.
+
 Lists of `figures` are key figures: `value`, `label`, and optionally
 `detail`, `trend` (`up`, `down`, `flat`) and `state` (`good`, `warning`,
 `bad`, `neutral`). Up to six fit on a slide. Steps of a timeline have
@@ -35,8 +40,8 @@ Lists of `figures` are key figures: `value`, `label`, and optionally
 | `problem` | `points` (a list of sentences), `summary` (optional). |
 | `solution` | `title`, `what` and `gain` (two lists). |
 | `traction` | Optional. `title`, `figures`. |
-| `revenue` | Optional. `title`, `unit`, `periods`, `streams` (each `name` and `values`, one per period), `summary`. Drawn as stacked columns. |
-| `market` | Optional. `title`, `chart_title`, `segments` and `shares` for a ring, `points`, `size`. |
+| `revenue` | Optional. `title`, `unit`, `periods`, `streams` (each `name` and `values`, one per period), `summary`, `source`. Drawn as stacked columns. |
+| `market` | Optional. `title`, `chart_title`, `segments` and `shares` for a ring, `points`, `size`, `source`. |
 | `roadmap` | Optional. Steps of a timeline. |
 | `team` | Optional. People. |
 | `quote` | Optional. `text`, `by`, `role`. |
@@ -53,7 +58,7 @@ Labels: `problem`, `what_we_do`, `customer_gets`, `roadmap`, `team`,
 | `title`, `organisation`, `period`, `date`, `contact` | What the report is, whose, for which time. |
 | `summary` | `points`, `headline` (optional). |
 | `figures` | Optional. Key figures. |
-| `sections` | One slide each, listed in the contents. A section has `title`, `takeaway` (optional) and one of: `chart` with `points` beside it, `chart` alone, `table`, or `points` alone. A `chart` has `kind` (`column`, `bar`, `line`, `area`), `categories`, `series` (each `name` and `values`), and optionally `unit` and `format` (such as `0.0`). A `table` has `header`, `rows`, and optionally `total`. |
+| `sections` | One slide each, listed in the contents. A section has `title`, `takeaway`, `source` and `highlight` (a series or category of the chart that keeps its colour while the others become grey; all optional) and one of: `chart` with `points` beside it, `chart` alone, `table`, or `points` alone. A `chart` has `kind` (`column`, `bar`, `line`, `area`), `categories`, `series` (each `name` and `values`), and optionally `unit` and `format` (such as `0.0`). A `table` has `header`, `rows`, and optionally `total`. |
 | `outlook` | Optional. `chances` and `risks` (two lists). |
 | `next_steps` | Optional. A list. |
 
@@ -69,8 +74,8 @@ Labels: `contents`, `summary`, `figures`, `outlook`, `chances`, `risks`,
 | `headline` | Optional. The one sentence under the status. |
 | `figures` | Optional. Key figures. |
 | `milestones` | Optional. Steps of a timeline. |
-| `trend` | Optional. A line chart: `title`, `unit`, `periods`, `series`, `summary`. |
-| `budget` | Optional. A table: `header`, `rows`, `total` (optional). |
+| `trend` | Optional. A line chart: `title`, `unit`, `periods`, `series`, `summary`, `source`. |
+| `budget` | Optional. A table: `header`, `rows`, `total` and `source` (optional). |
 | `risks` | Optional. Cards: `level`, `title`, `text`. |
 | `next_steps` | `until`, `steps`. |
 | `decisions` | Optional. A list, shown beside the next steps. |
@@ -100,7 +105,7 @@ Labels: `goals`, `agenda`, `exercise`, `example`, `takeaways`, `help`,
 | `facts` | Optional. Key figures. |
 | `history` | Optional. Steps of a timeline. |
 | `offer` | Optional. Up to twelve cards: `title`, and optionally `kicker` and `text`. |
-| `markets` | Optional. `title`, `segments` and `shares` for a ring, `points`. |
+| `markets` | Optional. `title`, `segments` and `shares` for a ring, `points`, `source`. |
 | `quote` | Optional. `text`, `by`, `role`. |
 | `team` | Optional. People. |
 | `contact` | `line` (on the last slide), `address` (optional, in its notes). |

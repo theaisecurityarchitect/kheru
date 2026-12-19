@@ -543,6 +543,17 @@ pub fn chart(root: &mut Element, data: &ChartData, most: &Most) -> Result<Rework
         .filter(|p| matches!(val(p, "grouping"), Some("stacked" | "percentStacked")))
         .flat_map(|p| p.children_named(ns::C, "ser"))
         .any(|s| c(s, "spPr").is_some_and(|p| p.child(ns::A, "noFill").is_some()));
+    // One that Kheru made: its bars are worked out by formulas from numbers
+    // that are only in the workbook, and its labels are read from there.
+    let worked_out = propped
+        && area
+            .children_named(ns::C, "barChart")
+            .filter_map(|p| c(p, "ser"))
+            .any(|s| {
+                let f = s.path(ns::C, &["tx", "strRef", "f"]).map(Element::text);
+                let name = s.path(ns::C, &["tx", "strRef", "strCache", "pt", "v"]);
+                name.is_some_and(|n| n.text() == "Base") && f.is_some_and(|f| !f.contains("$B$1"))
+            });
     let mut unnamed = false;
     let mut total = 0usize;
     for plot in area.elements().filter(|e| e.ns.as_ref() == ns::C) {
@@ -653,6 +664,21 @@ pub fn chart(root: &mut Element, data: &ChartData, most: &Most) -> Result<Rework
     let stocks = rows.iter().filter(|r| r.stock).count();
 
     // The new data over it.
+    let props = |at: &str| {
+        wrong(
+            at,
+            "its bars stand on others that nobody sees, as in a waterfall or a funnel; \
+             such data cannot be changed here",
+            Some("change the numbers in PowerPoint, or put a new chart in its place"),
+        )
+    };
+    if worked_out {
+        return props(if given.is_empty() {
+            "/categories"
+        } else {
+            "/series"
+        });
+    }
     let long = |t: &str| t.chars().count() > most.label;
     if let Some(new) = &data.categories {
         if xy {
@@ -700,12 +726,7 @@ pub fn chart(root: &mut Element, data: &ChartData, most: &Most) -> Result<Rework
     }
     if !given.is_empty() {
         if given.len() != before && propped {
-            return wrong(
-                "/series",
-                "its bars stand on others that nobody sees, as in a waterfall or a funnel; \
-                 such data cannot be changed here",
-                Some("change the numbers in PowerPoint, or put a new chart in its place"),
-            );
+            return props("/series");
         }
         if stocks > 0 && given.len() != before {
             return wrong(

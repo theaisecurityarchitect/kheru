@@ -31,9 +31,10 @@
       {"kicker": "Assembly", "title": "Clean room class 7", "text": "Cleaning, assembly and packaging ready for the operating theatre."},
       {"kicker": "Engineering", "title": "Design for manufacture", "text": "Our engineers review your drawing before the first chip is cut."}],
     "markets": {
-      "title": "Where our parts go",
+      "title": "Half of our parts go into medical devices",
       "segments": ["Medical devices", "Measuring instruments", "Aerospace", "Other"],
       "shares": [54, 27, 12, 7],
+      "source": "Source: orders of the last twelve months",
       "points": ["Nine of the ten largest makers of surgical instruments buy from us", "Long contracts: the average customer has been with us for 14 years"]
     },
     "quote": {"text": "In eleven years Tessaro has not delivered one part late. That is why we design new products with them from the first day.", "by": "Dr. Ingrid Solheim", "role": "Head of purchasing, Nordmed"},
@@ -63,7 +64,7 @@
         {"type": "each", "in": "offer", "as": "o", "content": [
           {"kicker": "{{ o.kicker | default:'' }}", "title": "{{o.title}}", "text": "{{ o.text | default:'' }}"}]}]}}]},
     {"type": "if", "test": "markets", "content": [
-      {"title": "{{markets.title}}", "layout": "two_columns",
+      {"title": "{{markets.title}}", "layout": "two_columns", "source": "{{ markets.source | default:'' }}",
        "left": {"type": "chart", "kind": "doughnut", "categories": "{{markets.segments}}",
          "series": [{"name": "{{ labels.share | default:'Share' }}", "values": "{{markets.shares}}"}], "labels": {"percent": true, "value": false}},
        "right": {"type": "list", "items": "{{markets.points}}"}}]},

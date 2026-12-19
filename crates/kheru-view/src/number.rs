@@ -20,10 +20,47 @@ impl Signs {
     }
 }
 
+/// A number with so many digits behind the point, half away from zero. It
+/// is worked out on the digits it is written with: 2.675 is 2.68, although
+/// what the machine holds is a little less.
+fn exact(v: f64, places: usize) -> String {
+    let short = format!("{v}");
+    let (int, frac) = short.split_once('.').unwrap_or((&short, ""));
+    if frac.len() <= places {
+        let point = if places > 0 { "." } else { "" };
+        return format!("{int}{point}{frac:0<places$}");
+    }
+    let up = frac.as_bytes()[places] >= b'5';
+    let mut all: Vec<u8> = int.bytes().chain(frac.bytes().take(places)).collect();
+    if up {
+        let mut carry = true;
+        for d in all.iter_mut().rev() {
+            if *d == b'9' {
+                *d = b'0';
+            } else {
+                *d += 1;
+                carry = false;
+                break;
+            }
+        }
+        if carry {
+            all.insert(0, b'1');
+        }
+    }
+    let point = all.len() - places;
+    let mut out: String = all.into_iter().map(char::from).collect();
+    if places > 0 {
+        out.insert(point, '.');
+    }
+    out
+}
+
 /// Rounds to at most `places` digits behind the point, half away from zero.
 fn digits(v: f64, least: usize, most: usize, grouped: bool, whole: usize, signs: Signs) -> String {
     let most = most.min(15);
-    let mut text = format!("{:.*}", most, v.abs() * (1.0 + 1.0e-15));
+    // Fifteen digits are what a number holds for sure, and what Excel shows.
+    let v: f64 = format!("{:.14e}", v.abs()).parse().unwrap_or(v.abs());
+    let mut text = exact(v, most);
     if most > 0 {
         let point = text.find('.').unwrap_or(text.len());
         while text.len() > point + 1 + least && text.ends_with('0') {
@@ -245,7 +282,8 @@ impl Part {
         let mut ten = 0;
         if power.is_some() && v != 0.0 {
             ten = v.abs().log10().floor() as i32;
-            v /= 10.0_f64.powi(ten);
+            // In two steps: the power itself may be too small to be held.
+            v = v / 10.0_f64.powi(ten / 2) / 10.0_f64.powi(ten - ten / 2);
         }
         let mut out = String::new();
         let mut after = false;
@@ -424,6 +462,25 @@ pub fn show(v: f64, code: &str, signs: Signs) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn digits_are_those_that_were_written() {
+        let en = Signs::of("en-GB");
+        for (v, code, want) in [
+            (1.0e16, "#,##0", "10,000,000,000,000,000"),
+            (1.0e15, "0.0", "1000000000000000.0"),
+            (2.675, "0.00", "2.68"),
+            (1.005, "0.00", "1.01"),
+            (0.995, "0.00", "1.00"),
+            (9.96, "0.0", "10.0"),
+            (0.5, "0", "1"),
+            (0.04, "0.0", "0.0"),
+            (0.1 + 0.2, "0.###############", "0.3"),
+            (1.0e-310, "0.00E+00", "1.00E-310"),
+        ] {
+            assert_eq!(show(v, code, en), want, "{v} as {code}");
+        }
+    }
 
     #[test]
     fn codes_are_followed() {
