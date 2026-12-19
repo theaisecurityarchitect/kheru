@@ -560,7 +560,7 @@ fn clear_samples(data: &mut [u8], track: &Part) {
             }
             16 => usize::from(*t.get(12 + n * 2)?) << 8 | usize::from(*t.get(13 + n * 2)?),
             8 => usize::from(*t.get(12 + n)?),
-            _ => usize::from(*t.get(12 + n / 2)? >> (if n % 2 == 0 { 4 } else { 0 }) & 15),
+            _ => usize::from(*t.get(12 + n / 2)? >> (if n.is_multiple_of(2) { 4 } else { 0 }) & 15),
         })
     };
     let (short, long) = (list(b"stco"), list(b"co64"));

@@ -153,7 +153,9 @@ impl Film {
 
     pub fn moved(&self, dx: f64, dy: f64) -> Self {
         let mut out = Self::new(self.width, self.height, self.linear);
-        let (dx, dy) = (dx.round() as i64, dy.round() as i64);
+        // Further away than the sheet is large, nothing is left to see.
+        let cut = |v: f64, most: usize| v.round().clamp(-(most as f64), most as f64) as i64;
+        let (dx, dy) = (cut(dx, self.width), cut(dy, self.height));
         for y in 0..self.height as i64 {
             let from = y - dy;
             if from < 0 || from >= self.height as i64 {

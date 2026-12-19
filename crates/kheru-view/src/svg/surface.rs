@@ -1,5 +1,6 @@
 //! A sheet that lets through what is beneath it, and what it is painted with.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use crate::canvas::{Cover, Matrix};
@@ -245,13 +246,46 @@ impl Blend {
 
 /// A sheet. It knows the box outside of which nothing was painted, so that
 /// many layers with little on them stay cheap.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug)]
 pub struct Surface {
     pub width: usize,
     pub height: usize,
     pub data: Vec<Dot>,
     /// From the left, from the top, to the right, to the bottom.
     pub used: [usize; 4],
+    _held: Option<Held>,
+}
+
+/// How many dots there may still be in all sheets together.
+pub struct Room(Rc<Cell<usize>>);
+
+impl Room {
+    pub fn new(dots: usize) -> Self {
+        Self(Rc::new(Cell::new(dots)))
+    }
+
+    pub fn has(&self, dots: usize) -> bool {
+        self.0.get() >= dots
+    }
+
+    /// An empty sheet that gives its room back when it is no longer needed.
+    pub fn sheet(&self, width: usize, height: usize) -> Surface {
+        let dots = (width * height).min(self.0.get());
+        self.0.set(self.0.get() - dots);
+        Surface {
+            _held: Some(Held(Rc::clone(&self.0), dots)),
+            ..Surface::new(width, height)
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Held(Rc<Cell<usize>>, usize);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() + self.1);
+    }
 }
 
 const NOTHING: [usize; 4] = [usize::MAX, usize::MAX, 0, 0];
@@ -263,6 +297,7 @@ impl Surface {
             height,
             data: vec![[0; 4]; width * height],
             used: NOTHING,
+            _held: None,
         }
     }
 

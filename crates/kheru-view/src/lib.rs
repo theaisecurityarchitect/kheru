@@ -17,6 +17,7 @@ mod math;
 mod number;
 mod pixels;
 mod preset;
+mod raster;
 mod slide;
 mod style;
 mod svg;

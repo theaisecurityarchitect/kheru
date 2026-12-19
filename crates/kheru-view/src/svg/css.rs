@@ -1,9 +1,76 @@
 //! Style sheets of SVG pictures: which properties an element has.
 
+use std::collections::HashSet;
+
 use kheru_ooxml::xml::Element;
 
 /// The most rules of a picture.
 const MAX_RULES: usize = 20_000;
+/// The properties that can be written in a style in another case.
+const NAMES: [&str; 62] = [
+    "alignment-baseline",
+    "baseline-shift",
+    "clip-path",
+    "clip-rule",
+    "color",
+    "color-interpolation-filters",
+    "cx",
+    "cy",
+    "d",
+    "display",
+    "dominant-baseline",
+    "fill",
+    "fill-opacity",
+    "fill-rule",
+    "filter",
+    "flood-color",
+    "flood-opacity",
+    "font",
+    "font-family",
+    "font-size",
+    "font-style",
+    "font-variant",
+    "font-weight",
+    "height",
+    "letter-spacing",
+    "marker",
+    "marker-end",
+    "marker-mid",
+    "marker-start",
+    "mask",
+    "mask-type",
+    "mix-blend-mode",
+    "opacity",
+    "overflow",
+    "paint-order",
+    "r",
+    "rx",
+    "ry",
+    "stop-color",
+    "stop-opacity",
+    "stroke",
+    "stroke-dasharray",
+    "stroke-dashoffset",
+    "stroke-linecap",
+    "stroke-linejoin",
+    "stroke-miterlimit",
+    "stroke-opacity",
+    "stroke-width",
+    "text-anchor",
+    "text-decoration",
+    "text-decoration-line",
+    "transform",
+    "transform-box",
+    "transform-origin",
+    "vector-effect",
+    "visibility",
+    "white-space",
+    "width",
+    "word-spacing",
+    "writing-mode",
+    "x",
+    "y",
+];
 
 /// A property and its value.
 pub type Property<'a> = (&'a str, &'a str);
@@ -84,16 +151,67 @@ fn plain(text: &str) -> String {
     out
 }
 
+/// Text without the space and the comments around it.
+fn bare(mut text: &str) -> &str {
+    loop {
+        text = text.trim();
+        if let Some(rest) = text.strip_prefix("/*") {
+            text = rest.split_once("*/").map_or("", |r| r.1);
+        } else if let Some(at) = text.strip_suffix("*/").and_then(|t| t.rfind("/*")) {
+            text = &text[..at];
+        } else {
+            return text;
+        }
+    }
+}
+
+/// The parts of a list. What stands in quotes, brackets and comments is not
+/// taken apart.
+fn parts(body: &str) -> impl Iterator<Item = &str> {
+    let mut rest = Some(body);
+    std::iter::from_fn(move || {
+        let text = rest?;
+        let (mut quote, mut open) = (None, 0usize);
+        let mut at = 0;
+        let bytes = text.as_bytes();
+        while let Some(b) = bytes.get(at) {
+            match (quote, b) {
+                (Some(q), b) if q == *b => quote = None,
+                (Some(_), _) => {}
+                (None, b'"' | b'\'') => quote = Some(*b),
+                (None, b'/') if bytes.get(at + 1) == Some(&b'*') => {
+                    let end = text[at + 2..].find("*/");
+                    at = end.map_or(text.len(), |n| at + n + 4);
+                    continue;
+                }
+                (None, b'(') => open += 1,
+                (None, b')') => open = open.saturating_sub(1),
+                (None, b';') if open == 0 => {
+                    rest = Some(&text[at + 1..]);
+                    return Some(&text[..at]);
+                }
+                _ => {}
+            }
+            at += 1;
+        }
+        rest = None;
+        Some(text)
+    })
+}
+
 /// The properties of a list, those that are important told apart.
 fn list(body: &str) -> impl Iterator<Item = (&str, &str, bool)> {
-    body.split(';').filter_map(|one| {
-        let (name, value) = one.split_once(':')?;
-        let value = value.trim();
+    parts(body).filter_map(|one| {
+        let (name, value) = bare(one).split_once(':')?;
+        let name = bare(name);
+        let known = NAMES.iter().find(|n| n.eq_ignore_ascii_case(name));
+        let name = known.copied().unwrap_or(name);
+        let value = bare(value);
         let (value, important) = match value.rsplit_once('!') {
-            Some((v, word)) if word.trim().eq_ignore_ascii_case("important") => (v.trim(), true),
+            Some((v, word)) if bare(word).eq_ignore_ascii_case("important") => (bare(v), true),
             _ => (value, false),
         };
-        Some((name.trim(), value, important))
+        Some((name, value, important))
     })
 }
 
@@ -166,7 +284,8 @@ impl Sheet {
         let mut out: Vec<Property<'a>> = e
             .attrs
             .iter()
-            .filter(|a| a.ns.is_none() && a.name != "style")
+            // The short forms are for styles only.
+            .filter(|a| a.ns.is_none() && !matches!(&*a.name, "style" | "marker" | "font"))
             .map(|a| (a.name.as_str(), a.value.trim()))
             .collect();
         let mut important = Vec::new();
@@ -179,10 +298,13 @@ impl Sheet {
                 }
             }
         };
-        for rule in &self.rules {
-            if rule.fits(e, around) {
-                put(&self.bodies[rule.body]);
-            }
+        // A list that fits by several rules counts where the last one is.
+        let mut seen = HashSet::new();
+        let fits = self.rules.iter().rev().filter(|r| r.fits(e, around));
+        let mut bodies: Vec<usize> = fits.map(|r| r.body).filter(|b| seen.insert(*b)).collect();
+        bodies.reverse();
+        for body in bodies {
+            put(&self.bodies[body]);
         }
         if let Some(own) = e.attr("style") {
             put(own);
@@ -201,24 +323,32 @@ impl Rule {
         if !first.fits(e) {
             return false;
         }
+        // All the levels the steps up to here may end at: with the nearest
+        // one alone, a later step might find nothing.
         let mut direct = first.right_inside;
-        let mut level = 0;
+        let mut from = vec![0];
         for step in steps {
-            loop {
-                let Some(outer) = around(level) else {
-                    return false;
+            let mut next = Vec::new();
+            let mut ends = from.into_iter().peekable();
+            let Some(mut level) = ends.peek().copied() else {
+                return false;
+            };
+            while let Some(outer) = around(level) {
+                let open = if direct {
+                    while ends.next_if(|n| *n < level).is_some() {}
+                    ends.peek() == Some(&level)
+                } else {
+                    true
                 };
+                if open && step.fits(outer) {
+                    next.push(level + 1);
+                }
                 level += 1;
-                if step.fits(outer) {
-                    break;
-                }
-                if direct {
-                    return false;
-                }
             }
+            from = next;
             direct = step.right_inside;
         }
-        true
+        !from.is_empty()
     }
 }
 
@@ -262,6 +392,51 @@ mod tests {
         assert_eq!(fill("svg > rect{fill:red}").as_deref(), Some("blue"));
         assert_eq!(fill("g>rect /* } */{fill:red}").as_deref(), Some("red"));
         assert_eq!(fill("circle, .b{fill:red}").as_deref(), Some("red"));
+        assert_eq!(fill("a{} rect{FILL:red}").as_deref(), Some("red"));
+        // Short forms are no attributes.
+        e.set_attr("marker", "url(#m)");
+        assert_eq!(of("", &e, &g, "marker"), None);
+        let style = "/* a:b; */ Fill /**/ : /* ; */ red /* ) */; d: path('M0;0') ! important";
+        e.set_attr("style", style);
+        assert_eq!(of("", &e, &g, "fill").as_deref(), Some("red"));
+        assert_eq!(of("", &e, &g, "d").as_deref(), Some("path('M0;0')"));
+    }
+
+    #[test]
+    fn a_rule_looks_further_out_if_the_nearest_does_not_fit() {
+        let of_class = |c: &str| {
+            let mut g = Element::new("g", "");
+            g.set_attr("class", c);
+            g
+        };
+        let around = [of_class("a"), of_class("b"), of_class("a"), of_class("c")];
+        let e = Element::new("rect", "");
+        for (rule, fits) in [
+            (".c > g rect", true),
+            (".c > .a rect", true),
+            (".b > .a > rect", true),
+            (".c > .b rect", false),
+            (".c .a .b rect", true),
+            (".c > .a > .b > .a > rect", true),
+            (".c > .b > .a > rect", false),
+            (".a .c rect", false),
+            ("g g g g g rect", false),
+        ] {
+            let found = of(&format!("{rule}{{fill:red}}"), &e, &around, "fill");
+            assert_eq!(found.is_some(), fits, "{rule}");
+        }
+    }
+
+    #[test]
+    fn a_list_counts_once_where_its_last_rule_is() {
+        let mut e = Element::new("rect", "");
+        e.set_attr("id", "x");
+        let mut s = Sheet::default();
+        s.add("rect,rect,*,#x{fill:red;stroke:blue} rect{fill:green}");
+        s.sort();
+        let all = s.properties(&e, &|_| None);
+        assert_eq!(all.len(), 4, "{all:?}");
+        assert_eq!(all[2..], [("fill", "red"), ("stroke", "blue")]);
     }
 
     #[test]

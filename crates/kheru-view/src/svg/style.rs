@@ -18,9 +18,16 @@ pub enum Spec<'a> {
     Color(Color),
     /// The colour of the text, whatever that is where it is used.
     Current,
-    /// A gradient or a pattern, and the colour instead of one that is not
-    /// there.
-    Part(&'a str, Option<Color>),
+    /// A gradient or a pattern, and what counts if it is not there.
+    Part(&'a str, Other),
+}
+
+/// The colour instead of a gradient that is not there.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Other {
+    None,
+    Current,
+    Color(Color),
 }
 
 /// What goes from an element to those within.
@@ -68,7 +75,7 @@ pub struct Style<'a> {
 /// What an element has for itself.
 #[derive(Debug, Clone)]
 pub struct Own<'a> {
-    pub m: Option<Matrix>,
+    pub m: Matrix,
     pub opacity: f64,
     pub clip: Option<&'a str>,
     pub mask: Option<&'a str>,
@@ -130,9 +137,11 @@ fn color(text: &str, current: Color) -> Option<Color> {
 
 fn spec(text: &str) -> Option<Spec<'_>> {
     if let Some((name, rest)) = part(text) {
-        let other = (!rest.is_empty() && rest != "none")
-            .then(|| Color::parse(rest))
-            .flatten();
+        let other = match rest {
+            "" | "none" => Other::None,
+            t if t.eq_ignore_ascii_case("currentcolor") => Other::Current,
+            t => Color::parse(t).map_or(Other::None, Other::Color),
+        };
         return Some(Spec::Part(name, other));
     }
     Some(match text {
@@ -189,7 +198,7 @@ impl<'a> Style<'a> {
     pub fn with(&self, props: &[Property<'a>]) -> (Self, Own<'a>) {
         let mut s = self.clone();
         let mut own = Own {
-            m: Some(Matrix::ONE),
+            m: Matrix::ONE,
             opacity: 1.0,
             clip: None,
             mask: None,
@@ -331,7 +340,10 @@ impl<'a> Style<'a> {
                 }
                 "color-interpolation-filters" => s.light = value != "sRGB",
                 "white-space" => s.keep_space = value.starts_with("pre"),
-                "transform" => own.m = path::matrix(value),
+                "transform" => match path::matrix(value) {
+                    Some(m) => own.m = m,
+                    None => own.strange = Some("a transformation that cannot be read"),
+                },
                 "transform-origin" | "transform-box" => {
                     own.strange = Some("the origin of a transformation");
                 }
@@ -452,7 +464,7 @@ mod tests {
         assert_eq!(length("1e1px", 30.0, 10.0), Some(10.0));
         assert_eq!(length("3furlongs", 30.0, 10.0), None);
         assert_eq!(part("url( '#a' ) red"), Some(("a", "red")));
-        assert_eq!(spec("url(#a) none"), Some(Spec::Part("a", None)));
+        assert_eq!(spec("url(#a) none"), Some(Spec::Part("a", Other::None)));
     }
 
     #[test]

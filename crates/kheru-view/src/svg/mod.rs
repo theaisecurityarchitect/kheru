@@ -13,7 +13,7 @@ mod style;
 mod surface;
 mod words;
 
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Instant;
@@ -27,8 +27,8 @@ use crate::canvas::{Canvas, Cover, Matrix, Outline, Pen};
 use crate::pixels::Pixels;
 use css::{Property, Sheet};
 use path::{Shape, bounds, fit};
-use style::{Own, Spec, Style, length, share};
-use surface::{Blend, Ink, Spread, Surface};
+use style::{Other, Own, Spec, Style, length, share};
+use surface::{Blend, Ink, Room, Spread, Surface};
 
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
 const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
@@ -45,6 +45,12 @@ const MAX_INNER: u64 = 64_000_000;
 const MAX_FILMS: usize = 24_000_000;
 /// How far a chain of elements that refer to each other is followed.
 const MAX_CHAIN: usize = 16;
+/// The most dots of all sheets and tiles that are there at a time.
+const MAX_DOTS: usize = if cfg!(test) { 12_000_000 } else { 64_000_000 };
+/// The most properties of all elements.
+const MAX_PROPS: usize = if cfg!(test) { 200_000 } else { 2_000_000 };
+/// The most points of all lines that text stands on.
+const MAX_POINTS: usize = 1_000_000;
 /// The longest line, in pixels, that is drawn before it is distorted.
 const MAX_PLAIN: f64 = 30_000.0;
 
@@ -61,6 +67,11 @@ struct Book<'a> {
     ids: HashMap<&'a str, usize>,
     sheet: &'a Sheet,
     view: (f64, f64),
+    /// How many more properties there may be.
+    room: Cell<usize>,
+    /// The lines text stands on, and how many more points they may have.
+    ways: RefCell<HashMap<usize, Option<Rc<words::Way>>>>,
+    points: Cell<usize>,
 }
 
 impl<'a> Book<'a> {
@@ -91,6 +102,9 @@ impl<'a> Book<'a> {
             ids,
             sheet,
             view,
+            room: Cell::new(MAX_PROPS),
+            ways: RefCell::default(),
+            points: Cell::new(MAX_POINTS),
         }
     }
 
@@ -107,7 +121,15 @@ impl<'a> Book<'a> {
                 next = self.nodes[n].around;
             }
             let sheet: &'a Sheet = self.sheet;
-            sheet.properties(self.nodes[at].el, &|i| chain.get(i).copied())
+            let mut out = sheet.properties(self.nodes[at].el, &|i| chain.get(i).copied());
+            // Those that count most stand at the end.
+            let room = self.room.get();
+            if out.len() > room {
+                out.drain(..out.len() - room);
+            }
+            out.shrink_to_fit();
+            self.room.set(room - out.len());
+            out
         })
     }
 
@@ -204,6 +226,8 @@ struct Painter<'a, 'b> {
     inner: &'b mut u64,
     depth: usize,
     sheets: usize,
+    /// How many more dots sheets and tiles may have.
+    room: &'b Room,
     /// Whether only what is covered counts, for a cut.
     cutting: bool,
     /// Pixels for a unit of the whole picture.
@@ -265,7 +289,17 @@ impl<'a> Painter<'a, '_> {
         self.sheets += 1;
         self.spare
             .pop()
-            .unwrap_or_else(|| Surface::new(self.canvas.width, self.canvas.height))
+            .unwrap_or_else(|| self.room.sheet(self.canvas.width, self.canvas.height))
+    }
+
+    /// Whether there may be another sheet.
+    fn has_room(&mut self) -> bool {
+        let dots = self.canvas.width * self.canvas.height;
+        let fine = self.sheets < MAX_SHEETS && (!self.spare.is_empty() || self.room.has(dots));
+        if !fine {
+            self.note("effects within too many other effects");
+        }
+        fine
     }
 
     fn give_back(&mut self, mut sheet: Surface) {
@@ -296,8 +330,7 @@ impl<'a> Painter<'a, '_> {
         opacity: f64,
         blend: Blend,
     ) {
-        if self.sheets >= MAX_SHEETS {
-            self.note("effects within too many other effects");
+        if !self.has_room() {
             draw(self, to);
             return;
         }
@@ -372,10 +405,7 @@ impl<'a> Painter<'a, '_> {
         if let Some(what) = own.strange {
             self.note(what);
         }
-        let Some(m) = own.m.map(|n| m.then_inner(n)) else {
-            self.note("a transformation that cannot be read");
-            return;
-        };
+        let m = m.then_inner(own.m);
         if m.inverse().is_none() {
             return;
         }
@@ -481,13 +511,13 @@ impl<'a> Painter<'a, '_> {
             }
             "text" => {
                 for (outline, s) in self.words(at, style) {
-                    self.shape(&outline.into(), &s, own, &m, to, true);
+                    self.shape(&outline.into(), &s, own, &m, to, at);
                 }
             }
             "image" => self.image(at, style, &m, to),
             _ => {
                 if let Some(shape) = self.outline(at, style) {
-                    self.shape(&shape, style, own, &m, to, false);
+                    self.shape(&shape, style, own, &m, to, at);
                 }
             }
         }
@@ -680,7 +710,7 @@ impl<'a> Painter<'a, '_> {
             if own.gone {
                 return None;
             }
-            p.area(n, &s, m.then_inner(own.m?))
+            p.area(n, &s, m.then_inner(own.m))
         };
         let all = |p: &mut Self, n: usize, outer: &Style<'a>, m: Matrix| {
             let below = book.nodes[n].below.iter();
@@ -737,8 +767,10 @@ impl<'a> Painter<'a, '_> {
         own: &Own<'a>,
         m: &Matrix,
         to: &mut Surface,
-        letters: bool,
+        at: usize,
     ) {
+        let name = self.book.name(at);
+        let letters = name == "text";
         if style.hidden {
             return;
         }
@@ -782,7 +814,9 @@ impl<'a> Painter<'a, '_> {
                 to.paint(&cover, &ink, opacity);
             }
         }
-        if style.markers.iter().any(Option::is_some) && !letters {
+        // Only lines have them.
+        let line = matches!(name, "path" | "line" | "polyline" | "polygon");
+        if line && style.markers.iter().any(Option::is_some) {
             self.markers(shape, style, m, to);
         }
     }
@@ -813,10 +847,12 @@ impl<'a> Painter<'a, '_> {
             self.note("the width of a very long line that is distorted");
             return self.canvas.cover(outline, m, Some(&pen));
         }
+        let far = [-MAX_PLAIN, -MAX_PLAIN, MAX_PLAIN, MAX_PLAIN];
+        let large = large.dashes(&pen, s, &far).unwrap_or(large);
         let line = large.line_of(&pen, s)?;
         let back = m.then_inner(Matrix::scale(1.0 / s, 1.0 / s));
         let cover = self.canvas.cover_by(&line, &back, None, Rule::NonZero)?;
-        if pen.join != Join::Miter || !pen.dash.is_empty() {
+        if pen.join != Join::Miter {
             return Some(cover);
         }
         let tips = large.tips(pen.width * s, pen.miter);
@@ -905,7 +941,14 @@ impl<'a> Painter<'a, '_> {
             Spec::None => return None,
             Spec::Color(c) => return Some(Ink::Solid(rgba(c))),
             Spec::Current => return Some(Ink::Solid(rgba(style.color))),
-            Spec::Part(id, other) => (id, other.map(|c| Ink::Solid(rgba(c)))),
+            Spec::Part(id, other) => {
+                let other = match other {
+                    Other::None => None,
+                    Other::Current => Some(style.color),
+                    Other::Color(c) => Some(c),
+                };
+                (id, other.map(|c| Ink::Solid(rgba(c))))
+            }
         };
         let Some(at) = book.ids.get(id).copied() else {
             return other;
@@ -952,7 +995,7 @@ impl<'a> Painter<'a, '_> {
             .said(chain, "gradientTransform")
             .or_else(|| book.said(chain, "transform"))
         {
-            lead = lead.then_inner(path::matrix(t)?);
+            lead = lead.then_inner(path::matrix(t).unwrap_or(Matrix::ONE));
         }
         let back = lead.inverse()?;
         let mut stops: Vec<(f64, [u8; 4])> = Vec::new();
@@ -1061,7 +1104,7 @@ impl<'a> Painter<'a, '_> {
             .said(chain, "patternTransform")
             .or_else(|| book.said(chain, "transform"))
         {
-            lead = lead.then_inner(path::matrix(t)?);
+            lead = lead.then_inner(path::matrix(t).unwrap_or(Matrix::ONE));
         }
         let [a, b, c, d, ..] = lead.0;
         let side = |v: f64| (v - 1.0e-6).ceil().clamp(1.0, MAX_TILE);
@@ -1094,7 +1137,15 @@ impl<'a> Painter<'a, '_> {
             let tile = Rc::clone(tile);
             return Some(Ink::Tile { tile, back });
         }
-        let mut sheet = Surface::new(tw as usize, th as usize);
+        let dots = tw as usize * th as usize;
+        while !self.room.has(dots) && !self.tiles.is_empty() {
+            self.tiles.remove(0);
+        }
+        if !self.room.has(dots) {
+            self.note("patterns within too many other patterns");
+            return None;
+        }
+        let mut sheet = self.room.sheet(tw as usize, th as usize);
         let mut painter = Painter {
             book,
             canvas: Canvas::measures(tw as usize, th as usize, self.canvas.deadline),
@@ -1105,6 +1156,7 @@ impl<'a> Painter<'a, '_> {
             inner: &mut *self.inner,
             depth: self.depth,
             sheets: self.sheets,
+            room: self.room,
             cutting: false,
             unit: self.unit,
         };
@@ -1123,7 +1175,7 @@ impl<'a> Painter<'a, '_> {
         let book = self.book;
         let natural = book.natural(at);
         let own = book.style(at, &natural).1;
-        let mut lead = own.m.map_or(*m, |n| m.then_inner(n));
+        let mut lead = m.then_inner(own.m);
         if book.get(at, "clipPathUnits") == Some("objectBoundingBox") {
             let Some(area) = area else {
                 sheet.clear();
@@ -1131,14 +1183,33 @@ impl<'a> Painter<'a, '_> {
             };
             lead = lead.then_inner(shares_of(area));
         }
-        if self.sheets >= MAX_SHEETS {
-            self.note("effects within too many other effects");
+        if !self.has_room() {
             return;
         }
         let mut shape = self.sheet();
         let before = std::mem::replace(&mut self.cutting, true);
         self.deeper(|p| {
-            p.below(at, &natural, lead, &mut shape);
+            // Only shapes and letters cut, and one of them used from
+            // elsewhere; a group shows nothing here.
+            let shows = |n: usize| {
+                matches!(
+                    book.name(n),
+                    "path"
+                        | "rect"
+                        | "circle"
+                        | "ellipse"
+                        | "line"
+                        | "polyline"
+                        | "polygon"
+                        | "text"
+                )
+            };
+            for child in &book.nodes[at].below {
+                let used = (book.name(*child) == "use").then(|| book.target(*child));
+                if shows(*child) || used.flatten().is_some_and(shows) {
+                    p.draw(*child, &natural, lead, &mut shape);
+                }
+            }
             // A cut may be cut itself.
             if let Some(next) = own.clip.and_then(|id| book.find(id, "clipPath")) {
                 p.clip(next, area, m, &mut shape);
@@ -1191,8 +1262,7 @@ impl<'a> Painter<'a, '_> {
             };
             lead = lead.then_inner(shares_of(area));
         }
-        if self.sheets >= MAX_SHEETS {
-            self.note("effects within too many other effects");
+        if !self.has_room() {
             return;
         }
         let mut shape = self.sheet();
@@ -1405,6 +1475,7 @@ pub fn draw(
         notes.push("rules of a style sheet that are not understood");
     }
     let book = Book::new(&root, &sheet, size);
+    let room = Room::new(MAX_DOTS);
     let mut surface = Surface::new(width, height);
     let mut painter = Painter {
         book: &book,
@@ -1416,11 +1487,15 @@ pub fn draw(
         inner: &mut { MAX_INNER },
         depth: 0,
         sheets: 1,
+        room: &room,
         cutting: false,
         unit: by,
     };
     let m = Matrix::scale(width as f64 / size.0, height as f64 / size.1);
     painter.draw(0, &Style::new(size), m, &mut surface);
+    if book.room.get() == 0 {
+        painter.note("rules of a style sheet for very many elements");
+    }
     if painter.canvas.dropped() {
         painter.note("an outline with too many corners");
     }

@@ -56,7 +56,10 @@ pub struct Builder<'a> {
     pub(crate) clip_index: BTreeMap<String, usize>,
     pub(crate) drawn_index: BTreeMap<String, usize>,
     /// The SVG pictures that were looked at for what PowerPoint leaves out.
-    pub(crate) svg_seen: std::collections::BTreeSet<usize>,
+    pub(crate) svg_told: std::collections::BTreeSet<(usize, bool)>,
+    /// The bitmaps of SVG pictures, if they could be drawn, and what is to
+    /// be told about them.
+    pub(crate) bitmaps: BTreeMap<usize, (Option<usize>, Option<String>)>,
     /// The pictures that were looked for, in the order of the first try,
     /// so that a trial can forget what it tried.
     pub(crate) tried: Vec<(bool, String)>,
@@ -545,7 +548,8 @@ impl<'a> Builder<'a> {
             media_index: BTreeMap::new(),
             clip_index: BTreeMap::new(),
             drawn_index: BTreeMap::new(),
-            svg_seen: std::collections::BTreeSet::new(),
+            svg_told: std::collections::BTreeSet::new(),
+            bitmaps: BTreeMap::new(),
             tried: Vec::new(),
             media_bytes: 0,
             errors: Vec::new(),
@@ -684,6 +688,7 @@ impl<'a> Builder<'a> {
         let (errors, warnings, dropped) = (self.errors.len(), self.warnings.len(), self.dropped);
         let tried = self.tried.len();
         let pending = self.pending.len();
+        let told = self.svg_told.clone();
         let (elements, paragraphs, runs, points, pieces) = (
             self.elements,
             self.paragraphs,
@@ -697,6 +702,8 @@ impl<'a> Builder<'a> {
             self.errors.truncate(errors);
             self.warnings.truncate(warnings);
             self.dropped = dropped;
+            // What was told here is forgotten, and has to be told again.
+            self.svg_told = told;
             // Only what this run tried is looked at, however many pictures
             // failed before.
             for (clip, key) in self.tried.drain(tried..) {

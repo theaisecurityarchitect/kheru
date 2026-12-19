@@ -4,12 +4,12 @@
 use std::cell::Cell;
 use std::time::Instant;
 
-use zeno::{Cap, Command, Fill as Rule, Join, Mask, Stroke, Style, Vector};
+use zeno::{Cap, Command, Fill as Rule, Join, Stroke, Style, Vector};
 
 use crate::pixels::Pixels;
+use crate::raster;
 
-/// The rasterizer counts in fixed point and takes shapes of less than 32768
-/// pixels. What reaches further out than this is cut off there, where
+/// What reaches further out than this, in pixels, is cut off there, where
 /// nothing of it can be seen.
 const OUTSIDE: f64 = 600.0;
 /// The widest pen in pixels.
@@ -22,6 +22,8 @@ const MAX_PIECES: usize = 1_000_000;
 const MAX_GENTLE: usize = 100_000;
 /// The most dashes of one line.
 const MAX_DASHES: f64 = 100_000.0;
+/// The shortest dash with ends of its own, in pixels.
+const DOT: f64 = 0.05;
 /// Text is drawn in portions of so many steps.
 const PORTION: usize = 50_000;
 /// The softest shadow in pixels.
@@ -212,19 +214,20 @@ impl Outline {
         end
     }
 
-    /// The outline of the line a pen draws along this one, all in measures
-    /// `by` times as large.
+    /// The outline of the line a pen draws along this one, dashes left out,
+    /// all in measures `by` times as large. It covers what it goes round,
+    /// however often.
     pub fn line_of(&self, pen: &Pen, by: f64) -> Option<Self> {
         if self.0.len() > MAX_STEPS {
             return None;
         }
-        let mut s = Stroke::new(((pen.width * by) as f32).clamp(0.6, MAX_PEN));
-        s.cap(pen.cap).join(pen.join).miter_limit(pen.miter as f32);
-        let dash: Vec<f32> = pen.dash.iter().map(|d| (d * by) as f32).collect();
-        let round = f64::from(dash.iter().sum::<f32>());
-        if round >= 1.0 && self.reach() / round < MAX_DASHES {
-            s.dash(&dash, (pen.start * by) as f32);
+        let width = (pen.width * by) as f32;
+        if !width.is_finite() {
+            return None;
         }
+        // A hairline is still seen.
+        let mut s = Stroke::new(width.clamp(0.6, MAX_PEN));
+        s.cap(pen.cap).join(pen.join).miter_limit(pen.miter as f32);
         let mut out: Vec<Command> = Vec::new();
         zeno::apply(&self.gentle().commands(), Style::Stroke(s), None, &mut out);
         let at = |v: Vector| (f64::from(v.x), f64::from(v.y));
@@ -243,7 +246,77 @@ impl Outline {
         ))
     }
 
-    /// The same with its curves in shorter pieces. The rasterizer moves the
+    /// The dashes of a pen along this outline, all in measures `by` times as
+    /// large. Nothing, if the line is whole: without dashes, or where they
+    /// are too fine to be told apart.
+    pub fn dashes(&self, pen: &Pen, by: f64, area: &[f64; 4]) -> Option<Self> {
+        let mut dash: Vec<f64> = pen.dash.iter().map(|d| (d * by).max(0.0)).collect();
+        if !dash.len().is_multiple_of(2) {
+            dash.extend_from_within(..);
+        }
+        // A dash of no length is still a dot, if its ends are more than cut.
+        if pen.cap != Cap::Butt {
+            for pair in dash.as_chunks_mut::<2>().0 {
+                let more = (DOT - pair[0]).clamp(0.0, pair[1]);
+                *pair = [pair[0] + more, pair[1] - more];
+            }
+        }
+        let round: f64 = dash.iter().sum();
+        // Not a number is not larger either.
+        if !(round >= 1.0
+            && round.is_finite()
+            && self.reach() / round * (dash.len() as f64) < MAX_DASHES)
+        {
+            return None;
+        }
+        let begin = {
+            let mut rest = (pen.start * by).rem_euclid(round);
+            let mut at = 0;
+            while rest.is_finite() && rest >= dash[at] && at + 1 < dash.len() {
+                rest -= dash[at];
+                at += 1;
+            }
+            (at, (dash[at] - rest).max(0.0))
+        };
+        let mut out = Self::default();
+        for (mut points, closed) in self.flattened(area) {
+            if closed && let Some(first) = points.first().copied() {
+                points.push(first);
+            }
+            // Which dash or gap it is in, and how much of that is left.
+            let (mut which, mut left) = begin;
+            let Some(first) = points.first() else {
+                continue;
+            };
+            if which % 2 == 0 {
+                out.0.push(Step::Move(first.0, first.1));
+            }
+            for pair in points.windows(2) {
+                let (a, b) = (pair[0], pair[1]);
+                let long = (b.0 - a.0).hypot(b.1 - a.1);
+                let mut done = 0.0;
+                while long - done > left {
+                    done += left;
+                    let t = done / long;
+                    let (x, y) = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+                    out.0.push(if which % 2 == 0 {
+                        Step::Line(x, y)
+                    } else {
+                        Step::Move(x, y)
+                    });
+                    which = (which + 1) % dash.len();
+                    left = dash[which];
+                }
+                left -= long - done;
+                if which % 2 == 0 && long > 0.0 {
+                    out.0.push(Step::Line(b.0, b.1));
+                }
+            }
+        }
+        Some(out)
+    }
+
+    /// The same with its curves in shorter pieces. Zeno moves the
     /// control points of a curve aside to get the edges of its line, which is
     /// true only for pieces that turn a little.
     fn gentle(&self) -> Self {
@@ -1234,89 +1307,70 @@ impl Canvas {
             return None;
         }
         let mut outline = outline.moved(m);
-        let mut b = outline.bounds()?;
+        let b = outline.bounds()?;
         let scale = m.size();
-        let width = pen.map_or(0.0, |p| (p.width * scale) as f32).min(MAX_PEN);
+        let width = pen.map_or(0.0, |p| p.width * scale).min(f64::from(MAX_PEN));
         if !width.is_finite() {
             return None;
         }
-        // A hairline is still seen.
-        let width = width.max(0.6);
-        let grow = if pen.is_some() {
-            width * 2.0 + 1.0
-        } else {
-            1.0
-        };
         // What lies further out is cut off, so that the slopes of what is
         // seen stay as they are.
-        let room = OUTSIDE + if pen.is_some() { f64::from(width) } else { 0.0 };
+        let room = OUTSIDE + width.max(0.0);
         let area = [
             -room,
             -room,
             self.width as f64 + room,
             self.height as f64 + room,
         ];
-        if b[0] < area[0] || b[1] < area[1] || b[2] > area[2] || b[3] > area[3] {
+        let outside =
+            |b: &[f64; 4]| b[0] < area[0] || b[1] < area[1] || b[2] > area[2] || b[3] > area[3];
+        // Dashes count from where the line begins, wherever that is.
+        let mut dashed = false;
+        if let Some(dashes) = pen.and_then(|p| outline.dashes(p, scale, &area)) {
+            outline = dashes;
+            dashed = true;
+        }
+        if outside(&b) {
             outline = match pen {
                 Some(_) => outline.cut(&area),
                 None => outline.clipped(&area),
             };
-            b = outline.bounds()?;
         }
+        if let Some(p) = pen {
+            if !dashed && let Some(dashes) = outline.dashes(p, scale, &area) {
+                outline = dashes;
+            }
+            let tips = (p.join == Join::Miter).then(|| outline.tips(width.max(0.6), p.miter));
+            if self.late() {
+                return None;
+            }
+            let line = outline.line_of(p, scale)?;
+            let covers = [Some(line), tips.filter(|t| !t.0.is_empty())];
+            let covers = covers.into_iter().flatten();
+            let covers: Vec<Cover> = covers
+                .filter_map(|o| self.filled(&o, Rule::NonZero))
+                .collect();
+            return Cover::joined(&covers);
+        }
+        self.filled(&outline, rule)
+    }
+
+    /// What an outline in pixels covers.
+    fn filled(&self, outline: &Outline, rule: Rule) -> Option<Cover> {
         // Drawn on a sheet of its own size, moved by whole pixels.
-        let grow = f64::from(grow);
-        let (tx, ty) = ((b[0] - grow).floor(), (b[1] - grow).floor());
-        let outline = outline.moved(&Matrix::shift(-tx, -ty));
-        let commands = match pen {
-            Some(_) => outline.gentle().commands(),
-            None => outline.commands(),
-        };
-        let dash: Vec<f32> = pen
-            .map(|p| p.dash.iter().map(|d| (d * scale) as f32).collect())
-            .unwrap_or_default();
-        let round = f64::from(dash.iter().sum::<f32>());
-        // Where dashes are too fine to be told apart, the line is whole.
-        let dashed = round >= 1.0 && outline.reach() / round < MAX_DASHES;
-        let mut mask = Mask::new(&commands);
-        match pen {
-            None => {
-                mask.style(Style::Fill(rule));
-            }
-            Some(p) => {
-                let mut s = Stroke::new(width);
-                s.cap(p.cap).join(p.join).miter_limit(p.miter as f32);
-                if dashed {
-                    s.dash(&dash, (p.start * scale) as f32);
-                }
-                mask.style(Style::Stroke(s));
-            }
-        }
-        let (alpha, place) = mask.render();
-        let (w, h) = (place.width as usize, place.height as usize);
-        if w == 0 || h == 0 || alpha.len() < w * h {
-            return None;
-        }
-        let cover = Cover {
-            alpha,
-            left: i64::from(place.left) + tx as i64,
-            top: i64::from(place.top) + ty as i64,
-            width: w,
-            height: h,
-        };
-        // Where a dash ends is not followed, so tips are for whole lines.
-        let sharp = pen.filter(|p| p.join == Join::Miter && !dashed);
-        let tips = sharp.map(|p| outline.tips(f64::from(width), p.miter));
-        if let Some(tips) = tips.filter(|t| !t.0.is_empty()) {
-            let back = Matrix::shift(tx, ty);
-            let more = self.cover_by(&tips, &back, None, Rule::NonZero);
-            return Cover::joined(
-                &[Some(cover), more]
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>(),
-            );
-        }
-        Some(cover)
+        let b = outline.bounds()?;
+        let (left, top) = (b[0].floor(), b[1].floor());
+        let side = |from: f64, to: f64| (to.ceil() - from).clamp(1.0, 1.0e6) as usize;
+        let (width, height) = (side(left, b[2]), side(top, b[3]));
+        let outline = outline.moved(&Matrix::shift(-left, -top));
+        let late = || self.late();
+        Some(Cover {
+            alpha: raster::fill(&outline, width, height, rule, &late)?,
+            left: left as i64,
+            top: top as i64,
+            width,
+            height,
+        })
     }
 
     /// Paints what is covered.

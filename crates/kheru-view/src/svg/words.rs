@@ -1,5 +1,7 @@
 //! Text of SVG pictures: where every letter stands.
 
+use std::rc::Rc;
+
 use kheru_ooxml::xml::Node;
 
 use super::path::{self, Numbers};
@@ -19,37 +21,55 @@ struct Letter {
     style: usize,
     x: Option<f64>,
     y: Option<f64>,
-    dx: f64,
-    dy: f64,
+    dx: Option<f64>,
+    dy: Option<f64>,
     turn: Option<f64>,
     /// Which of the lines it stands on.
     line: Option<usize>,
 }
 
-/// A line text stands on.
-struct Rail {
+/// The way text goes along.
+pub struct Way {
     points: Vec<(f64, f64)>,
-    start: f64,
-    length: f64,
+    /// How far each of them is from the first.
+    far: Vec<f64>,
 }
 
-impl Rail {
+/// A line text stands on, and where on it the text begins.
+struct Rail {
+    way: Rc<Way>,
+    start: f64,
+}
+
+impl Way {
+    fn new(points: Vec<(f64, f64)>) -> Self {
+        let mut sum = 0.0;
+        let mut at = points.first().copied().unwrap_or_default();
+        let next = |p: &(f64, f64)| {
+            sum += (p.0 - at.0).hypot(p.1 - at.1);
+            at = *p;
+            sum
+        };
+        let far = points.iter().map(next).collect();
+        Self { points, far }
+    }
+
+    fn length(&self) -> f64 {
+        self.far.last().copied().unwrap_or(0.0)
+    }
+
     /// A place on the line, and its direction in degrees.
-    fn at(&self, mut far: f64) -> Option<(f64, f64, f64)> {
-        if far < 0.0 || far > self.length {
+    fn at(&self, far: f64) -> Option<(f64, f64, f64)> {
+        if !(0.0..=self.length()).contains(&far) {
             return None;
         }
-        for pair in self.points.windows(2) {
-            let (dx, dy) = (pair[1].0 - pair[0].0, pair[1].1 - pair[0].1);
-            let long = dx.hypot(dy);
-            if far <= long && long > 0.0 {
-                let t = far / long;
-                let turn = dy.atan2(dx).to_degrees();
-                return Some((pair[0].0 + dx * t, pair[0].1 + dy * t, turn));
-            }
-            far -= long;
-        }
-        None
+        // The first piece that is not over before, and has a length.
+        let end = self.far.partition_point(|f| *f < far).max(1);
+        let end = end + self.far[end..].partition_point(|f| *f <= self.far[end - 1]);
+        let (a, b) = (self.points.get(end - 1)?, self.points.get(end)?);
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let t = (far - self.far[end - 1]) / (self.far[end] - self.far[end - 1]);
+        Some((a.0 + dx * t, a.1 + dy * t, dy.atan2(dx).to_degrees()))
     }
 }
 
@@ -182,10 +202,10 @@ impl<'a> Painter<'a, '_> {
             l.y = l.y.or(Some(v));
         }
         for (l, v) in letters.iter_mut().zip(list("dx", w)) {
-            l.dx += v;
+            l.dx = l.dx.or(Some(v));
         }
         for (l, v) in letters.iter_mut().zip(list("dy", h)) {
-            l.dy += v;
+            l.dy = l.dy.or(Some(v));
         }
         let turns = list("rotate", 1.0);
         if let Some(last) = turns.last().copied() {
@@ -197,16 +217,17 @@ impl<'a> Painter<'a, '_> {
     }
 
     /// The line a `textPath` names.
-    fn rail(&self, at: usize, style: &Style<'a>) -> Option<Rail> {
+    fn rail(&mut self, at: usize, style: &Style<'a>) -> Option<Rail> {
         let book = self.book;
         let target = book.target(at)?;
-        let shape = self.outline(target, &book.natural(target))?;
-        let m = book
-            .get(target, "transform")
-            .map_or(Some(Matrix::ONE), path::matrix)?;
-        let points = flat(&shape.outline.moved(&m));
-        let long = |p: &[(f64, f64)]| (p[1].0 - p[0].0).hypot(p[1].1 - p[0].1);
-        let length_of: f64 = points.windows(2).map(long).sum();
+        // Many texts may stand on the same line.
+        let known = book.ways.borrow().get(&target).cloned();
+        let way = known.unwrap_or_else(|| {
+            let way = self.way(target).map(Rc::new);
+            book.ways.borrow_mut().insert(target, way.clone());
+            way
+        })?;
+        let length_of = way.length();
         let mut start = 0.0;
         if let Some(text) = book.get(at, "startOffset") {
             start = length(text, length_of, style.size).unwrap_or(0.0);
@@ -218,11 +239,21 @@ impl<'a> Painter<'a, '_> {
                 start *= length_of / said;
             }
         }
-        Some(Rail {
-            points,
-            start,
-            length: length_of,
-        })
+        Some(Rail { way, start })
+    }
+
+    fn way(&mut self, target: usize) -> Option<Way> {
+        let book = self.book;
+        let shape = self.outline(target, &book.natural(target))?;
+        let m = book.get(target, "transform").and_then(path::matrix);
+        let outline = shape.outline.moved(&m.unwrap_or(Matrix::ONE));
+        let points = flat(&outline, book.points.get());
+        if points.is_none() {
+            self.note("text along a very long line");
+        }
+        let points = points?;
+        book.points.set(book.points.get() - points.len());
+        Some(Way::new(points))
     }
 
     /// Sets the letters one after the other.
@@ -248,8 +279,8 @@ impl<'a> Painter<'a, '_> {
             let mut runs: Vec<(usize, usize, f64)> = Vec::new();
             for (i, l) in chunk.iter().enumerate() {
                 let alone = first.line.is_some()
-                    || l.dx != 0.0
-                    || l.dy != 0.0
+                    || l.dx.is_some_and(|v| v != 0.0)
+                    || l.dy.is_some_and(|v| v != 0.0)
                     || l.turn.is_some_and(|t| t != 0.0);
                 let same = i > 0
                     && chunk[i - 1].style == l.style
@@ -264,8 +295,11 @@ impl<'a> Painter<'a, '_> {
             };
             let mut wide = 0.0;
             for r in &mut runs {
+                if self.late() {
+                    return out;
+                }
                 r.2 = text::width(&span(&text.styles[chunk[r.0].style]), &word(r));
-                wide += r.2 + chunk[r.0].dx;
+                wide += r.2 + chunk[r.0].dx.unwrap_or(0.0);
             }
             let anchor = text.styles[first.style].anchor;
             let rail = first.line.map(|n| &text.rails[n]);
@@ -277,13 +311,19 @@ impl<'a> Painter<'a, '_> {
             }
             pen.0 -= wide * anchor;
             for r in &runs {
+                if self.late() {
+                    return out;
+                }
                 let head = chunk[r.0];
                 let style = &text.styles[head.style];
-                pen = (pen.0 + head.dx, pen.1 + head.dy);
+                pen = (
+                    pen.0 + head.dx.unwrap_or(0.0),
+                    pen.1 + head.dy.unwrap_or(0.0),
+                );
                 let down = style.drop * style.size + style.shift;
                 let place = match rail {
                     Some(rail) => {
-                        let middle = rail.at(pen.0 + r.2 / 2.0);
+                        let middle = rail.way.at(pen.0 + r.2 / 2.0);
                         middle.map(|(x, y, turn)| {
                             Matrix::shift(x, y)
                                 .then_inner(Matrix::turn(turn, 0.0, 0.0))
@@ -337,9 +377,13 @@ impl<'a> Painter<'a, '_> {
 }
 
 /// The points of the first figure of an outline, its curves in fine pieces.
-fn flat(outline: &Outline) -> Vec<(f64, f64)> {
+/// Nothing, if there are more of them than there may be.
+fn flat(outline: &Outline, most: usize) -> Option<Vec<(f64, f64)>> {
     let mut out: Vec<(f64, f64)> = Vec::new();
     for s in &outline.0 {
+        if out.len() + 32 > most {
+            return None;
+        }
         let at = out.last().copied().unwrap_or((0.0, 0.0));
         match *s {
             Step::Move(x, y) if out.is_empty() => out.push((x, y)),
@@ -360,5 +404,5 @@ fn flat(outline: &Outline) -> Vec<(f64, f64)> {
             }
         }
     }
-    out
+    Some(out)
 }

@@ -218,3 +218,44 @@ fn what_powerpoint_leaves_out_of_an_svg_is_told_once() {
         assert_eq!(told, 1, "{:?}", out.warnings);
     }
 }
+
+/// Cards are tried before they are placed. What is told then must not be lost.
+#[test]
+fn what_an_svg_in_a_card_lacks_is_told() {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20"><defs><path id="p" d="M0 10H40"/></defs><text font-family="Papyrus" font-size="9"><textPath href="#p">along</textPath></text></svg>"##;
+    let files = Assets::from([("a.svg".to_owned(), svg.as_bytes().to_vec())]);
+    let card = r#"{"title": "One", "picture": {"src": "a.svg", "alt": "A"}}"#;
+    let json = format!(
+        r#"{{"kheru": 1, "slides": [{{"title": "T", "content": {{"type": "cards", "items": [{card}, {card}]}}}}]}}"#
+    );
+    let out = kheru::render(json.as_bytes(), &files, &Default::default()).unwrap();
+    let told = |word: &str| {
+        let found = out.warnings.iter().filter(|w| w.message.contains(word));
+        found.count()
+    };
+    let all = format!("{:?}", out.warnings);
+    assert_eq!((told("vanishes"), told("another font")), (1, 1), "{all}");
+}
+
+/// An SVG that takes too long is tried once, not again on each slide.
+#[test]
+fn an_svg_that_takes_too_long_is_tried_once() {
+    let blur = r#"<g filter="url(#f)">"#;
+    let svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 90 90"><filter id="f">{}</filter>{}<rect width="90" height="90"/>{}</svg>"##,
+        r#"<feGaussianBlur stdDeviation="9"/>"#.repeat(90),
+        blur.repeat(9),
+        "</g>".repeat(9)
+    );
+    let files = Assets::from([("a.svg".to_owned(), svg.into_bytes())]);
+    let slide = r#"{"title": "T", "content": {"type": "image", "src": "a.svg", "alt": "A"}}"#;
+    let json = format!(r#"{{"kheru": 1, "slides": [{}]}}"#, [slide; 8].join(", "));
+    let start = std::time::Instant::now();
+    let out = kheru::render(json.as_bytes(), &files, &Default::default()).unwrap();
+    assert!(start.elapsed().as_secs() < 25, "{:?}", start.elapsed());
+    let late = out
+        .warnings
+        .iter()
+        .filter(|w| w.message.contains("in the time"));
+    assert_eq!(late.count(), 1, "{:?}", out.warnings);
+}

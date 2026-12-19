@@ -342,45 +342,50 @@ impl Builder<'_> {
         })
     }
 
-    /// Draws the bitmap of an SVG, once for each, and tells what in it is not
-    /// as it should be.
+    /// The bitmap of an SVG, drawn once for each, and what in it is not as it
+    /// should be, told once for each. One that could not be drawn is not
+    /// tried again.
     fn bitmap_of(&mut self, media: usize, path: &str) -> Option<usize> {
-        let key = format!("bitmap of {media}");
-        if let Some(i) = self.drawn_index.get(&key) {
-            return Some(*i);
-        }
         let hint = if path.contains("/background_picture") {
             "use a PNG or JPEG as the background if that matters"
         } else {
             "add \"fallback\" with a PNG or JPEG of the picture"
         };
-        let time = self.bitmap_time();
-        let drawn = kheru_view::draw_svg(
-            &self.media[media].data,
-            BITMAP_SIDE,
-            self.limits.max_picture_side,
-            &self.limits.package,
-            time,
-        );
-        let Ok(drawn) = drawn else {
-            self.warn(
-                path,
-                "the SVG could not be drawn as a bitmap in the time there is; programs that cannot show SVG, such as PowerPoint before 2016, show nothing here",
-                Some(hint),
-            );
-            return None;
+        let (index, lacks) = match self.bitmaps.get(&media) {
+            Some(known) => known.clone(),
+            None => {
+                let drawn = kheru_view::draw_svg(
+                    &self.media[media].data,
+                    BITMAP_SIDE,
+                    self.limits.max_picture_side,
+                    &self.limits.package,
+                    self.bitmap_time(),
+                );
+                let new = match drawn {
+                    Ok(d) => {
+                        let lacks = (!d.notes.is_empty()).then(|| {
+                            format!(
+                                "programs that cannot show SVG, such as PowerPoint before 2016, show a bitmap that differs from it in: {}",
+                                d.notes.join("; ")
+                            )
+                        });
+                        (Some(self.keep(d.png, path)?), lacks)
+                    }
+                    Err(_) => (
+                        None,
+                        Some("the SVG could not be drawn as a bitmap in the time there is; programs that cannot show SVG, such as PowerPoint before 2016, show nothing here".to_owned()),
+                    ),
+                };
+                self.bitmaps.insert(media, new.clone());
+                new
+            }
         };
-        if !drawn.notes.is_empty() {
-            self.warn(
-                path,
-                format!(
-                    "programs that cannot show SVG, such as PowerPoint before 2016, show a bitmap that differs from it in: {}",
-                    drawn.notes.join("; ")
-                ),
-                Some(hint),
-            );
+        if let Some(lacks) = lacks
+            && self.svg_told.insert((media, true))
+        {
+            self.warn(path, lacks, Some(hint));
         }
-        self.drawn(&key, path, || drawn.png)
+        index
     }
 
     /// Finds the bitmap that stands in for an SVG where SVG cannot be shown.
@@ -391,7 +396,7 @@ impl Builder<'_> {
         path: &str,
     ) -> Option<usize> {
         let info = self.media[media].info;
-        if info.format == Format::Svg && self.svg_seen.insert(media) {
+        if info.format == Format::Svg && self.svg_told.insert((media, false)) {
             let lacks = kheru_view::svg_lacks(
                 &self.media[media].data,
                 &self.limits.package,

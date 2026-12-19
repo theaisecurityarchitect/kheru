@@ -220,7 +220,7 @@ fn what_is_not_drawn_is_said() {
 fn hostile_pictures_end_in_time() {
     let deep = format!(
         "{}<rect width=\"9\" height=\"9\"/>{}",
-        r#"<g opacity=".9" filter="url(#b)">"#.repeat(100),
+        r#"<g opacity=".9" filter="url(#blur)">"#.repeat(100),
         "</g>".repeat(100)
     );
     let many = format!(
@@ -229,15 +229,128 @@ fn hostile_pictures_end_in_time() {
         r##"<use href="#a" opacity=".5"/>"##.repeat(50),
         r##"<use href="#b" transform="scale(1 99999)"/>"##.repeat(50),
     );
-    for body in [deep, many] {
+    // One line through the whole picture, again and again.
+    let zigzag: String = (0..300_000)
+        .map(|i| format!("{} {} ", i * 37 % 100, i % 2 * 100))
+        .collect();
+    let long = format!(r#"<polyline points="{zigzag}" stroke="red"/>"#);
+    // Every letter has to find its place on a line of many pieces.
+    let rail = format!(
+        r##"<path id="p" d="M{zigzag}"/><text font-size="90"><textPath href="#p">{}</textPath></text>"##,
+        "a".repeat(40_000)
+    );
+    for (body, notes) in [
+        (deep, "effects within too many other effects"),
+        (many, "what took too long to draw"),
+        (long, ""),
+        (rail, ""),
+    ] {
         let svg = format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><filter id="b"><feGaussianBlur stdDeviation="9"/></filter>{body}</svg>"#
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><filter id="blur"><feGaussianBlur stdDeviation="9"/></filter>{body}</svg>"#
         );
+        // Reading it takes a while as well, and is not what counts here.
+        let begin = Instant::now();
+        kheru_ooxml::svg::check(svg.as_bytes(), 4000, &Limits::default()).unwrap();
         let start = Instant::now();
-        let end = start + std::time::Duration::from_millis(500);
-        let _ = draw(svg.as_bytes(), 1000, 4000, &Limits::default(), Some(end));
-        assert!(start.elapsed().as_secs() < 8, "{:?}", start.elapsed());
+        let end = start + (start - begin) * 2 + std::time::Duration::from_millis(500);
+        let d = draw(svg.as_bytes(), 1000, 4000, &Limits::default(), Some(end)).unwrap();
+        assert!(end.elapsed().as_secs() < 3, "{:?}", start.elapsed());
+        assert!(
+            notes.is_empty() || d.notes.contains(&notes),
+            "{notes}: {:?}",
+            d.notes
+        );
     }
+}
+
+/// What is nested or repeated without end may not fill the memory.
+#[test]
+fn memory_has_an_end() {
+    let notes = |body: &str| {
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">{body}</svg>"#
+        );
+        let d = draw(svg.as_bytes(), 1000, 4000, &Limits::default(), None).unwrap();
+        d.notes
+    };
+    let patterns: String = (0..20)
+        .map(|i| {
+            format!(
+                r##"<pattern id="p{i}" width="1" height="1" patternUnits="userSpaceOnUse" patternTransform="scale(300)"><rect width="1" height="1" fill="url(#p{})"/></pattern>"##,
+                i + 1
+            )
+        })
+        .collect();
+    let n = notes(&format!(
+        r#"{patterns}<rect width="100" height="100" fill="url(#p0)"/>"#
+    ));
+    assert_eq!(n, ["patterns within too many other patterns"]);
+    let rules: String = (0..3000).map(|i| format!("rect{{x:{i}}}")).collect();
+    let n = notes(&format!(
+        "<style>{rules}</style>{}",
+        r#"<rect width="1" height="1"/>"#.repeat(100)
+    ));
+    assert_eq!(n, ["rules of a style sheet for very many elements"]);
+    let path = format!("M0 0{}", "C9 9 8 8 0 0".repeat(40_000));
+    let n = notes(&format!(
+        r##"<path id="p" d="{path}"/><text><textPath href="#p">a</textPath></text>"##
+    ));
+    assert_eq!(n, ["text along a very long line"]);
+    // Many texts on one line share it.
+    let path = format!("M0 0{}", "C9 9 8 8 0 0".repeat(20_000));
+    let n = notes(&format!(
+        r##"<path id="p" d="{path}"/><text>{}</text>"##,
+        r##"<textPath href="#p">a</textPath>"##.repeat(300)
+    ));
+    assert!(n.is_empty(), "{n:?}");
+}
+
+#[test]
+fn what_is_moved_far_away_is_gone() {
+    let body = r#"<filter id="f" filterUnits="userSpaceOnUse" x="-9" y="-9" width="99" height="99"><feOffset dx="900000000"/></filter><g transform="scale(1e6)"><g transform="scale(1e6)"><rect width="1" height="1" filter="url(#f)"/></g></g>"#;
+    for body in [body.to_owned(), body.replace("dx=\"9", "dx=\"-9")] {
+        assert_eq!(at(&body, [(5, 5)]), [NONE]);
+    }
+}
+
+/// Each of these was compared with the picture a browser makes of it.
+#[test]
+fn small_rules_are_kept() {
+    let green = [0, 128, 0, 255];
+    let c = at(
+        r##"<style>.x > g rect{fill:red} rect{fill:blue}</style>
+            <g class="x"><g><g><rect width="10" height="10"/></g></g></g>
+            <rect x="20" width="10" height="10" style="/* fill:lime; */FILL:red"/>
+            <g color="green"><rect x="40" width="10" height="10" style="fill:url(#no) currentColor"/></g>
+            <clipPath id="c"><g><rect width="100" height="100"/></g></clipPath>
+            <rect x="80" width="10" height="10" clip-path="url(#c)"/>"##,
+        [(5, 5), (25, 5), (45, 5), (85, 5)],
+    );
+    assert_eq!(c, [RED, RED, green, NONE]);
+    let d = drawn(r#"<rect width="10" height="10" fill="red" transform="foo"/>"#);
+    assert_eq!(d.pixels.data[5 * 100 + 5], RED);
+    assert_eq!(d.notes, ["a transformation that cannot be read"]);
+    let m = r##"<marker id="m" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" refX="5" refY="5"><rect width="10" height="10" fill="red"/></marker>"##;
+    let c = at(
+        &format!(
+            r##"{m}<rect x="20" y="20" width="20" height="20" fill="none" style="marker:url(#m)"/>
+            <path d="M60 20H90" marker="url(#m)"/><path d="M60 60H90" style="marker:url(#m)"/>"##
+        ),
+        [(20, 20), (60, 20), (60, 60)],
+    );
+    assert_eq!(c, [NONE, NONE, RED]);
+    // The place within counts instead of the one around it.
+    let c = at(
+        r#"<text x="0" y="90" font-size="60" dx="50"><tspan dx="10">I</tspan></text>"#,
+        [(18, 70), (68, 70)],
+    );
+    assert_eq!(c, [[0, 0, 0, 255], NONE]);
+    // A dash that goes round a corner has its tip.
+    let c = at(
+        r#"<path d="M30 80L50 40L70 80" fill="none" stroke="red" stroke-width="10" stroke-dasharray="60 5"/>"#,
+        [(50, 31), (50, 37)],
+    );
+    assert_eq!(c, [RED, RED]);
 }
 
 #[test]
