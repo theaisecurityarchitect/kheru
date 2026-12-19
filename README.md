@@ -85,7 +85,7 @@ and `ember`; colours and fonts of each can be replaced.
 ]}
 ```
 
-`template` names a .pptx or .potx file among the files handed over. Its
+`template` names a .pptx, .potx or .thmx file among the files handed over. Its
 master, layouts, colours and fonts are kept as they are; its slides are
 replaced by the new ones. Kheru picks the layout of the template that fits
 each slide; `layout_name` picks one by the name PowerPoint shows. `theme`

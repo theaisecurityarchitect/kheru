@@ -35,7 +35,7 @@ documents, are spelled the same: `type`, `text`, `content`, `items`, `size`,
 | `fit` | What happens to text that does not fit its box: `shrink` makes it smaller down to a readable size, `report` leaves it and warns, `grow` lets the box grow. |
 | `transition` | How every slide appears that does not say it for itself, see [Movement](#movement). |
 | `icons` | Icons of your own by name, see [Icons](#icons). |
-| `template` | A .pptx or .potx whose design is used, see [Templates](#templates). |
+| `template` | A .pptx, .potx or .thmx whose design is used, see [Templates](#templates). |
 | `master` | Which slide master of the template slides use that name none. |
 | `edit`, `changes` | A .pptx that is changed, see [Changing a file](#changing-a-file). |
 
@@ -917,7 +917,7 @@ placeholders that stand in the file itself, see `fill` under
 ]}
 ```
 
-`template` names a .pptx or .potx among the files handed over. Its master,
+`template` names a .pptx, .potx or .thmx (a design saved by itself; its variants are not used) among the files handed over. Its master,
 layouts, colours and fonts are kept as they are; its slides are replaced.
 Kheru picks the layout of the template that fits each slide, by the kind
 PowerPoint stores for it, its name and its placeholders; `layout_name`

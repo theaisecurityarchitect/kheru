@@ -734,3 +734,55 @@ fn content_keeps_clear_of_a_title_at_the_bottom() {
     .unwrap_or_else(|f| panic!("{f}"));
     assert_eq!(out.warnings, Vec::new());
 }
+
+#[test]
+fn a_design_saved_by_itself_is_a_template() {
+    // As PowerPoint saves it: the main part is the manager of the theme,
+    // and the presentation lies beside it, with variants of the design.
+    let mut pkg = Package::read(&template(), &kheru_ooxml::Limits::default()).unwrap();
+    let kind = "application/vnd.openxmlformats-officedocument.themeManager+xml";
+    let manager = "/ppt/theme/themeManager.xml";
+    pkg.put_xml(
+        manager,
+        kind,
+        format!(r#"<a:themeManager xmlns:a="{}"/>"#, ns::A),
+    )
+    .unwrap();
+    pkg.put_xml(
+        "/themeVariants/themeVariantManager.xml",
+        "application/vnd.ms-office.themeVariantManager+xml",
+        "<v/>".into(),
+    )
+    .unwrap();
+    pkg.rels_mut(ROOT).retain(|_| false);
+    pkg.relate(ROOT, ns::rel::OFFICE_DOCUMENT, manager);
+    pkg.relate(
+        ROOT,
+        "http://schemas.microsoft.com/office/2011/relationships/themeVariants",
+        "/themeVariants/themeVariantManager.xml",
+    );
+    let design = pkg.write().unwrap();
+    let out = render(DECK.as_bytes(), &with(design), &Limits::default())
+        .unwrap_or_else(|f| panic!("{f}"));
+    let after = sound(&out.pptx);
+    assert_eq!(count(&after, "/ppt/slides/slide"), 4);
+    assert!(
+        !after
+            .names()
+            .any(|n| n.contains("ariant") || n.contains("anager"))
+    );
+
+    // Without a presentation it is of no use, and that is said.
+    pkg.remove("/ppt/presentation.xml");
+    let failure = render(
+        DECK.as_bytes(),
+        &with(pkg.write().unwrap()),
+        &Limits::default(),
+    )
+    .unwrap_err();
+    assert!(
+        failure.problems[0]
+            .message
+            .contains("not a PowerPoint file")
+    );
+}

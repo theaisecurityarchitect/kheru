@@ -554,7 +554,7 @@ fn lay_out_raw(
                         if editing { "/edit" } else { "/template" },
                         format!("no file named \"{short}\" was handed over"),
                     )
-                    .hint("pass the .pptx or .potx file with the request"),
+                    .hint("pass the .pptx, .potx or .thmx file with the request"),
                 );
                 None
             }

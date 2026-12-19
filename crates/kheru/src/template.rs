@@ -988,6 +988,35 @@ fn master_design(
     Ok(design)
 }
 
+/// A design saved by itself (.thmx) holds a presentation without slides,
+/// but names the theme as its main part. Makes the presentation the main
+/// part, as in a template; the variants of the design are left behind.
+fn open_design(package: &mut Package) {
+    const MANAGER: &str = "application/vnd.openxmlformats-officedocument.thememanager+xml";
+    const PRESENTATION: &str =
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml";
+    let is = |package: &Package, name: &str, kind: &str| {
+        package
+            .get(name)
+            .is_some_and(|p| p.content_type.eq_ignore_ascii_case(kind))
+    };
+    let Some(main) = package
+        .targets_by_type(ROOT, ns::rel::OFFICE_DOCUMENT)
+        .into_iter()
+        .next()
+        .filter(|main| is(package, main, MANAGER))
+    else {
+        return;
+    };
+    // It lies beside the directory of the theme manager.
+    let mut up = main.rsplitn(3, '/').skip(2);
+    let name = format!("{}/presentation.xml", up.next().unwrap_or_default());
+    if is(package, &name, PRESENTATION) {
+        package.rels_mut(ROOT).retain(|_| false);
+        package.relate(ROOT, ns::rel::OFFICE_DOCUMENT, &name);
+    }
+}
+
 /// Reads a template, or a file that is to be changed: then `keep_slides`
 /// says that its slides stay, and they are looked at as closely as the
 /// rest. Problems are reported under `/template`.
@@ -1008,8 +1037,9 @@ pub fn read(
         problem(format!(
             "the template is not a presentation that can be read: {e}"
         ))
-        .hint("use a .pptx or .potx file saved by PowerPoint")
+        .hint("use a .pptx, .potx or .thmx file saved by PowerPoint")
     })?;
+    open_design(&mut package);
     let presentation = package
         .targets_by_type(ROOT, ns::rel::OFFICE_DOCUMENT)
         .into_iter()
@@ -1017,9 +1047,8 @@ pub fn read(
         .ok_or_else(|| fail("presentation part"))?;
     let pres = xml(&package, &presentation, limits)?;
     if !pres.is(ns::P, "presentation") {
-        return Err(
-            problem("the template is not a PowerPoint file").hint("use a .pptx or .potx file")
-        );
+        return Err(problem("the template is not a PowerPoint file")
+            .hint("use a .pptx, .potx or .thmx file"));
     }
 
     // Anything the file would fetch from elsewhere when opened is refused:
