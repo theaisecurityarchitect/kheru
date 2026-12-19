@@ -743,6 +743,8 @@ pub struct Effect {
     /// The name of the element a click on which starts the effect, and the
     /// place it was written at.
     pub on: Option<Box<(String, String)>>,
+    /// The place the effect was written at.
+    pub at: String,
     /// The mark of that element, once it is found.
     pub trigger: Option<u32>,
     /// The order the author gave.
@@ -774,6 +776,7 @@ impl Effect {
             gap: None,
             afterwards: None,
             on: None,
+            at: String::new(),
             trigger: None,
             order: 0,
             seq: 0,
@@ -1185,6 +1188,7 @@ impl Builder<'_> {
                     .on
                     .as_ref()
                     .map(|n| Box::new((n.trim().to_owned(), format!("{path}/on")))),
+                at: path.to_owned(),
                 trigger: None,
                 order: e.order,
                 seq: 0,
@@ -1428,8 +1432,9 @@ impl Builder<'_> {
         let mut played = false;
         for (_, _, i) in order {
             if !built(&shapes[i]) {
-                played = true;
                 for e in &mut shapes[i].effects {
+                    // What a click on an element starts comes in no order.
+                    played |= e.on.is_none();
                     let next = &mut self.effect_seq;
                     e.seq = *renumbered.entry(e.seq).or_insert_with(|| {
                         *next += 1;
@@ -1498,20 +1503,23 @@ impl Builder<'_> {
         self.look_at_order(shapes);
         self.look_at_clips(shapes);
         // The words that come one after the other take their time.
+        let mut told: std::collections::BTreeSet<&str> = Default::default();
         for shape in shapes.iter() {
             for e in shape.effects.iter().filter(|e| e.unit != Unit::Whole) {
                 let long = parts(shape, e)
                     .iter()
                     .any(|(part, _)| e.length(shape, *part) > millis(MAX_SECONDS).into());
-                if long {
+                if long && told.insert(&e.at) {
+                    let key = if e.gap.is_some() { "/gap" } else { "" };
                     self.error(
-                        &shape.path,
+                        &format!("{}{key}", e.at),
                         "an effect takes at most an hour, with the time between words or letters",
                         Some("make \"gap\" shorter"),
                     );
                 }
             }
         }
+        self.look_at_triggers(shapes);
         // Something that leaves before it came, or comes when it is
         // already there, is most often a slip.
         for shape in shapes.iter() {
@@ -1620,6 +1628,64 @@ impl Builder<'_> {
                 && told.insert(at.clone())
             {
                 self.error(&at, message, hint.as_deref());
+            }
+        }
+    }
+
+    /// An element that waits for a click on one that is not there, such as
+    /// itself, never comes.
+    fn look_at_triggers(&mut self, shapes: &[Shape]) {
+        // Whole elements that are not there at the start: what lets each
+        // come, and where that was written.
+        let comes = |s: &Shape| -> Vec<Effect> {
+            let seen = s
+                .effects
+                .iter()
+                .any(|e| !e.play && (e.kind.leaves() || e.paragraphs || e.chart.is_some()));
+            let enters = s.effects.iter().filter(|e| !e.play && e.kind.enters());
+            if seen {
+                Vec::new()
+            } else {
+                enters.cloned().collect()
+            }
+        };
+        if shapes
+            .iter()
+            .all(|s| s.effects.iter().all(|e| e.trigger.is_none()))
+        {
+            return;
+        }
+        let mut waiting: Vec<(&Shape, Vec<Effect>)> = shapes
+            .iter()
+            .map(|s| (s, comes(s)))
+            .filter(|(_, e)| !e.is_empty())
+            .collect();
+        // One after the other is found to come, until nothing changes.
+        loop {
+            let absent: std::collections::BTreeSet<u32> =
+                waiting.iter().filter_map(|(s, _)| s.mark).collect();
+            let before = waiting.len();
+            waiting.retain(|(_, effects)| {
+                effects
+                    .iter()
+                    .all(|e| e.trigger.is_some_and(|t| absent.contains(&t)))
+            });
+            if waiting.len() == before {
+                break;
+            }
+        }
+        let mut told: std::collections::BTreeSet<String> = Default::default();
+        for (_, effects) in &waiting {
+            if let Some((name, at)) = effects[0].on.as_deref()
+                && told.insert(at.clone())
+            {
+                self.warn(
+                    at,
+                    format!(
+                        "the element never comes: it waits for a click on \"{name}\", which is not there before"
+                    ),
+                    Some("start it by a click on an element that is there from the beginning"),
+                );
             }
         }
     }

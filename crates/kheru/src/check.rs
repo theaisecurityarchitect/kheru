@@ -2,7 +2,7 @@
 //! off the slide, on top of something else, too small or too pale to read?
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kheru_ooxml::Package;
 use kheru_ooxml::color::{Color, Rgb, contrast};
@@ -27,8 +27,16 @@ pub const MIN_CONTRAST_LARGE: f64 = 3.0;
 pub const MAX_DRAWING: Duration = Duration::from_secs(15);
 /// How wide they are drawn, in pixels.
 const DRAWN_WIDTH: usize = 480;
-/// The most of them that are kept.
-const MAX_KEPT: usize = 60;
+/// How much memory those that are kept may take, in bytes.
+const MAX_KEPT: usize = 64_000_000;
+/// The most of them that are remembered.
+const MAX_KNOWN: usize = 500;
+/// How often it may be asked on one slide whether a shape is at a point, to
+/// know more than the colour in the middle of a text.
+const MAX_POINTS: usize = 10_000_000;
+/// How many pixels of logos and words of a template may be compared with
+/// the shapes of one slide.
+const MAX_PIXELS: usize = 30_000_000;
 /// The part of the area behind a text that may be hard to read on before
 /// it is said.
 const UNREADABLE: f64 = 0.15;
@@ -43,6 +51,12 @@ type Key = (String, Option<Rgb>);
 pub struct Backs<'a> {
     layouts: Option<Layouts<'a>>,
     known: HashMap<Key, Option<Behind>>,
+    /// The memory they take.
+    kept: usize,
+    /// How long drawing may still take.
+    left: Duration,
+    /// Whether there was not enough time for all.
+    pub late: bool,
 }
 
 impl<'a> Backs<'a> {
@@ -51,6 +65,9 @@ impl<'a> Backs<'a> {
         Self {
             layouts: template.and_then(|p| Layouts::new(p, limits).ok()),
             known: HashMap::new(),
+            kept: 0,
+            left: limits.max_time,
+            late: false,
         }
     }
 
@@ -66,10 +83,21 @@ impl<'a> Backs<'a> {
             .map(|c| design.rgb(&c));
         let key = (part, color);
         if !self.known.contains_key(&key) {
-            if self.known.len() >= MAX_KEPT {
+            // Only the time for drawing counts, not that for the checks.
+            let begun = Instant::now();
+            let drawn = if self.left.is_zero() {
+                None
+            } else {
+                layouts.behind(&key.0, color, DRAWN_WIDTH, self.left).ok()
+            };
+            self.left = self.left.saturating_sub(begun.elapsed());
+            self.late |= drawn.is_none() && self.left.is_zero();
+            let size = drawn.as_ref().map_or(0, Behind::bytes);
+            if self.kept + size > MAX_KEPT || self.known.len() >= MAX_KNOWN {
                 self.known.clear();
+                self.kept = 0;
             }
-            let drawn = layouts.behind(&key.0, color, DRAWN_WIDTH).ok();
+            self.kept += size;
             self.known.insert(key.clone(), drawn);
         }
         self.known.get(&key)?.as_ref()
@@ -119,6 +147,8 @@ struct View<'a> {
     slide: &'a SceneSlide,
     back: Option<&'a Behind>,
     work: Work,
+    points: Work,
+    pixels: Work,
 }
 
 impl View<'_> {
@@ -187,18 +217,15 @@ impl View<'_> {
     ) -> Vec<(Rgb, usize)> {
         const ACROSS: usize = 12;
         const DOWN: usize = 6;
-        let (across, down) = if self.back.is_some() {
-            (ACROSS, DOWN)
-        } else {
-            (1, 1)
-        };
         // Only what is near is looked at for every point.
         let bounds = around(area, shape);
         let near: Vec<&Shape> = below
             .iter()
             .copied()
-            .filter(|s| s.rotate != 0.0 || across == 1 || touch(&s.frame, &bounds))
+            .filter(|s| s.rotate != 0.0 || self.back.is_none() || touch(&s.frame, &bounds))
             .collect();
+        let many = self.back.is_some() && self.points.take(ACROSS * DOWN * (near.len() + 1));
+        let (across, down) = if many { (ACROSS, DOWN) } else { (1, 1) };
         let mut found: BTreeMap<Rgb, usize> = BTreeMap::new();
         for i in 0..across * down {
             let x = area.x + area.w * ((i % across) as f64 + 0.5) / across as f64;
@@ -338,6 +365,7 @@ fn covered(view: &View, shape: &Shape) -> Option<String> {
         m.kind != MarkKind::Unknown
             && (m.kind == MarkKind::Text || m.is_small(width, height))
             && touch(&bounds, &Rect::new(l, t, r - l, b - t))
+            && view.pixels.take(m.pixels())
             && m.share(|x, y| {
                 let (x, y) = turned(shape, x, y, -1.0);
                 (area.x..=area.right()).contains(&x)
@@ -388,6 +416,8 @@ pub fn slide(design: &Design, slide: &SceneSlide, back: Option<&Behind>, out: &m
         slide,
         back,
         work: Work::new(),
+        points: Work::of(MAX_POINTS),
+        pixels: Work::of(MAX_PIXELS),
     };
     for (i, shape) in shapes.iter().copied().enumerate() {
         // What is kept above the slide on purpose is not looked at.

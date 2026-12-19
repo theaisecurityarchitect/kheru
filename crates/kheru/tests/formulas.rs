@@ -631,3 +631,41 @@ fn a_line_end_after_the_sign_for_one_is_meant() {
         assert_eq!(found.is_ok(), good, "{tex:?}");
     }
 }
+
+#[test]
+fn data_never_becomes_notation_wherever_the_formula_stands() {
+    let equation = json!({"title": "T", "equation": "x {{n}}"});
+    let used = |component: &str, content: Value, with: Value| {
+        json!({"kheru": 1, "data": {"n": "\\frac{1}{2}"},
+               "components": {component: {"params": with.clone(), "content": content}},
+               "slides": [{"type": "use", "component": component, "with": with}]})
+    };
+    let mut docs = vec![
+        // A whole slide handed over, under any name.
+        used("c", json!(["{{s}}"]), json!({"s": equation.clone()})),
+        used(
+            "c",
+            json!(["{{texts}}"]),
+            json!({"texts": equation.clone()}),
+        ),
+        used("c", json!(["{{with}}"]), json!({"with": equation.clone()})),
+        // The kind of the element is filled in as well.
+        json!({"kheru": 1, "data": {"n": "\\frac{1}{2}"}, "slides": [{"title": "T",
+            "content": [{"type": "{{'equation'}}", "tex": "x {{n}}"}]}]}),
+    ];
+    for name in ["card", "texts", "with", "params", "content"] {
+        docs.push(used(name, json!([equation.clone()]), json!({})));
+    }
+    for doc in docs {
+        let (_, slide) = make(&doc);
+        assert!(!slide.contains("<m:f>"), "{doc}");
+        assert!(slide.contains("frac"), "{doc}");
+    }
+    // A parameter may be called like a property and is text as before.
+    let (_, slide) = make(&used(
+        "c",
+        json!([{"title": "{{equation}}"}]),
+        json!({"equation": "50 {{n}}"}),
+    ));
+    assert!(slide.contains(r"50 \frac{1}{2}"), "{slide}");
+}

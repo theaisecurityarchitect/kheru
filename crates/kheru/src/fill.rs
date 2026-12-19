@@ -185,17 +185,27 @@ fn parent(path: &[String]) -> Option<&str> {
 /// slide. A shape or a parameter may have such a name.
 fn is_formula(at: &Place) -> bool {
     match at.key {
-        "tex" => match at.kind {
-            Some(kind) => kind == "equation" || kind == "math",
-            None => parent(at.path) == Some("equation"),
-        },
-        "equation" => {
-            at.kind.is_none()
-                && !at
-                    .path
-                    .iter()
-                    .any(|p| matches!(p.as_str(), "with" | "texts" | "params"))
-        }
+        // Nothing else has a `tex`; what it is in may itself be filled in.
+        "tex" => matches!(at.kind, Some("equation" | "math")) || !is_free_name(at.path),
+        "equation" => !is_free_name(at.path),
+        _ => false,
+    }
+}
+
+/// Whether the last name in a path is one the author chose: of a parameter,
+/// or of a shape whose text is changed. A parameter, a component or a shape
+/// may be called like a property, and a whole slide may be handed over as a
+/// parameter; so what counts is where exactly the name stands.
+fn is_free_name(path: &[String]) -> bool {
+    let up = |n: usize| {
+        let i = path.len().checked_sub(n)?;
+        path.get(i).map(String::as_str)
+    };
+    match up(2) {
+        // What a component or a change is given, not what is inside it.
+        Some("with" | "texts") => !matches!(up(3), Some("with" | "params")),
+        // The defaults of a component.
+        Some("params") => path.len() == 4 && up(4) == Some("components"),
         _ => false,
     }
 }

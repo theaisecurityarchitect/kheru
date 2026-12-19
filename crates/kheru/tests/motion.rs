@@ -1174,3 +1174,79 @@ fn what_an_effect_cannot_do_is_said() {
     )));
     assert_eq!(long.len(), 1);
 }
+
+#[test]
+fn an_effect_started_by_a_click_is_nothing_a_line_can_join() {
+    // Without a description the line only joins what comes before it; what a
+    // click on an element does may never come.
+    let deck = |animate: &str| {
+        slide(&format!(
+            r#"{{"type": "shape", "name": "A", "content": "x", "x": 60, "y": 200, "width": 100, "height": 60{animate}}},
+               {{"type": "line", "from": [60, 300], "to": [160, 300]}},
+               {{"type": "shape", "name": "B", "content": "x", "x": 260, "y": 200, "width": 100, "height": 60}}"#
+        ))
+        .replace(r#""title": "T","#, r#""title": "T", "build": "fade","#)
+    };
+    let (slides, _) = make(&deck(r#", "animate": {"effect": "fade_out", "on": "B"}"#));
+    let timeline = timing(&slides[0]);
+    assert!(!timeline.contains("onBegin"), "{timeline}");
+    let kinds = all(timeline, "nodeType");
+    let first = kinds.iter().find(|k| k.ends_with("Effect"));
+    assert_eq!(first, Some(&"clickEffect"));
+}
+
+#[test]
+fn an_element_that_can_never_come_is_told() {
+    let on = |name: &str| format!(r#"{{"effect": "fade", "on": "{name}"}}"#);
+    let told = |boxes: &[String]| -> Vec<String> {
+        make(&slide(&boxes.join(", ")))
+            .1
+            .into_iter()
+            .filter(|w| w.message.contains("never comes"))
+            .map(|w| w.path)
+            .collect()
+    };
+    let at = |i: usize| format!("/slides/0/elements/{i}/animate/on");
+    assert_eq!(told(&[boxed("A", &on("A"))]), [at(0)]);
+    assert_eq!(
+        told(&[boxed("A", &on("B")), boxed("B", &on("A"))]),
+        [at(0), at(1)]
+    );
+    // One that comes by itself starts the chain.
+    let none: Vec<String> = Vec::new();
+    assert_eq!(
+        told(&[
+            boxed("A", &on("B")),
+            boxed("B", &on("C")),
+            boxed("C", r#""fade""#)
+        ]),
+        none
+    );
+    // One that leaves was there before.
+    assert_eq!(
+        told(&[boxed(
+            "A",
+            r#"[{"effect": "fade_out", "on": "A"}, {"effect": "fade", "on": "A"}]"#
+        )]),
+        none
+    );
+}
+
+#[test]
+fn words_that_take_too_long_are_told_once_where_the_time_is_given() {
+    let found = problems(
+        r#"{"kheru": 1, "slides": [{"title": "T", "bullets": ["a b c", "d e f"],
+            "build": {"effect": "fade", "text": "letter", "gap": 3600}}]}"#,
+    );
+    let paths: Vec<_> = found.iter().map(|p| p.path.as_str()).collect();
+    assert_eq!(paths, ["/slides/0/build/gap"]);
+    let found = problems(&slide(
+        &boxed(
+            "A",
+            r#"["fade", {"effect": "spin", "text": "letter", "gap": 3600}]"#,
+        )
+        .replace(r#""content": "x""#, r#""content": "a b c""#),
+    ));
+    let paths: Vec<_> = found.iter().map(|p| p.path.as_str()).collect();
+    assert_eq!(paths, ["/slides/0/elements/0/animate/1/gap"]);
+}

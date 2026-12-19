@@ -3,6 +3,8 @@
 
 use kheru_ooxml::opc::Package;
 
+use std::time::{Duration, Instant};
+
 use crate::{Limits, slide};
 
 /// How much a colour has to change to count as something to see.
@@ -33,8 +35,8 @@ pub struct Mark {
     top: usize,
     wide: usize,
     high: usize,
-    /// Which pixels of the box it changed, row by row.
-    cover: Vec<bool>,
+    /// Which pixels of the box it changed, row by row, one bit for each.
+    cover: Vec<u64>,
     /// How many those are.
     count: usize,
     /// Pixels per point.
@@ -66,18 +68,23 @@ impl Mark {
         if right <= left {
             return None;
         }
-        let cover: Vec<bool> = (top..bottom)
-            .flat_map(|y| (left..right).map(move |x| y * width + x))
-            .map(differs)
-            .collect();
+        let (wide, high) = (right - left, bottom - top);
+        let mut cover = vec![0u64; (wide * high).div_ceil(64)];
+        let mut count = 0;
+        for i in 0..wide * high {
+            if differs((top + i / wide) * width + left + i % wide) {
+                cover[i / 64] |= 1 << (i % 64);
+                count += 1;
+            }
+        }
         Some(Self {
             kind,
             name: name.chars().take(80).collect(),
             left,
             top,
-            wide: right - left,
-            high: bottom - top,
-            count: cover.iter().filter(|c| **c).count(),
+            wide,
+            high,
+            count,
             cover,
             by,
         })
@@ -95,18 +102,24 @@ impl Mark {
         let (Some(x), Some(y)) = (x.checked_sub(self.left), y.checked_sub(self.top)) else {
             return false;
         };
-        x < self.wide && y < self.high && self.cover[y * self.wide + x]
+        x < self.wide && y < self.high && self.covers(y * self.wide + x)
+    }
+
+    fn covers(&self, i: usize) -> bool {
+        self.cover[i / 64] >> (i % 64) & 1 == 1
+    }
+
+    /// How many pixels the box around it has.
+    pub fn pixels(&self) -> usize {
+        self.wide * self.high
     }
 
     /// How much of it lies where `inside` says so, for points of the slide:
     /// 0 for nothing, 1 for all of it.
     pub fn share(&self, inside: impl Fn(f64, f64) -> bool) -> f64 {
-        let hit = self
-            .cover
-            .iter()
-            .enumerate()
-            .filter(|(i, seen)| {
-                **seen
+        let hit = (0..self.pixels())
+            .filter(|i| {
+                self.covers(*i)
                     && inside(
                         ((self.left + i % self.wide) as f64 + 0.5) / self.by.0,
                         ((self.top + i / self.wide) as f64 + 0.5) / self.by.1,
@@ -159,6 +172,14 @@ impl Behind {
     }
 }
 
+impl Behind {
+    /// How much memory it takes, about.
+    pub fn bytes(&self) -> usize {
+        let marks = self.marks.iter().map(|m| m.cover.len() * 8 + 200);
+        self.pixels.len() + marks.sum::<usize>()
+    }
+}
+
 /// The layouts of a file, to be looked at one after the other.
 pub struct Layouts<'a>(slide::Deck<'a>);
 
@@ -168,14 +189,20 @@ impl<'a> Layouts<'a> {
         slide::Deck::new(package, limits).map(Self)
     }
 
-    /// What the layout in this part puts behind its slides, `width` pixels
-    /// wide, on its own background or on a colour instead.
+    /// What the layout in this part puts behind its slides, on its own
+    /// background or on a colour instead: up to `width` pixels wide and
+    /// twice as high, drawn within `time`.
     pub fn behind(
         &self,
         part: &str,
         color: Option<[u8; 3]>,
         width: usize,
+        time: Duration,
     ) -> Result<Behind, String> {
+        self.0.deadline.set(Instant::now() + time);
+        // A tall slide is drawn narrower, so that its height has a limit.
+        let (w, h) = self.0.size;
+        let width = (width as f64).min(2.0 * width as f64 * w / h) as usize;
         let (page, marks) = slide::Page::behind(&self.0, part, color, width.clamp(16, 2000))?;
         if page.canvas.late() {
             return Err("drawing took too long".into());

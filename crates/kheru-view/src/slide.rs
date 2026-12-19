@@ -35,7 +35,7 @@ pub struct Deck<'a> {
     table_styles: Option<Element>,
     parts: std::cell::RefCell<HashMap<String, Rc<Element>>>,
     pictures: std::cell::RefCell<Pictures>,
-    pub deadline: Instant,
+    pub deadline: std::cell::Cell<Instant>,
 }
 
 #[derive(Default)]
@@ -157,7 +157,7 @@ impl<'a> Deck<'a> {
             table_styles,
             parts: Default::default(),
             pictures: Default::default(),
-            deadline: Instant::now() + limits.max_time,
+            deadline: std::cell::Cell::new(Instant::now() + limits.max_time),
         })
     }
 
@@ -223,7 +223,7 @@ impl<'a> Deck<'a> {
     }
 
     pub fn late(&self) -> bool {
-        Instant::now() > self.deadline
+        Instant::now() > self.deadline.get()
     }
 }
 
@@ -426,7 +426,7 @@ impl<'d, 'a> Page<'d, 'a> {
             watch: only.is_some().then(Watch::default),
             formulas: std::cell::Cell::new(MAX_FORMULAS),
         };
-        page.canvas.deadline = Some(deck.deadline);
+        page.canvas.deadline = Some(deck.deadline.get());
         // The background: that of the slide, or of what is behind it.
         let sources = [
             (slide, name),

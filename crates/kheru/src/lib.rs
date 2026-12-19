@@ -668,6 +668,12 @@ fn lay_out_raw(
         let back = behind.of(design, slide);
         check::slide(design, slide, back, &mut warnings);
     }
+    if behind.late {
+        warnings.push(Problem::new(
+            "/template",
+            "drawing the layouts of the template took too long; behind some slides only the colour of the background was looked at",
+        ));
+    }
     check::close(&mut warnings);
     for w in &mut warnings {
         w.path = settle(&w.path, &value);

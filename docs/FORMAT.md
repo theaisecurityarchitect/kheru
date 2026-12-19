@@ -936,6 +936,8 @@ in. A component sees its parameters and the data, not the loop variables
 of the place it is used in; hand those over with `with`. What the
 document itself writes into `with` goes into the component as it is, also
 whole elements: a component can be a frame around content that differs.
+An object of the data is handed on only where a change of a file itself has
+the `with`, not within a component.
 
 Data can also come from outside: `kheru render deck.json --data
 figures.json -o deck.pptx`, or `render_with_data` in the library. It is

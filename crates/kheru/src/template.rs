@@ -408,6 +408,9 @@ fn purpose(kind_attr: Option<&str>, name: &str, phs: &[PhDef]) -> Layout {
         Some("blank") => return Layout::Blank,
         Some("picTx") => return Layout::Picture,
         Some("obj" | "tx") => return Layout::Text,
+        // Not a layout with a title alone, which is asked for by that name.
+        Some("chart") if titles > 0 && bodies == 0 => return Layout::Chart,
+        Some("tbl") if titles > 0 && bodies == 0 => return Layout::Table,
         _ => {}
     }
     if count(&[PhKind::CenterTitle]) > 0
@@ -717,8 +720,6 @@ fn too_late() -> Problem {
     problem("reading the template took too long")
 }
 
-/// Reads the design of one slide master with its layouts. `layouts` counts
-/// the layouts of all masters.
 /// Which colours of the theme are used for text and for backgrounds.
 fn colors_of(map: &Element) -> Vec<(SchemeColor, SchemeColor)> {
     [
@@ -746,10 +747,8 @@ impl Design {
     }
 }
 
-/// The most ways in which the layouts of a master may use its colours
-/// otherwise; more than light and dark is rare.
-const MAX_MAPS: usize = 6;
-
+/// Reads the design of one slide master with its layouts. `layouts` counts
+/// the layouts of all masters.
 fn master_design(
     package: &Package,
     master_name: &str,
@@ -927,20 +926,23 @@ fn master_design(
             .and_then(|o| o.child(ns::A, "overrideClrMapping"))
             .map(colors_of)
             .filter(|m| *m != design.color_map);
-        let mapped = own.and_then(|map| {
+        let mapped = own.map(|map| {
             let known = design.mapped.iter().position(|d| d.color_map == map);
-            known.or_else(|| {
-                (design.mapped.len() < MAX_MAPS).then(|| {
-                    let mut other = Design {
-                        layouts: Vec::new(),
-                        mapped: Vec::new(),
-                        color_map: map,
-                        ..design.clone()
-                    };
-                    other.settle(&master_bg);
-                    design.mapped.push(other);
-                    design.mapped.len() - 1
-                })
+            // There are no more of them than layouts, whose number is
+            // limited. What was read so far is not copied along.
+            known.unwrap_or_else(|| {
+                let aside = (
+                    std::mem::take(&mut design.layouts),
+                    std::mem::take(&mut design.mapped),
+                );
+                let mut other = Design {
+                    color_map: map,
+                    ..design.clone()
+                };
+                (design.layouts, design.mapped) = aside;
+                other.settle(&master_bg);
+                design.mapped.push(other);
+                design.mapped.len() - 1
             })
         });
         let colors = mapped.and_then(|m| design.mapped.get(m)).unwrap_or(&design);

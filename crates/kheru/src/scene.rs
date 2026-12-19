@@ -278,7 +278,21 @@ pub(crate) struct Work(Cell<usize>);
 impl Work {
     /// Enough for every slide a person can read.
     pub(crate) fn new() -> Self {
-        Self(Cell::new(10_000_000))
+        Self::of(10_000_000)
+    }
+
+    /// So many steps.
+    pub(crate) fn of(steps: usize) -> Self {
+        Self(Cell::new(steps))
+    }
+
+    /// Takes the steps if there are enough of them left.
+    pub(crate) fn take(&self, steps: usize) -> bool {
+        let enough = self.0.get() >= steps;
+        if enough {
+            self.spend(steps);
+        }
+        enough
     }
 
     fn spend(&self, steps: usize) -> bool {

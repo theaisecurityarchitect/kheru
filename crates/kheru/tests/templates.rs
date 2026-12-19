@@ -7,6 +7,9 @@ use kheru::{Assets, Limits, render};
 use kheru_ooxml::ns;
 use kheru_ooxml::opc::{Package, ROOT};
 
+/// Long enough to draw a layout.
+const TIME: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// A template to test with: a presentation Kheru wrote itself, with notes,
 /// sections, a chart and a picture, so that there is something to clear out.
 fn template() -> Vec<u8> {
@@ -677,7 +680,7 @@ fn pictures_of_a_template_show_their_changed_colours() {
         .into_iter()
         .find(|p| text(&pkg, p).contains(r#"type="titleOnly""#))
         .unwrap();
-    let behind = layouts.behind(&part, None, 480).unwrap();
+    let behind = layouts.behind(&part, None, 480, TIME).unwrap();
     // Grey 100 is as bright as 0.392 of white.
     assert_eq!(behind.at(50.0, 50.0), Some([100, 0, 0]));
     let lighter = behind.at(150.0, 50.0).unwrap()[0];
@@ -692,7 +695,7 @@ fn pictures_of_a_template_show_their_changed_colours() {
     assert_eq!(behind.at(550.0, 50.0), None);
     assert_eq!(behind.at(-1.0, 50.0), None);
     // Another colour behind it all.
-    let green = layouts.behind(&part, Some([0, 200, 0]), 480).unwrap();
+    let green = layouts.behind(&part, Some([0, 200, 0]), 480, TIME).unwrap();
     assert_eq!(green.at(800.0, 200.0), Some([0, 200, 0]));
     assert_eq!(green.at(450.0, 50.0), Some([0, 200, 0]));
 }
@@ -785,4 +788,99 @@ fn a_design_saved_by_itself_is_a_template() {
             .message
             .contains("not a PowerPoint file")
     );
+}
+
+#[test]
+fn what_is_drawn_of_a_layout_has_limits() {
+    let pkg = decorated("");
+    let limits = kheru_view::Limits::default();
+    let part = pkg
+        .targets_by_type("/ppt/slideMasters/slideMaster1.xml", ns::rel::SLIDE_LAYOUT)
+        .remove(0);
+    let layouts = kheru_view::Layouts::new(&pkg, &limits).unwrap();
+    // Without time nothing is drawn; that does not end the time of others.
+    assert!(
+        layouts
+            .behind(&part, None, 480, std::time::Duration::ZERO)
+            .is_err()
+    );
+    assert!(layouts.behind(&part, None, 480, TIME).unwrap().bytes() >= 480 * 270 * 4);
+    // A slide of 1 by 56 inches is drawn narrow, not endlessly high.
+    let mut tall = pkg;
+    change(&mut tall, "/ppt/presentation.xml", |xml| {
+        let a = xml.find("<p:sldSz").unwrap();
+        let b = a + xml[a..].find("/>").unwrap();
+        format!(
+            r#"{}<p:sldSz cx="914400" cy="51206400"{}"#,
+            &xml[..a],
+            &xml[b..]
+        )
+    });
+    let layouts = kheru_view::Layouts::new(&tall, &limits).unwrap();
+    assert!(layouts.behind(&part, None, 480, TIME).unwrap().bytes() < 480 * 1000 * 4);
+}
+
+#[test]
+fn every_layout_may_use_the_colours_in_its_own_way() {
+    // More ways than one master usually has; the last one writes its titles
+    // in the colour of its background.
+    let mut pkg = Package::read(&template(), &kheru_ooxml::Limits::default()).unwrap();
+    let names: Vec<String> =
+        pkg.targets_by_type("/ppt/slideMasters/slideMaster1.xml", ns::rel::SLIDE_LAYOUT);
+    let accents = [
+        "accent1", "accent2", "accent3", "accent4", "accent5", "accent6",
+    ];
+    let mut others = accents.iter();
+    for name in &names {
+        let title_only = text(&pkg, name).contains(r#"type="titleOnly""#);
+        let ink = if title_only {
+            "lt1"
+        } else {
+            others.next().unwrap_or(&"dk2")
+        };
+        change(&mut pkg, name, |xml| {
+            let a = xml.find("<p:clrMapOvr>").unwrap();
+            let b = xml.find("</p:clrMapOvr>").unwrap();
+            format!(
+                r#"{}<p:clrMapOvr><a:overrideClrMapping bg1="lt1" tx1="{ink}" bg2="lt2" tx2="{ink}" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>{}"#,
+                &xml[..a],
+                &xml[b..]
+            )
+        });
+    }
+    let json = r#"{"kheru": 1, "template": "company.pptx", "slides": [
+        {"layout": "title_only", "title": "Nobody can read this"}]}"#;
+    let out = render(
+        json.as_bytes(),
+        &with(pkg.write().unwrap()),
+        &Limits::default(),
+    )
+    .unwrap_or_else(|f| panic!("{f}"));
+    assert!(
+        out.warnings
+            .iter()
+            .any(|w| w.path == "/slides/0/title" && w.message.contains("contrast of 1.0")),
+        "{:?}",
+        out.warnings
+    );
+}
+
+#[test]
+fn each_kind_of_slide_gets_its_own_layout() {
+    let json = r#"{"kheru": 1, "template": "company.pptx", "slides": [
+        {"layout": "title_only", "title": "A"},
+        {"title": "B", "table": {"rows": [["1", "2"]]}},
+        {"title": "C", "chart": {"kind": "line", "alt": "x", "series": [{"name": "s", "values": [1, 2]}]}}]}"#;
+    let out = render(json.as_bytes(), &with(template()), &Limits::default())
+        .unwrap_or_else(|f| panic!("{f}"));
+    let pkg = sound(&out.pptx);
+    for (n, kind) in [(1, "titleOnly"), (2, "tbl"), (3, "chart")] {
+        let layouts =
+            pkg.targets_by_type(&format!("/ppt/slides/slide{n}.xml"), ns::rel::SLIDE_LAYOUT);
+        let layout = text(&pkg, &layouts[0]);
+        assert!(
+            layout.contains(&format!(r#"type="{kind}""#)),
+            "{n}: {layout}"
+        );
+    }
 }
