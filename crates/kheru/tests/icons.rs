@@ -101,3 +101,79 @@ fn cards_figures_and_steps_take_icons() {
         assert_eq!(xml.matches("<a:custGeom>").count(), 2, "{kind}");
     }
 }
+
+#[test]
+fn a_background_turns_with_its_icon() {
+    let (xml, _) = make(
+        r#"{"title": "T", "content": [{"type": "icon", "icon": "star", "background": "accent2", "rotate": 45}]}"#,
+    );
+    assert_eq!(xml.matches(r#"rot="2700000""#).count(), 2);
+    let (xml, warnings) = make(
+        r#"{"title": "T", "content": [{"type": "numbers", "rotate": 45, "items": [{"value": "1", "label": "a"}]}]}"#,
+    );
+    assert!(!xml.contains("rot=") && warnings[0].path.ends_with("/rotate"));
+}
+
+#[test]
+fn icons_are_looked_at_like_other_elements() {
+    let said = |el: &str, what: &str| {
+        let (_, warnings) = elements(el);
+        let n = warnings.iter().filter(|w| w.message.contains(what)).count();
+        assert_eq!(n, 1, "{el}: {warnings:?}");
+    };
+    said(
+        r#"{"type": "icon", "icon": "star", "x": 940, "y": 520}"#,
+        "beyond the slide",
+    );
+    said(
+        r#"{"type": "icon", "icon": "star", "x": 940, "y": 520, "background": "accent1", "alt": "A"}"#,
+        "beyond the slide",
+    );
+    said(
+        r##"{"type": "icon", "icon": "star", "x": 400, "y": 300, "color": "#aaaaaa", "background": "#ffffff", "alt": "A"}"##,
+        "contrast",
+    );
+    said(
+        r#"{"type": "text", "content": "Words that stand here", "x": 400, "y": 300, "width": 300, "height": 60},
+           {"type": "icon", "icon": "star", "x": 420, "y": 305, "background": "accent1", "alt": "A"}"#,
+        "on top of",
+    );
+}
+
+#[test]
+fn icons_are_seen_on_every_ground() {
+    let steps = r#"[{"when": "Q1", "title": "A", "state": "planned", "icon": "star"},
+                    {"when": "Q2", "title": "B", "state": "active", "icon": "flag"},
+                    {"when": "Q3", "title": "C", "state": "done", "icon": "check"}]"#;
+    for theme in ["kheru", "midnight", "ember"] {
+        for slide in [
+            format!(r#"{{"layout": "section", "title": "T", "elements": [{{"type": "timeline", "items": {steps}, "x": 60, "y": 320, "width": 800, "height": 180}}]}}"#),
+            r#"{"layout": "section", "title": "T", "elements": [{"type": "numbers", "cards": false, "items": [{"value": "1", "label": "a", "icon": "star"}], "x": 60, "y": 360, "width": 400, "height": 120}]}"#.to_owned(),
+            r#"{"background": "accent1", "content": [{"type": "icon", "icon": "star"}]}"#.to_owned(),
+        ] {
+            let json = format!(r#"{{"kheru": 1, "theme": "{theme}", "slides": [{slide}]}}"#);
+            let out = render(json.as_bytes(), &Assets::new(), &Limits::default())
+                .unwrap_or_else(|f| panic!("{f}"));
+            let faint: Vec<_> = out.warnings.iter().filter(|w| w.message.contains("icon")).collect();
+            assert!(faint.is_empty(), "{theme}: {slide}: {faint:?}");
+        }
+    }
+}
+
+#[test]
+fn icons_leave_room_for_the_words() {
+    let card = r#"{"icon": "shield", "title": "Secure", "text": "Keys stay in your own vault."}"#;
+    let nine = [card; 9].join(",");
+    let (_, warnings) = make(&format!(
+        r#"{{"title": "T", "content": [{{"type": "cards", "items": [{nine}]}}]}}"#
+    ));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let figures = r#"{"value": "4.2 M€", "label": "Revenue", "icon": "chart"},
+        {"value": "31", "label": "Customers", "icon": "users"},
+        {"value": "12 %", "label": "Growth", "icon": "growth"}"#;
+    let (xml, warnings) = make(&format!(
+        r#"{{"title": "T", "left": [{{"type": "numbers", "items": [{figures}]}}], "right": ["x"]}}"#
+    ));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(xml.contains(r#"sz="2"#), "{xml}");
+}

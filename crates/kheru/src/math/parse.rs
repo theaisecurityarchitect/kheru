@@ -34,11 +34,6 @@ fn wrong_hint<T>(message: impl Into<String>, hint: impl Into<String>) -> Result<
 /// A command whose backslash JSON took for its own: "\\frac" written with one
 /// backslash is a form feed and "rac".
 fn lost_backslash(tex: &str) -> Option<String> {
-    const TAB: &[&str] = &[
-        "ext", "heta", "imes", "ilde", "frac", "riangle", "op", "o", "au", "an", "binom",
-    ];
-    const LINE: &[&str] = &["eq", "abla", "otin", "eg", "ot", "mid"];
-    const RETURN: &[&str] = &["ight", "ho", "angle", "ceil", "floor", "m"];
     for (i, c) in tex.char_indices() {
         let rest = &tex[i + c.len_utf8()..];
         let word: String = rest
@@ -46,16 +41,21 @@ fn lost_backslash(tex: &str) -> Option<String> {
             .take_while(char::is_ascii_alphabetic)
             .take(20)
             .collect();
-        let (letter, known) = match c {
-            '\u{8}' => ('b', !word.is_empty()),
-            '\u{c}' => ('f', !word.is_empty()),
-            '\t' => ('t', TAB.contains(&word.as_str()) || word.starts_with("ext")),
-            '\n' => ('n', LINE.contains(&word.as_str())),
-            '\r' => ('r', RETURN.contains(&word.as_str())),
+        if word.is_empty() {
+            continue;
+        }
+        let (letter, sure) = match c {
+            '\u{8}' => ('b', true),
+            '\u{c}' => ('f', true),
+            '\t' => ('t', false),
+            '\n' => ('n', false),
+            '\r' => ('r', false),
             _ => continue,
         };
-        if known {
-            return Some(format!("{letter}{word}"));
+        // A line may end there on purpose.
+        let command = format!("{letter}{word}");
+        if sure || super::symbols::is_command(&command) {
+            return Some(command);
         }
     }
     None
@@ -69,7 +69,9 @@ pub fn parse(tex: &str) -> Result<Formula> {
     if let Some(command) = lost_backslash(tex) {
         return wrong_hint(
             format!("a backslash is missing before \"{command}\""),
-            format!("in JSON every backslash is written twice: \"\\\\{command}\""),
+            format!(
+                "in JSON every backslash is written twice: \"\\\\{command}\"; after a line end or a tab that is meant, put a space"
+            ),
         );
     }
     let mut inner = tex.trim();

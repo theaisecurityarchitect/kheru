@@ -710,7 +710,9 @@ fn set_placeholder(
             } else if fits && older && shape_name(shape) == name.as_deref() {
                 // The same shape for programs that do not know the newer
                 // form, as of a title with a formula.
-                let _ = set_text(shape, &lines.0, lang, bound, budget);
+                if let Err(problem) = set_text(shape, &lines.0, lang, bound, budget) {
+                    result = Some(Err(problem));
+                }
             }
             false
         });

@@ -102,6 +102,8 @@ pub struct Builder<'a> {
     pub deadline: Option<std::time::Instant>,
     /// The slide being laid out, counted from zero.
     pub(crate) current: usize,
+    /// The colour the slide being laid out gave itself, if it did.
+    pub(crate) ground: Option<kheru_ooxml::color::Rgb>,
     /// Where the next slide stands in the JSON, if not under "slides".
     pub(crate) slide_path: Option<String>,
 }
@@ -272,6 +274,23 @@ const SHAPE_WORDS: &[&str] = &[
     "pill",
 ];
 
+/// Whether the element is made of parts that would each turn by itself, or
+/// is one PowerPoint cannot turn.
+fn stands_upright(block: &Block) -> bool {
+    matches!(
+        block,
+        Block::Table(_)
+            | Block::Chart(_)
+            | Block::Numbers(_)
+            | Block::Timeline(_)
+            | Block::Status(_)
+            | Block::Cards(_)
+            | Block::Team(_)
+            | Block::Quote(_)
+            | Block::Columns(_)
+    )
+}
+
 /// The field of a slide a main element comes from.
 fn field_of(block: &Block) -> &'static str {
     match block {
@@ -336,6 +355,7 @@ impl<'a> Builder<'a> {
             stopped: false,
             deadline: None,
             current: 0,
+            ground: None,
             slide_path: None,
         };
         // Looked at once, not for every slide that uses it.
@@ -381,11 +401,6 @@ impl<'a> Builder<'a> {
             );
         }
         !self.stopped
-    }
-
-    /// Whether the work has ended at a limit.
-    pub(crate) fn stopped(&self) -> bool {
-        self.stopped
     }
 
     /// Reports a reached limit and ends the work.
@@ -1605,11 +1620,16 @@ impl<'a> Builder<'a> {
                     "PowerPoint cannot turn tables and charts; the element stands upright",
                     None,
                 ),
-                Block::Diagram(_) | Block::Code(_) | Block::Equation(_) => {
+                Block::Diagram(_) | Block::Code(_) | Block::Equation(_) | Block::Icon(_) => {
                     for shape in &mut out[before..] {
                         shape.rotate = turn;
                     }
                 }
+                _ if stands_upright(block) => self.warn(
+                    &format!("{path}/rotate"),
+                    "an element of several parts cannot be turned; it stands upright",
+                    None,
+                ),
                 _ => {}
             }
         }
@@ -1812,7 +1832,10 @@ impl<'a> Builder<'a> {
         let frame = self.placed(place, default, path);
         let before = out.len();
         self.element(block, frame, ink, path, None, out);
-        if let Some(turn) = place.rotate.filter(|r| r.is_finite()) {
+        if let Some(turn) = place
+            .rotate
+            .filter(|r| r.is_finite() && !stands_upright(block))
+        {
             for shape in &mut out[before..] {
                 shape.rotate = turn;
             }
@@ -2337,6 +2360,10 @@ impl<'a> Builder<'a> {
         }
         let def: &LayoutDef = &design.layouts[layout];
         let ink = def.ink;
+        self.ground = match slide.background.as_ref().map(fill_of) {
+            Some(Fill::Solid(c)) => Some(design.rgb_over(&c, design.slot(SchemeColor::Bg1))),
+            _ => None,
+        };
         let mut shapes: Vec<Shape> = Vec::new();
         let s = self.scale();
         let (first_error, first_warning) = (self.errors.len(), self.warnings.len());

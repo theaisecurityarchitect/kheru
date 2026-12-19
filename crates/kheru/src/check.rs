@@ -39,7 +39,7 @@ pub fn close(out: &mut Vec<Problem>) {
 /// Whether the shape shows something a reader is meant to take in.
 fn has_content(shape: &Shape) -> bool {
     match &shape.kind {
-        ShapeKind::Text(t) => !t.text.is_blank(),
+        ShapeKind::Text(t) => shape.icon || !t.text.is_blank(),
         ShapeKind::Line { .. } | ShapeKind::Group(_) => false,
         _ => true,
     }
@@ -113,6 +113,8 @@ pub fn slide(design: &Design, slide: &SceneSlide, out: &mut Vec<Problem>) {
     // Likewise the text that stands out least from its background.
     let mut faint: BTreeMap<&str, (f64, f64)> = BTreeMap::new();
     let mut covering: BTreeSet<&str> = BTreeSet::new();
+    // An icon and its background leave the slide together.
+    let mut beyond: BTreeSet<&str> = BTreeSet::new();
     let work = Work::new();
     for (i, shape) in shapes.iter().copied().enumerate() {
         // What is kept above the slide on purpose is not looked at.
@@ -128,8 +130,9 @@ pub fn slide(design: &Design, slide: &SceneSlide, out: &mut Vec<Problem>) {
 
         // Rotated shapes reach further than their frame says; leave them be.
         if shape.rotate == 0.0
-            && !shape.decorative
+            && (!shape.decorative || shape.icon)
             && (f.x < -0.5 || f.y < -0.5 || f.right() > width + 0.5 || f.bottom() > height + 0.5)
+            && (beyond.insert(path) || !shape.icon)
         {
             push(
                 out,

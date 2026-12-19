@@ -730,7 +730,7 @@ impl Decode for Icon {
     fn schema(defs: &mut Defs) -> Value {
         defs.named("Icon", |_| {
             json!({
-                "description": "The name of an icon.",
+                "description": "The name of an icon. The program also takes - and spaces for the _ in it.",
                 "type": "string",
                 "enum": crate::icons::names().collect::<Vec<_>>()
             })

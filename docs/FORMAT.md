@@ -308,7 +308,8 @@ size.
 {"type": "icon", "icon": "target", "background": "accent2", "width": 80}
 ```
 
-- `icon` is the name. Names may be written with `_`, `-` or a space. An
+- `icon` is the name. Names may be written with `_`, `-` or a space (the
+  schema lists those with `_`). An
   unknown name is an error that suggests the closest one.
 - `color` is the colour of the lines, the accent colour by default.
   `background` puts a filled circle behind the icon; the lines then take a
@@ -661,8 +662,9 @@ a formula becomes four. `&` aligns several lines at a sign.
   error with a suggestion. There are no definitions of your own.
 - `{{` begins a [placeholder](#data), also in a formula; write `{ {` where two
   braces are meant, and a space after a brace of LaTeX that comes right before
-  a placeholder: `\frac{ {{a}} }{2}`. A value within a formula is a number or
-  text, its signs are not notation; a formula that is nothing but one
+  a placeholder: `\frac{ {{a}} }{2}`. A value brings braces of its own, so
+  `x^{{n}}` and `\frac{{a}}{{b}}` work as well. It is a number or text, its
+  signs are not notation; within `\text{...}` it is part of that text. A formula that is nothing but one
   placeholder is taken whole from the data.
 - A formula that would show nothing is a mistake. Structures stand in each
   other up to 30 deep.

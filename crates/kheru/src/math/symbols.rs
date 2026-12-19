@@ -661,3 +661,12 @@ pub const ENVIRONMENTS: &[&str] = &[
     "equation",
     "equation*",
 ];
+
+/// Whether there is a command with this name, without its backslash.
+pub fn is_command(name: &str) -> bool {
+    SYMBOLS.iter().any(|s| s.0 == name)
+        || OPERATORS.iter().any(|s| s.0 == name)
+        || ACCENTS.iter().any(|s| s.0 == name)
+        || ARROWS.iter().any(|s| s.0 == name)
+        || COMMANDS.contains(&name)
+}

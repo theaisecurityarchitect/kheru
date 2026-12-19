@@ -257,7 +257,7 @@ impl Builder<'_> {
         }
         // More than may be drawn is not measured either; drawing it says so.
         self.code_bytes = self.code_bytes.saturating_add(e.text.len());
-        if self.stopped() || self.code_bytes / 8 > self.limits.max_text_bytes.max(1 << 20) {
+        if self.spent() || self.code_bytes / 8 > self.limits.max_text_bytes.max(1 << 20) {
             return (60.0, 60.0);
         }
         let lines = self.code_lines(e);

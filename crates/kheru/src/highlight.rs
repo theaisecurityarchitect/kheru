@@ -320,6 +320,8 @@ pub fn lines(text: &str, language: Option<&str>) -> Vec<Line> {
     let mut rest = text;
     // Within a tag of XML or HTML.
     let mut in_tag = false;
+    // Up to where no pattern of JavaScript ends on its line.
+    let mut no_pattern = 0;
     'next: while let Some(c) = rest.chars().next() {
         let before = text[..text.len() - rest.len()].chars().next_back();
         let before = before.unwrap_or('\n');
@@ -397,6 +399,13 @@ pub fn lines(text: &str, language: Option<&str>) -> Vec<Line> {
             let mut inner = rest[1..].chars();
             let len = match (inner.next(), inner.next(), inner.next()) {
                 (Some('\\'), Some(_), Some('\'')) => Some(4),
+                // As a code: '\x41' or '\u{1F600}'.
+                (Some('\\'), Some('x' | 'u'), Some(_)) => rest
+                    .bytes()
+                    .take(14)
+                    .skip(3)
+                    .position(|b| b == b'\'')
+                    .map(|at| at + 4),
                 (Some(one), Some('\''), _) if one != '\'' => Some(2 + one.len_utf8()),
                 _ => None,
             };
@@ -410,12 +419,20 @@ pub fn lines(text: &str, language: Option<&str>) -> Vec<Line> {
             let so_far = text[..text.len() - rest.len()].trim_end_matches([' ', '\t']);
             let value = so_far
                 .ends_with(|c: char| is_word(c) || matches!(c, ')' | ']' | '}' | '"' | '\'' | '`'))
-                && !["return", "typeof", "case", "in", "of"]
-                    .iter()
-                    .any(|w| so_far.ends_with(w));
-            if !value && let Some(len) = pattern_len(rest) {
-                take(len, Class::Text, &mut rest);
-                continue;
+                && !["return", "typeof", "case", "in", "of"].iter().any(|w| {
+                    so_far
+                        .strip_suffix(w)
+                        .is_some_and(|b| !b.ends_with(|c| is_word(c) || matches!(c, '.' | '$')))
+                });
+            // What was counted up is a value, and "</" ends a tag of JSX.
+            let value = value || so_far.ends_with("++") || so_far.ends_with("--") || before == '<';
+            let at = text.len() - rest.len();
+            if !value && at >= no_pattern {
+                if let Some(len) = pattern_len(rest) {
+                    take(len, Class::Text, &mut rest);
+                    continue;
+                }
+                no_pattern = at + rest.find('\n').unwrap_or(rest.len());
             }
         }
         // In YAML and the like a quotation mark within a word is only that.
@@ -577,5 +594,38 @@ mod tests {
     fn tabs_and_line_ends() {
         assert_eq!(even_out("\ta\r\nab\tc\rd", 4), "    a\nab  c\nd");
         assert_eq!(even_out("\t", 1), " ");
+    }
+
+    #[test]
+    fn division_is_no_pattern() {
+        let texts = |code: &str, language: &str| -> Vec<String> {
+            lines(code, Some(language))
+                .into_iter()
+                .flatten()
+                .filter(|(_, c)| *c == Class::Text)
+                .map(|(t, _)| t)
+                .collect()
+        };
+        for code in [
+            "let a = margin / 2, b = c / 3",
+            "proof / 4 / 5",
+            "x = a++ / 2; y = b / 3",
+            "<b>a</b><i>x</i>",
+        ] {
+            assert_eq!(texts(code, "js"), Vec::<String>::new(), "{code}");
+        }
+        assert_eq!(texts("return /a[/]b/g", "js"), ["/a[/]b/g"]);
+        assert_eq!(
+            texts(r"let c = ('\u{22}', '\x41', 'a');", "rust"),
+            [r"'\u{22}'", r"'\x41'", "'a'"]
+        );
+        assert_eq!(texts("fn f<'a>(x: &'a u8)", "rust"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn open_patterns_do_not_cost_much() {
+        let began = std::time::Instant::now();
+        lines(&"/[".repeat(10_000), Some("js"));
+        assert!(began.elapsed().as_millis() < 1500, "{:?}", began.elapsed());
     }
 }

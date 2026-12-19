@@ -1078,6 +1078,7 @@ impl Builder<'_> {
             let part = self.group();
             set_part(&mut shapes, part);
         }
+        let mut means = false;
         // The first shape is the one a name, a description and an effect
         // belong to.
         if let Some(first) = shapes.first_mut() {
@@ -1091,8 +1092,13 @@ impl Builder<'_> {
             {
                 first.alt = Some(alt);
                 first.decorative = false;
+                means = true;
             }
             Self::finish_place(first, &e.place);
+        }
+        // The background is what is described, but the lines say it.
+        if means && let Some(lines) = shapes.last_mut() {
+            lines.decorative = false;
         }
         out.append(&mut shapes);
     }
@@ -1114,8 +1120,12 @@ impl Builder<'_> {
     /// The colour for what is to stand out: the accent colour, or the
     /// colour of the text on a slide with a coloured background.
     pub(crate) fn accent_on(&self, ink: Color) -> Color {
-        if ink == Color::scheme(SchemeColor::Tx1) {
-            Color::scheme(SchemeColor::Accent(1))
+        let accent = Color::scheme(SchemeColor::Accent(1));
+        let seen = self.ground.is_none_or(|ground| {
+            kheru_ooxml::color::contrast(self.design.rgb(&accent), ground) >= 2.0
+        });
+        if ink == Color::scheme(SchemeColor::Tx1) && seen {
+            accent
         } else {
             ink
         }

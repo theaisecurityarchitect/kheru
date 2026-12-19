@@ -52,6 +52,17 @@ fn formula(tex: &str) -> String {
     out.replace("<m:ctrlPr></m:ctrlPr>", "")
 }
 
+fn check_tex(tex: &str) -> String {
+    kheru::check(
+        equation(tex).to_string().as_bytes(),
+        &kheru::Assets::new(),
+        &kheru::Limits::default(),
+    )
+    .err()
+    .map(|f| f.to_string())
+    .unwrap_or_default()
+}
+
 #[test]
 fn a_formula_is_written_for_programs_that_know_them_and_for_others() {
     let (out, slide) = make(&equation("a^2 + b^2 = c^2"));
@@ -487,4 +498,71 @@ fn a_backslash_that_json_took_is_missed() {
     }
     // Lines and tabs that are only there for the eye.
     make(&equation("a\n\tb \\\\\r\n c"));
+}
+
+#[test]
+fn a_value_stays_in_one_piece_in_a_formula() {
+    let with = |tex: &str, v: Value| {
+        let doc =
+            json!({"kheru": 1, "data": {"v": v}, "slides": [{"title": "T", "equation": tex}]});
+        make(&doc).1
+    };
+    let whole = |tex: &str| make(&equation(tex)).1;
+    for (tex, v, means) in [
+        ("x^{{v}}", json!(12), "x^{12}"),
+        (r"\frac{{v}}{{v}}", json!(34), r"\frac{34}{34}"),
+        (r"\sqrt{{v}}", json!(12), r"\sqrt{12}"),
+        ("x_{{v}}", json!(-5), "x_{-5}"),
+        (r"a \in{{v}}", json!("t"), r"a \in t"),
+        (r"\alpha{{v}}", json!("x"), r"\alpha x"),
+        (
+            r"\text{Sales {{v}}} = 1",
+            json!("N_1"),
+            r"\text{Sales N\_1} = 1",
+        ),
+        (r"\text{{v}} = 1", json!("North"), r"\text{North} = 1"),
+        (
+            r"\textcolor{ {{v}} }{x}",
+            json!("accent2"),
+            r"\textcolor{accent2}{x}",
+        ),
+        ("x = {{v}}", json!("a\tan b"), r"x = \text{a an b}"),
+    ] {
+        let (got, wanted) = (with(tex, v), whole(means));
+        let math = |s: &str| {
+            let from = s.find("<m:oMath>").expect("a formula");
+            s[from..s.find("</m:oMath>").unwrap()].to_owned()
+        };
+        assert_eq!(math(&got), math(&wanted), "{tex}");
+    }
+}
+
+#[test]
+fn a_name_like_a_formula_does_not_make_one() {
+    let doc = json!({"kheru": 1, "data": {"v": "Nord 50%"},
+        "components": {"line": {"params": {"equation": "{{v}}"}, "content": [{"type": "paragraph", "text": "Text: {{equation}}"}]}},
+        "slides": [{"title": "T", "content":
+            [{"type": "use", "component": "line", "with": {"equation": "a {{v}}"}}]}]});
+    let (_, slide) = make(&doc);
+    assert!(slide.contains("Text: a Nord 50%"), "{slide}");
+}
+
+#[test]
+fn every_command_that_lost_its_backslash_is_told() {
+    for tex in [
+        "\nu",
+        "a \ne b",
+        "\rightarrow",
+        "\tanh x",
+        "\rbrace",
+        "\tfrac12",
+    ] {
+        let problems = check_tex(tex);
+        assert!(
+            problems.contains("backslash is missing"),
+            "{tex:?}: {problems}"
+        );
+    }
+    // A line end between two lines is none.
+    make(&equation("a = b \\\\\n c = d"));
 }

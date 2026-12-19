@@ -41,9 +41,34 @@ impl Default for FillLimits {
     }
 }
 
-/// A value of the data within a formula: a number or a letter as it is,
-/// anything else as text. Its signs do not count as notation.
-fn as_tex(text: &str) -> String {
+/// A value of the data within a formula, held together by braces: a number
+/// or a letter as it is, anything else as text. Its signs do not count as
+/// notation.
+fn as_tex(text: &str, at: &TexPlace) -> String {
+    // Signs that steer, such as tabs and line ends, are spaces here.
+    let text: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    match at.kind() {
+        // The name of a colour or of an environment, as it is.
+        TexKind::Name => {
+            return if at.waits() {
+                format!("{{{text}}}")
+            } else {
+                text
+            };
+        }
+        TexKind::Text => {
+            let text = escaped(&text);
+            return if at.waits() {
+                format!("{{{text}}}")
+            } else {
+                text
+            };
+        }
+        TexKind::Math => {}
+    }
     let mut letters = text.chars();
     let one = letters.next().is_some_and(char::is_alphanumeric) && letters.next().is_none();
     let number = text.chars().any(|c| c.is_ascii_digit())
@@ -51,24 +76,101 @@ fn as_tex(text: &str) -> String {
             c.is_ascii_digit() || matches!(c, '.' | ',' | '-' | '−' | ' ' | '\u{a0}' | '\u{202f}')
         });
     if one {
-        return text.to_owned();
+        return format!("{{{text}}}");
     }
-    let mut out = String::from(if number { "" } else { "\\text{" });
+    if !number {
+        return format!("{{\\text{{{}}}}}", escaped(&text));
+    }
+    let mut out = String::from("{");
     for c in text.chars() {
         match c {
             // A comma within a number has no space after it.
-            ',' if number => out.push_str("{,}"),
-            ' ' | '\u{a0}' | '\u{202f}' if number => out.push_str("\\,"),
+            ',' => out.push_str("{,}"),
+            ' ' | '\u{a0}' | '\u{202f}' => out.push_str("\\,"),
+            _ => out.push(c),
+        }
+    }
+    out.push('}');
+    out
+}
+
+/// Text within `\text{...}`.
+fn escaped(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        match c {
             '\\' => out.push_str("\\textbackslash{}"),
             '~' => out.push_str("\\textasciitilde{}"),
             '{' | '}' | '$' | '&' | '#' | '%' | '_' => out.extend(['\\', c]),
             _ => out.push(c),
         }
     }
-    if !number {
-        out.push('}');
-    }
     out
+}
+
+/// What a pair of braces in a formula holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TexKind {
+    Math,
+    Text,
+    Name,
+}
+
+/// Where in a formula a value is put. It follows what the author wrote.
+#[derive(Default)]
+struct TexPlace {
+    open: Vec<TexKind>,
+    /// What the command just before takes in its braces.
+    next: Option<TexKind>,
+}
+
+impl TexPlace {
+    fn kind(&self) -> TexKind {
+        self.next
+            .or_else(|| self.open.last().copied())
+            .unwrap_or(TexKind::Math)
+    }
+
+    /// Whether the command just before waits for its braces.
+    fn waits(&self) -> bool {
+        self.next.is_some()
+    }
+
+    fn read(&mut self, tex: &str) {
+        let mut chars = tex.chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                '\\' => {
+                    let mut name = String::new();
+                    while let Some(c) = chars.next_if(char::is_ascii_alphabetic) {
+                        name.push(c);
+                    }
+                    if name.is_empty() {
+                        chars.next();
+                    }
+                    self.next = match name.as_str() {
+                        "text" | "textrm" | "textnormal" | "mbox" | "textup" | "textbf"
+                        | "textit" | "emph" | "texttt" => Some(TexKind::Text),
+                        "color" | "textcolor" | "begin" | "end" | "hspace" => Some(TexKind::Name),
+                        _ => None,
+                    };
+                }
+                '{' => {
+                    let within = match self.open.last() {
+                        Some(TexKind::Text) => TexKind::Text,
+                        _ => TexKind::Math,
+                    };
+                    self.open.push(self.next.take().unwrap_or(within));
+                }
+                '}' => {
+                    self.open.pop();
+                    self.next = None;
+                }
+                c if c.is_whitespace() => {}
+                _ => self.next = None,
+            }
+        }
+    }
 }
 
 /// Whether a text is one placeholder and nothing else.
@@ -660,6 +762,8 @@ struct Expander<'a> {
     handing: usize,
     /// How many objects of the data were handed on.
     handed: usize,
+    /// Whether the text that is read next is a formula.
+    formula: bool,
     /// Above zero while a value that is missing is no problem.
     quiet: usize,
     using: Vec<String>,
@@ -688,6 +792,7 @@ impl<'a> Expander<'a> {
             scope_floor: 0,
             handing: 0,
             handed: 0,
+            formula: false,
             quiet: 0,
             using: Vec::new(),
             nodes: 0,
@@ -1414,7 +1519,27 @@ impl<'a> Expander<'a> {
         }
     }
 
+    /// Whether the text under a key is a formula: in an element, or as the
+    /// `equation` of a slide. A shape or a parameter may have such a name.
+    fn is_formula(&self, map: &Map<String, Value>, key: &str) -> bool {
+        match key {
+            "tex" => match map.get("type") {
+                Some(kind) => kind == "equation",
+                None => self.path.last().is_some_and(|p| p == "equation"),
+            },
+            "equation" => {
+                map.get("type").is_none()
+                    && !self
+                        .path
+                        .iter()
+                        .any(|p| matches!(p.as_str(), "with" | "texts" | "params"))
+            }
+            _ => false,
+        }
+    }
+
     fn string(&mut self, s: &str) -> Value {
+        let in_formula = std::mem::take(&mut self.formula);
         if !s.contains("{{") {
             return Value::String(s.to_owned());
         }
@@ -1462,10 +1587,7 @@ impl<'a> Expander<'a> {
                 }
             };
         }
-        let in_formula = self
-            .path
-            .last()
-            .is_some_and(|p| p == "tex" || p == "equation");
+        let mut place = TexPlace::default();
         let mut out = String::with_capacity(s.len());
         let mut rest = s;
         while let Some(at) = rest.find("{{") {
@@ -1477,6 +1599,9 @@ impl<'a> Expander<'a> {
                 continue;
             }
             out.push_str(&rest[..at]);
+            if in_formula {
+                place.read(&rest[..at]);
+            }
             let after = &rest[at + 2..];
             let Some(end) = after.find("}}") else {
                 self.error(
@@ -1487,7 +1612,10 @@ impl<'a> Expander<'a> {
             };
             match self.evaluate(&after[..end]) {
                 Ok((value, _)) => match self.display(&value) {
-                    Ok(text) if in_formula => out.push_str(&as_tex(&text)),
+                    Ok(text) if in_formula => {
+                        out.push_str(&as_tex(&text, &place));
+                        place.next = None;
+                    }
                     Ok(text) => out.push_str(&text),
                     Err(fail) => self.report(fail),
                 },
@@ -1548,7 +1676,10 @@ impl<'a> Expander<'a> {
                             self.count(&whole);
                             whole
                         }
-                        _ => self.at(key, |e| e.value(value)),
+                        _ => {
+                            self.formula = value.is_string() && self.is_formula(map, key);
+                            self.at(key, |e| e.value(value))
+                        }
                     };
                     out.insert(key.clone(), filled);
                 }

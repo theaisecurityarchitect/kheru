@@ -75,6 +75,13 @@ fn is_number_format(f: &str) -> bool {
             .all(|ch| ch.is_alphanumeric() || " #,.%?_-+()[]$€£¥\"';:/*@\\°".contains(ch))
 }
 
+/// Where the icon of a card stands, and how large it is at most.
+#[derive(Debug, Clone, Copy)]
+struct Badge {
+    beside: bool,
+    side: f64,
+}
+
 impl Builder<'_> {
     // ----- pictures -----
 
@@ -1365,6 +1372,29 @@ impl Builder<'_> {
         shape
     }
 
+    /// The width of the widest word of a text in a size of the design.
+    fn widest_word(&mut self, text: &Inline, size: f64, path: &str) -> f64 {
+        let size = self.pt(size);
+        let mut widest = 0.0_f64;
+        for word in text.to_plain().split([' ', '\n', '-']) {
+            let para = self.line(
+                &Inline::plain(word),
+                size,
+                false,
+                Color::scheme(SchemeColor::Tx1),
+                Align::Left,
+                path,
+            );
+            let probe = Text {
+                paras: vec![para],
+                insets: [0.0; 4],
+                ..Text::empty()
+            };
+            widest = widest.max(natural_width(&probe, &self.fonts));
+        }
+        widest
+    }
+
     pub(crate) fn numbers(
         &mut self,
         items: &[NumberItem],
@@ -1407,11 +1437,27 @@ impl Builder<'_> {
         let cell_w = area.columns(per_row, gap)[0].w;
         // Figures with an icon keep room for it on the left, all the same.
         let badge = (44.0 * s).min(cell_w * 0.28);
-        let beside = if items.iter().any(|i| i.icon.is_some()) {
+        let icons = items.iter().any(|i| i.icon.is_some());
+        let words = items
+            .iter()
+            .map(|i| self.widest_word(&i.label, 14.0, path))
+            .fold(0.0, f64::max);
+        // In narrow cells the icon stands above the figure.
+        let left = cell_w - 2.0 * inset - badge - 14.0 * s;
+        let above = icons && left < words.max(96.0 * s);
+        let badge = if above {
+            (34.0 * s)
+                .min(cell_w * 0.4)
+                .min(area.rows(rows, gap)[0].h * 0.25)
+        } else {
+            badge
+        };
+        let beside = if icons && !above {
             badge + 14.0 * s
         } else {
             0.0
         };
+        let on_top = if above { badge + 4.0 * s } else { 0.0 };
 
         // The figures are as large as the cards allow, and all of one size:
         // the longest figure decides.
@@ -1448,13 +1494,19 @@ impl Builder<'_> {
             }
         }
 
+        if words > avail + 0.5 {
+            self.warn(
+                path,
+                "the labels have words that are wider than the figures' cells and will be broken",
+                Some("use shorter labels, fewer figures, or give them more room"),
+            );
+        }
+
         for (r, row) in area.rows(rows, gap).into_iter().enumerate() {
             let in_row = &items[r * per_row..((r + 1) * per_row).min(items.len())];
             for (i, (item, cell)) in in_row.iter().zip(row.columns(per_row, gap)).enumerate() {
                 let p = format!("{path}/{}", r * per_row + i);
-                let color = item
-                    .color
-                    .map_or(Color::scheme(SchemeColor::Accent(1)), |c| c.0);
+                let color = item.color.map_or_else(|| self.accent_on(ink), |c| c.0);
                 let value = Inline::plain(&unbroken(&item.value));
                 let mut para = self.line(&value, size, true, color, Align::Left, &p);
                 for r in &mut para.runs {
@@ -1488,16 +1540,22 @@ impl Builder<'_> {
                     detail.style.before = 6.0 * s;
                     paras.push(detail);
                 }
-                let insets = [inset + beside, inset, inset, inset];
+                let insets = [inset + beside, inset + on_top, inset, inset];
                 let mut shapes = vec![self.card("Key figure", cell, fill, paras, insets, &p)];
                 if let Some(icon) = item.icon {
                     let d = badge.min(cell.h * 0.8);
-                    let circle = Rect::new(
-                        cell.x + inset + (badge - d) / 2.0,
-                        cell.y + (cell.h - d) / 2.0,
-                        d,
-                        d,
-                    );
+                    let y = if above {
+                        // Right above the text, which stands in the middle.
+                        let t = shapes[0].text().map_or(0.0, |t| {
+                            let wide = (cell.w - 2.0 * inset).max(1.0);
+                            measure(t, wide, &self.fonts).height
+                        });
+                        let room = cell.h - 2.0 * inset - on_top;
+                        cell.y + inset + ((room - t) / 2.0).max(0.0) - 4.0 * s
+                    } else {
+                        cell.y + (cell.h - d) / 2.0
+                    };
+                    let circle = Rect::new(cell.x + inset + (badge - d) / 2.0, y, d, d);
                     let faint = color.with_alpha(0.14);
                     shapes.extend(self.icon_badge(icon, circle, color, faint, None, &p));
                     let group = self.group();
@@ -1541,12 +1599,26 @@ impl Builder<'_> {
         } else {
             16.0 * s
         };
+        let accent = self.accent_on(ink);
+        // Long dates take several lines; the steps then begin lower.
+        let mut dates = 0.0_f64;
+        for (item, col) in items.iter().zip(&cols).filter(|(i, _)| !i.when.is_empty()) {
+            let size = self.pt(13.0);
+            let para = self.line(&item.when, size, true, accent, Align::Left, path);
+            let text = Text {
+                paras: vec![para],
+                insets: [0.0; 4],
+                ..Text::empty()
+            };
+            dates = dates.max(measure(&text, col.w, &self.fonts).height);
+        }
         let line_y = if icons {
-            frame.y + (26.0 * s + dot / 2.0).min(frame.h * 0.4)
+            (26.0 * s + dot / 2.0).min(frame.h * 0.4)
         } else {
-            frame.y + (40.0 * s).min(frame.h * 0.3)
-        };
-        let accent = Color::scheme(SchemeColor::Accent(1));
+            (40.0 * s).min(frame.h * 0.3)
+        }
+        .max((dates + 6.0 * s + dot / 2.0).min(frame.h * 0.5))
+            + frame.y;
         let before = out.len();
 
         // The line, and over it the part that is done.
@@ -1603,8 +1675,8 @@ impl Builder<'_> {
                     side,
                 );
                 let color = match item.state {
-                    State::Planned | State::Neutral => ink.with_alpha(0.6),
-                    State::Active => accent,
+                    State::Planned | State::Neutral => self.ink_on(&fill).with_alpha(0.6),
+                    State::Active if accent != ink => accent,
                     _ => self.ink_on(&fill),
                 };
                 out.extend(self.icon(icon, at, color, None, &p));
@@ -1618,7 +1690,12 @@ impl Builder<'_> {
                     col.w,
                     (line_y - dot / 2.0 - 6.0 * s - frame.y).max(14.0),
                 );
-                out.push(self.label("When", at, vec![para], VAlign::Bottom, &p));
+                let mut label = self.label("When", at, vec![para], VAlign::Bottom, &p);
+                if let ShapeKind::Text(t) = &mut label.kind {
+                    t.text.fit = self.fit;
+                    self.fit_text(&mut t.text, at.w, at.h, &p);
+                }
+                out.push(label);
             }
             let mut paras = Vec::new();
             if !item.title.is_empty() {
@@ -1853,8 +1930,38 @@ impl Builder<'_> {
         // Lay the cards out once to learn how tall the tallest one has to
         // be. Cards are no taller than that: a little text in a tall box
         // looks lost.
+        let icons = e.items.iter().any(|i| i.icon.is_some());
+        let cell = frame.columns(cols, gap)[0];
+        let height = (frame.h - gap * (rows as f64 - 1.0)) / rows as f64;
+        // Cards that each fill a row have their icon beside the text, and so
+        // have cards whose text would not fit below it.
+        let mut badge = Badge {
+            beside: cols == 1 && frame.w > 320.0 * s,
+            side: 42.0 * s,
+        };
+        if icons && !badge.beside && !e.items.iter().any(|i| i.picture.is_some()) {
+            let tall = Rect::new(frame.x, frame.y, frame.w, 20.0 * frame.h);
+            if self.card_height(e, tall, ink, path, badge) > height {
+                badge = Badge {
+                    beside: cell.w > 190.0 * s,
+                    side: 30.0 * s,
+                };
+            }
+        }
+        let need = self.card_height(e, frame, ink, path, badge);
+        let wanted = (need + 6.0 * s).max(96.0 * s) * rows as f64 + gap * (rows as f64 - 1.0);
+        let frame = if wanted < frame.h {
+            Rect::new(frame.x, frame.y + (frame.h - wanted) / 2.0, frame.w, wanted)
+        } else {
+            frame
+        };
+        self.cards_in(e, frame, ink, path, badge, out);
+    }
+
+    /// How tall the tallest card has to be.
+    fn card_height(&mut self, e: &Cards, frame: Rect, ink: Color, path: &str, badge: Badge) -> f64 {
         let mut trial = Vec::new();
-        self.trial(|b| b.cards_in(e, frame, ink, path, &mut trial));
+        self.trial(|b| b.cards_in(e, frame, ink, path, badge, &mut trial));
         let (mut need, mut top) = (0.0_f64, frame.y);
         for shape in &trial {
             match shape.text() {
@@ -1867,24 +1974,28 @@ impl Builder<'_> {
                 _ => {}
             }
         }
-        let wanted = (need + 6.0 * s).max(96.0 * s) * rows as f64 + gap * (rows as f64 - 1.0);
-        let frame = if wanted < frame.h {
-            Rect::new(frame.x, frame.y + (frame.h - wanted) / 2.0, frame.w, wanted)
-        } else {
-            frame
-        };
-        self.cards_in(e, frame, ink, path, out);
+        need
     }
 
-    fn cards_in(&mut self, e: &Cards, frame: Rect, ink: Color, path: &str, out: &mut Vec<Shape>) {
+    fn cards_in(
+        &mut self,
+        e: &Cards,
+        frame: Rect,
+        ink: Color,
+        path: &str,
+        badge: Badge,
+        out: &mut Vec<Shape>,
+    ) {
         let s = self.scale();
         let gap = self.design.tokens.gap * 0.75;
         let cols = Self::grid(e.items.len(), e.columns, frame.w > 600.0 * s);
         let rows = e.items.len().div_ceil(cols);
         let fill = self.card_fill(ink);
-        // Cards that each fill a row have their icon beside the text.
-        let beside = cols == 1 && frame.w > 320.0 * s && e.items.iter().any(|i| i.icon.is_some());
+        let beside = badge.beside && e.items.iter().any(|i| i.icon.is_some());
         for (r, row) in frame.rows(rows, gap).into_iter().enumerate() {
+            // Cards of one row begin their text at one height.
+            let in_row = &e.items[r * cols..((r + 1) * cols).min(e.items.len())];
+            let room = in_row.iter().any(|i| i.icon.is_some());
             for (ci, cell) in row.columns(cols, gap).into_iter().enumerate() {
                 let Some(item) = e.items.get(r * cols + ci) else {
                     break;
@@ -1920,11 +2031,11 @@ impl Builder<'_> {
                     );
                 }
                 let mut insets = [pad; 4];
-                let d = (42.0 * s).min(cell.w * 0.4).min(cell.h * 0.4);
+                let d = badge.side.min(cell.w * 0.4).min(cell.h * 0.4);
                 if beside {
                     insets[0] = pad * 2.0 + d;
                 }
-                if let Some(icon) = item.icon {
+                if room {
                     let y = if beside {
                         text_area.y + (text_area.h - d) / 2.0
                     } else {
@@ -1932,7 +2043,9 @@ impl Builder<'_> {
                     };
                     let at = Rect::new(text_area.x + pad, y, d, d);
                     let faint = accent.with_alpha(0.14);
-                    out.extend(self.icon_badge(icon, at, accent, faint, None, &p));
+                    if let Some(icon) = item.icon {
+                        out.extend(self.icon_badge(icon, at, accent, faint, None, &p));
+                    }
                     if !beside {
                         let top = at.bottom() - pad * 0.3;
                         let rest = (cell.bottom() - top).max(20.0);
