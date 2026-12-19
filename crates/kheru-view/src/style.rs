@@ -8,7 +8,7 @@ use kheru_ooxml::theme::Theme;
 use kheru_ooxml::{Element, ns};
 use zeno::{Cap, Join};
 
-use crate::canvas::{Pen, Rgba};
+use crate::canvas::{Change, Pen, Rgba};
 use crate::preset::Shade;
 
 /// A fill with its colours worked out.
@@ -39,11 +39,27 @@ pub enum Fill {
         crop: [f64; 4],
         inset: [f64; 4],
         opacity: f64,
-        tiled: bool,
-        recoloured: bool,
+        tile: Option<Tile>,
+        changes: Vec<Change>,
+        /// Whether the relationship is one of the theme.
+        themed: bool,
     },
     /// The fill of the group around.
     Group,
+}
+
+/// How a picture is laid side by side.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tile {
+    /// How far the first one is moved, in points.
+    pub shift: (f64, f64),
+    /// Its size, as shares of the size the picture has by itself.
+    pub scale: (f64, f64),
+    /// Whether every second one is mirrored, across and down.
+    pub mirror: (bool, bool),
+    /// Where the first one lies in the shape: 0 left or top, 1 right or
+    /// bottom.
+    pub at: (f64, f64),
 }
 
 impl Fill {
@@ -444,10 +460,86 @@ impl Look {
                     back: side("bgClr", [255; 4]),
                 }
             }
-            "blipFill" => picture_fill(el).unwrap_or(Fill::None),
+            "blipFill" => self.picture_fill(el, ph).unwrap_or(Fill::None),
             "grpFill" => Fill::Group,
             _ => Fill::None,
         }
+    }
+
+    /// A picture as a fill, from `a:blipFill` or `p:blipFill`.
+    pub fn picture_fill(&self, el: &Element, ph: Option<Rgba>) -> Option<Fill> {
+        let blip = el.child(ns::A, "blip")?;
+        let id = blip.attr_ns(ns::R, "embed")?.to_owned();
+        let sides = |e: Option<&Element>| {
+            ["l", "t", "r", "b"].map(|n| {
+                e.and_then(|e| share(e, n))
+                    .unwrap_or(0.0)
+                    .clamp(-100.0, 0.999)
+            })
+        };
+        let stretch = el.child(ns::A, "stretch");
+        let mut changes = Vec::new();
+        for e in blip.elements().take(20) {
+            match e.local() {
+                "duotone" => {
+                    let mut two = e.elements().take(2).map(|c| self.color(c, ph));
+                    if let (Some(Some(a)), Some(Some(b))) = (two.next(), two.next()) {
+                        changes.push(Change::Two(a, b));
+                    }
+                }
+                "lum" => changes.push(Change::Light {
+                    bright: share(e, "bright").unwrap_or(0.0).clamp(-1.0, 1.0),
+                    contrast: share(e, "contrast").unwrap_or(0.0).clamp(-1.0, 1.0),
+                }),
+                "grayscl" => changes.push(Change::Grey),
+                "biLevel" => changes.push(Change::BlackWhite(share(e, "thresh").unwrap_or(0.5))),
+                "clrChange" | "clrRepl" | "hsl" | "tint" => {
+                    self.note("a picture is drawn in its own colours, not in changed ones");
+                }
+                _ => {}
+            }
+        }
+        let tile = el.child(ns::A, "tile").map(|t| {
+            let side = |n: &str| share(t, n).unwrap_or(1.0).abs().clamp(0.01, 100.0);
+            let flip = t.attr("flip").unwrap_or("none");
+            let at = t.attr("algn").unwrap_or("tl");
+            let along = |first: char, last: char| {
+                if at.contains(first) {
+                    0.0
+                } else if at.contains(last) {
+                    1.0
+                } else {
+                    0.5
+                }
+            };
+            Tile {
+                shift: (
+                    length(t, "tx").unwrap_or(0.0),
+                    length(t, "ty").unwrap_or(0.0),
+                ),
+                scale: (side("sx"), side("sy")),
+                mirror: (flip.contains('x'), flip.contains('y')),
+                // "ctr" holds a t and an r, but means the middle.
+                at: if at == "ctr" {
+                    (0.5, 0.5)
+                } else {
+                    (along('l', 'r'), along('t', 'b'))
+                },
+            }
+        });
+        Some(Fill::Picture {
+            id,
+            crop: sides(el.child(ns::A, "srcRect")),
+            inset: sides(stretch.and_then(|s| s.child(ns::A, "fillRect"))),
+            opacity: blip
+                .child(ns::A, "alphaModFix")
+                .and_then(|a| share(a, "amt"))
+                .unwrap_or(1.0)
+                .clamp(0.0, 1.0),
+            tile,
+            changes,
+            themed: false,
+        })
     }
 
     /// The tile of a pattern.
@@ -506,8 +598,13 @@ impl Look {
             1..=999 => ("fillStyleLst", index - 1),
             _ => ("bgFillStyleLst", index - 1001),
         };
-        self.style(list, at)
-            .map_or(Fill::None, |el| self.fill(el, ph))
+        let mut fill = self
+            .style(list, at)
+            .map_or(Fill::None, |el| self.fill(el, ph));
+        if let Fill::Picture { themed, .. } = &mut fill {
+            *themed = true;
+        }
+        fill
     }
 
     fn style(&self, list: &str, at: u32) -> Option<&Element> {
@@ -685,38 +782,6 @@ impl Look {
             n => n,
         }
     }
-}
-
-/// A picture as a fill, from `a:blipFill` or `p:blipFill`.
-pub fn picture_fill(el: &Element) -> Option<Fill> {
-    let blip = el.child(ns::A, "blip")?;
-    let id = blip.attr_ns(ns::R, "embed")?.to_owned();
-    let sides = |e: Option<&Element>| {
-        ["l", "t", "r", "b"].map(|n| {
-            e.and_then(|e| share(e, n))
-                .unwrap_or(0.0)
-                .clamp(-100.0, 0.999)
-        })
-    };
-    let stretch = el.child(ns::A, "stretch");
-    let recoloured = blip.elements().any(|e| {
-        matches!(
-            e.local(),
-            "duotone" | "grayscl" | "biLevel" | "clrChange" | "clrRepl" | "lum" | "hsl" | "tint"
-        )
-    });
-    Some(Fill::Picture {
-        id,
-        crop: sides(el.child(ns::A, "srcRect")),
-        inset: sides(stretch.and_then(|s| s.child(ns::A, "fillRect"))),
-        opacity: blip
-            .child(ns::A, "alphaModFix")
-            .and_then(|a| share(a, "amt"))
-            .unwrap_or(1.0)
-            .clamp(0.0, 1.0),
-        tiled: el.child(ns::A, "tile").is_some(),
-        recoloured,
-    })
 }
 
 #[cfg(test)]

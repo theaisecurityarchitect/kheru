@@ -635,6 +635,8 @@ pub fn draw_span(
             pixels: &pixels,
             frame: (x, top, w, h),
             opacity: 1.0,
+            tiles: None,
+            changes: &[],
         };
         canvas.fill(&Outline::rect(x, top, w, h), m, &paint);
         return true;

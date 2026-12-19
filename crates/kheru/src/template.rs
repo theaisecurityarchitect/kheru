@@ -128,6 +128,15 @@ fn apply_level(el: &Element, level: &mut LevelStyle) {
         if let Some(color) = run.child(ns::A, "solidFill").and_then(Color::parse_child) {
             chars.color = color;
         }
+        if let Some(line) = run.child(ns::A, "ln") {
+            chars.outline = line.child(ns::A, "solidFill").and_then(Color::parse_child);
+        }
+        // Letters that are not filled show the colour of their outline.
+        if run.child(ns::A, "noFill").is_some()
+            && let Some(color) = chars.outline
+        {
+            chars.color = color;
+        }
         if let Some(face) = run.child(ns::A, "latin").and_then(|l| l.attr("typeface")) {
             chars.font = match face {
                 "+mj-lt" => FontRef::Heading,
@@ -185,6 +194,7 @@ fn start_level() -> LevelStyle {
             size: 18.0,
             bold: false,
             italic: false,
+            outline: None,
             color: Color::scheme(SchemeColor::Tx1),
             underline: false,
             strike: false,
@@ -709,6 +719,37 @@ fn too_late() -> Problem {
 
 /// Reads the design of one slide master with its layouts. `layouts` counts
 /// the layouts of all masters.
+/// Which colours of the theme are used for text and for backgrounds.
+fn colors_of(map: &Element) -> Vec<(SchemeColor, SchemeColor)> {
+    [
+        (SchemeColor::Bg1, "bg1"),
+        (SchemeColor::Tx1, "tx1"),
+        (SchemeColor::Bg2, "bg2"),
+        (SchemeColor::Tx2, "tx2"),
+    ]
+    .into_iter()
+    .filter_map(|(slot, name)| Some((slot, SchemeColor::from_name(map.attr(name)?)?)))
+    .collect()
+}
+
+impl Design {
+    /// Finds out whether a design read from a file is a dark one, and which
+    /// text goes on its panels.
+    fn settle(&mut self, background: &Color) {
+        self.dark = luminance(self.rgb(background)) < 0.2;
+        let accent = self.rgb(&self.panel);
+        self.on_panel = Color::rgb(255, 255, 255);
+        let text = self.slot(SchemeColor::Tx1);
+        if contrast([255, 255, 255], accent) < contrast(text, accent) {
+            self.on_panel = Color::scheme(SchemeColor::Tx1);
+        }
+    }
+}
+
+/// The most ways in which the layouts of a master may use its colours
+/// otherwise; more than light and dark is rare.
+const MAX_MAPS: usize = 6;
+
 fn master_design(
     package: &Package,
     master_name: &str,
@@ -729,19 +770,10 @@ fn master_design(
 
     // The colour map of the master says which theme colours are text and
     // which background.
-    let mut color_map = Vec::new();
-    if let Some(map) = master_xml.child(ns::P, "clrMap") {
-        for (slot, name) in [
-            (SchemeColor::Bg1, "bg1"),
-            (SchemeColor::Tx1, "tx1"),
-            (SchemeColor::Bg2, "bg2"),
-            (SchemeColor::Tx2, "tx2"),
-        ] {
-            if let Some(to) = map.attr(name).and_then(SchemeColor::from_name) {
-                color_map.push((slot, to));
-            }
-        }
-    }
+    let color_map = master_xml
+        .child(ns::P, "clrMap")
+        .map(colors_of)
+        .unwrap_or_default();
 
     let styles = master_xml.child(ns::P, "txStyles");
     let levels_of = |name: &str| {
@@ -847,6 +879,7 @@ fn master_design(
         panel: Color::scheme(SchemeColor::Accent(1)),
         on_panel: Color::rgb(255, 255, 255),
         color_map,
+        mapped: Vec::new(),
         others: Vec::new(),
         place: 1,
         unusable: Vec::new(),
@@ -854,13 +887,7 @@ fn master_design(
         shadow: Some(Shadow::soft()),
         theme,
     };
-    let back = design.rgb(&master_bg);
-    design.dark = luminance(back) < 0.2;
-    let accent = design.rgb(&design.panel);
-    let text = design.slot(SchemeColor::Tx1);
-    if contrast([255, 255, 255], accent) < contrast(text, accent) {
-        design.on_panel = Color::scheme(SchemeColor::Tx1);
-    }
+    design.settle(&master_bg);
     // Measures follow the template: its margins and the size of its slides.
     let scale = crate::design::scale_of(size.width / 960.0, size.height / 540.0);
     design.tokens = Tokens {
@@ -895,8 +922,30 @@ fn master_design(
             .chars()
             .take(120)
             .collect::<String>();
+        let own = root
+            .path(ns::P, &["clrMapOvr"])
+            .and_then(|o| o.child(ns::A, "overrideClrMapping"))
+            .map(colors_of)
+            .filter(|m| *m != design.color_map);
+        let mapped = own.and_then(|map| {
+            let known = design.mapped.iter().position(|d| d.color_map == map);
+            known.or_else(|| {
+                (design.mapped.len() < MAX_MAPS).then(|| {
+                    let mut other = Design {
+                        layouts: Vec::new(),
+                        mapped: Vec::new(),
+                        color_map: map,
+                        ..design.clone()
+                    };
+                    other.settle(&master_bg);
+                    design.mapped.push(other);
+                    design.mapped.len() - 1
+                })
+            })
+        });
+        let colors = mapped.and_then(|m| design.mapped.get(m)).unwrap_or(&design);
         let bg = background(&root);
-        let on = design.rgb(&bg.unwrap_or(master_bg));
+        let on = colors.rgb(&bg.unwrap_or(master_bg));
         let ink = placeholders
             .iter()
             .find(|p| p.ph.kind == PhKind::Body)
@@ -904,7 +953,7 @@ fn master_design(
             .map_or(Color::scheme(SchemeColor::Tx1), |p| p.level(0).chars.color);
         // If the layout's own text colour does not read on its background
         // (a picture may lie between them), free text takes black or white.
-        let ink = if contrast(design.rgb(&ink), on) >= 3.0 {
+        let ink = if contrast(colors.rgb(&ink), on) >= 3.0 {
             ink
         } else if luminance(on) < 0.3 {
             Color::rgb(255, 255, 255)
@@ -926,10 +975,15 @@ fn master_design(
             decor: Vec::new(),
             ink,
             part: Some(name),
+            mapped,
         });
     }
     if design.layouts.is_empty() {
         return Err(fail("layouts"));
+    }
+    let layouts = &design.layouts;
+    for other in &mut design.mapped {
+        other.layouts.clone_from(layouts);
     }
     Ok(design)
 }

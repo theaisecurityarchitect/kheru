@@ -646,11 +646,22 @@ fn lay_out_raw(
             .collect();
         return Err(Failure { problems });
     }
+    // What a template puts behind its slides is looked at as it is drawn.
+    let drawn = kheru_view::Limits {
+        package: limits.package.clone(),
+        max_time: limits.max_time.map_or(check::MAX_DRAWING, |t| {
+            t.saturating_sub(started.elapsed()).min(check::MAX_DRAWING)
+        }),
+        ..kheru_view::Limits::default()
+    };
+    let mut behind = check::Backs::new(template.as_ref().map(|t| &t.package), &drawn);
     for slide in &slides {
         if late() {
             return Err(too_late());
         }
-        check::slide(design.master(slide.master), slide, &mut warnings);
+        let design = design.master(slide.master).of_layout(slide.layout);
+        let back = behind.of(design, slide);
+        check::slide(design, slide, back, &mut warnings);
     }
     check::close(&mut warnings);
     for w in &mut warnings {

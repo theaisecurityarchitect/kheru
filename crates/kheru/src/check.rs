@@ -1,14 +1,19 @@
 //! Looks at the laid out slides the way a careful reader would: is anything
 //! off the slide, on top of something else, too small or too pale to read?
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::time::Duration;
 
+use kheru_ooxml::Package;
 use kheru_ooxml::color::{Color, Rgb, contrast};
 use kheru_ooxml::drawing::Fill;
+use kheru_view::{Behind, Layouts, MarkKind};
 
 use crate::decode::{MAX_PROBLEMS, Problem};
 use crate::design::Design;
+use crate::model::{Align, VAlign};
 use crate::scene::{Rect, SceneSlide, Shape, ShapeKind, Work};
+use crate::text::Text;
 
 /// Text below this size in points is hard to read from the back of a room.
 pub const MIN_READABLE_PT: f64 = 10.0;
@@ -16,6 +21,60 @@ pub const MIN_READABLE_PT: f64 = 10.0;
 pub const MIN_CONTRAST: f64 = 4.5;
 /// The contrast large text (from 18 pt, or bold from 14 pt) needs.
 pub const MIN_CONTRAST_LARGE: f64 = 3.0;
+
+/// How long the layouts of a template may take to be drawn altogether.
+/// What is not drawn by then is checked by the colour of its background.
+pub const MAX_DRAWING: Duration = Duration::from_secs(15);
+/// How wide they are drawn, in pixels.
+const DRAWN_WIDTH: usize = 480;
+/// The most of them that are kept.
+const MAX_KEPT: usize = 60;
+/// The part of the area behind a text that may be hard to read on before
+/// it is said.
+const UNREADABLE: f64 = 0.15;
+/// The part of a logo that may be covered before it is said.
+const COVERED: f64 = 0.1;
+
+/// The part of a layout in the file, and the colour behind it if it is not
+/// its own background.
+type Key = (String, Option<Rgb>);
+
+/// What the layouts of a template put behind its slides, each drawn once.
+pub struct Backs<'a> {
+    layouts: Option<Layouts<'a>>,
+    known: HashMap<Key, Option<Behind>>,
+}
+
+impl<'a> Backs<'a> {
+    /// Of a template, if there is one.
+    pub fn new(template: Option<&'a Package>, limits: &'a kheru_view::Limits) -> Self {
+        Self {
+            layouts: template.and_then(|p| Layouts::new(p, limits).ok()),
+            known: HashMap::new(),
+        }
+    }
+
+    /// What is behind this slide; nothing if the design is not a template's
+    /// or the layout cannot be drawn.
+    pub fn of(&mut self, design: &Design, slide: &SceneSlide) -> Option<&Behind> {
+        let layouts = self.layouts.as_ref()?;
+        let part = design.layouts.get(slide.layout)?.part.clone()?;
+        let color = slide
+            .background
+            .as_ref()
+            .and_then(fill_color)
+            .map(|c| design.rgb(&c));
+        let key = (part, color);
+        if !self.known.contains_key(&key) {
+            if self.known.len() >= MAX_KEPT {
+                self.known.clear();
+            }
+            let drawn = layouts.behind(&key.0, color, DRAWN_WIDTH).ok();
+            self.known.insert(key.clone(), drawn);
+        }
+        self.known.get(&key)?.as_ref()
+    }
+}
 
 fn push(out: &mut Vec<Problem>, path: &str, message: String, hint: &str) {
     // The same finding on every slide, such as a small footer, is said once.
@@ -54,51 +113,247 @@ fn fill_color(fill: &Fill) -> Option<Color> {
     }
 }
 
-/// What lies behind the middle of a shape: the fills below it, painted over
-/// the background of the slide. `None` when a picture is in the way.
-fn backdrop(
-    design: &Design,
-    slide: &SceneSlide,
-    below: &[&Shape],
-    own: Option<&Fill>,
-    at: Rect,
-    work: &Work,
-) -> Option<Rgb> {
-    if slide.background_picture.is_some() {
-        return None;
-    }
-    let base = match &slide.background {
-        Some(fill) => fill_color(fill)?,
-        None => design.background(slide.layout),
-    };
-    let mut rgb = design.rgb(&base);
-    let (cx, cy) = (at.x + at.w / 2.0, at.y + at.h / 2.0);
-    let decor = design
-        .layouts
-        .get(slide.layout)
-        .map(|l| l.decor.as_slice())
-        .unwrap_or_default();
-    for shape in decor.iter().chain(below.iter().copied()) {
-        if !shape.covers(cx, cy, work) {
-            continue;
+/// A slide and what is behind it.
+struct View<'a> {
+    design: &'a Design,
+    slide: &'a SceneSlide,
+    back: Option<&'a Behind>,
+    work: Work,
+}
+
+impl View<'_> {
+    /// What lies behind a point of a shape: the fills below it, painted over
+    /// the background of the slide. `None` when a picture is in the way.
+    fn at(&self, below: &[&Shape], own: Option<&Fill>, x: f64, y: f64) -> Option<Rgb> {
+        let (design, slide) = (self.design, self.slide);
+        if slide.background_picture.is_some() {
+            return None;
         }
-        match &shape.kind {
-            ShapeKind::Text(t) => match &t.fill {
-                Some(Fill::None) | None => {}
-                Some(fill) => rgb = design.rgb_over(&fill_color(fill)?, rgb),
-            },
-            ShapeKind::Picture(_) => return None,
-            _ => {}
+        let base = match &slide.background {
+            Some(fill) => Some(fill_color(fill)?),
+            None => None,
+        };
+        let mut decor: &[Shape] = &[];
+        let mut rgb = if let Some(back) = self.back {
+            back.at(x, y)
+        } else {
+            if let Some(l) = design.layouts.get(slide.layout) {
+                decor = &l.decor;
+            }
+            Some(design.rgb(&base.unwrap_or_else(|| design.background(slide.layout))))
+        };
+        for shape in decor.iter().chain(below.iter().copied()) {
+            if !shape.covers(x, y, &self.work) {
+                continue;
+            }
+            match &shape.kind {
+                ShapeKind::Text(t) => match &t.fill {
+                    Some(Fill::None) | None => {}
+                    Some(fill) => rgb = self.over(&fill_color(fill)?, rgb),
+                },
+                ShapeKind::Picture(_) => return None,
+                _ => {}
+            }
+        }
+        match own {
+            Some(Fill::None) | None => rgb,
+            Some(fill) => self.over(&fill_color(fill)?, rgb),
         }
     }
-    match own {
-        Some(Fill::None) | None => Some(rgb),
-        Some(fill) => Some(design.rgb_over(&fill_color(fill)?, rgb)),
+
+    /// A colour over another. One that lets nothing through hides what is
+    /// not known.
+    fn over(&self, color: &Color, below: Option<Rgb>) -> Option<Rgb> {
+        match below {
+            Some(below) => Some(self.design.rgb_over(color, below)),
+            None => {
+                let (on_black, on_white) = (
+                    self.design.rgb_over(color, [0; 3]),
+                    self.design.rgb_over(color, [255; 3]),
+                );
+                (on_black == on_white).then_some(on_black)
+            }
+        }
+    }
+
+    /// The colours behind an area of a shape, and how often each was found:
+    /// the one in its middle, or many where a template is behind it.
+    fn behind(
+        &self,
+        below: &[&Shape],
+        own: Option<&Fill>,
+        area: Rect,
+        shape: &Shape,
+    ) -> Vec<(Rgb, usize)> {
+        const ACROSS: usize = 12;
+        const DOWN: usize = 6;
+        let (across, down) = if self.back.is_some() {
+            (ACROSS, DOWN)
+        } else {
+            (1, 1)
+        };
+        // Only what is near is looked at for every point.
+        let bounds = around(area, shape);
+        let near: Vec<&Shape> = below
+            .iter()
+            .copied()
+            .filter(|s| s.rotate != 0.0 || across == 1 || touch(&s.frame, &bounds))
+            .collect();
+        let mut found: BTreeMap<Rgb, usize> = BTreeMap::new();
+        for i in 0..across * down {
+            let x = area.x + area.w * ((i % across) as f64 + 0.5) / across as f64;
+            let y = area.y + area.h * ((i / across) as f64 + 0.5) / down as f64;
+            let (x, y) = turned(shape, x, y, 1.0);
+            if let Some(rgb) = self.at(&near, own, x, y) {
+                *found.entry(rgb).or_default() += 1;
+            }
+        }
+        found.into_iter().collect()
     }
 }
 
+/// Whether two frames meet.
+fn touch(a: &Rect, b: &Rect) -> bool {
+    a.x <= b.right() && b.x <= a.right() && a.y <= b.bottom() && b.y <= a.bottom()
+}
+
+/// A point that is turned with a shape, or back if `way` is -1.
+fn turned(shape: &Shape, x: f64, y: f64, way: f64) -> (f64, f64) {
+    if shape.rotate == 0.0 {
+        return (x, y);
+    }
+    let f = &shape.frame;
+    let (cx, cy) = (f.x + f.w / 2.0, f.y + f.h / 2.0);
+    let (sin, cos) = (shape.rotate * way).to_radians().sin_cos();
+    let (dx, dy) = (x - cx, y - cy);
+    (cx + dx * cos - dy * sin, cy + dx * sin + dy * cos)
+}
+
+/// The box around an area that is turned with a shape.
+fn around(area: Rect, shape: &Shape) -> Rect {
+    let corners = [
+        (area.x, area.y),
+        (area.right(), area.y),
+        (area.x, area.bottom()),
+        (area.right(), area.bottom()),
+    ]
+    .map(|(x, y)| turned(shape, x, y, 1.0));
+    let (mut l, mut t, mut r, mut b) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    for (x, y) in corners {
+        (l, r) = (l.min(x), r.max(x));
+        (t, b) = (t.min(y), b.max(y));
+    }
+    Rect::new(l, t, r - l, b - t)
+}
+
+/// Where the words of a text are inside its frame, as far as that can be
+/// told without drawing them.
+pub(crate) fn words(text: &Text, frame: Rect, design: &Design) -> Rect {
+    let [left, top, right, bottom] = text.insets;
+    let room = Rect::new(
+        frame.x + left,
+        frame.y + top,
+        (frame.w - left - right).max(1.0),
+        (frame.h - top - bottom).max(1.0),
+    );
+    let size = crate::text::measure(text, room.w, &design.fonts());
+    let high = size.height.max(1.0);
+    let y = match text.anchor {
+        VAlign::Top => room.y,
+        VAlign::Middle => room.y + (room.h - high) / 2.0,
+        VAlign::Bottom => room.bottom() - high,
+    };
+    if text.columns > 1 {
+        return Rect::new(room.x, y, room.w, high);
+    }
+    let mut ends: Option<(f64, f64)> = None;
+    for para in text.paras.iter().filter(|p| !p.runs.is_empty()) {
+        // A list starts at its mark, which hangs to the left.
+        let style = &para.style;
+        let start = (style.margin + style.indent.min(0.0)).max(0.0);
+        let one = Text {
+            paras: vec![para.clone()],
+            wrap: text.wrap,
+            ..Text::empty()
+        };
+        let inner = crate::text::measure(&one, room.w, &design.fonts()).width + style.margin;
+        let wide = if text.wrap { inner.min(room.w) } else { inner };
+        let (l, r) = match (style.align, style.rtl) {
+            (Align::Center, _) => {
+                let l = room.x + (room.w - wide) / 2.0;
+                (l, l + wide)
+            }
+            (Align::Right, false) | (Align::Left | Align::Justify, true) => {
+                (room.right() - wide, room.right() - start.min(wide))
+            }
+            _ => (room.x + start.min(wide), room.x + wide),
+        };
+        ends = Some(ends.map_or((l, r), |(a, b)| (a.min(l), b.max(r))));
+    }
+    let (l, r) = ends.unwrap_or((room.x, room.right()));
+    Rect::new(l, y, (r - l).max(1.0), high)
+}
+
+/// The least contrast against the colours behind a text that counts: what
+/// is worse on a small part of the area is passed over.
+fn least(backs: &[(Rgb, usize)], of: impl Fn(Rgb) -> f64) -> Option<f64> {
+    let mut all: Vec<(f64, usize)> = backs.iter().map(|(b, n)| (of(*b), *n)).collect();
+    all.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let total: usize = all.iter().map(|a| a.1).sum();
+    let mut seen = 0;
+    all.into_iter()
+        .find(|(_, n)| {
+            seen += n;
+            seen as f64 > total as f64 * UNREADABLE
+        })
+        .map(|(r, _)| r)
+}
+
+/// The sign of the template a shape covers: a logo, or words.
+fn covered(view: &View, shape: &Shape) -> Option<String> {
+    let back = view.back?;
+    let (width, height) = (view.design.size.width, view.design.size.height);
+    let f = shape.frame;
+    let filled = match &shape.kind {
+        ShapeKind::Text(t) => matches!(&t.fill, Some(fill) if *fill != Fill::None) || shape.icon,
+        ShapeKind::Line { .. } | ShapeKind::Group(_) => return None,
+        _ => true,
+    };
+    let area = match &shape.kind {
+        ShapeKind::Text(t) if !filled => {
+            if t.text.is_blank() {
+                return None;
+            }
+            words(&t.text, f, view.design)
+        }
+        _ => f,
+    };
+    // A panel over the whole slide hides the template on purpose.
+    if filled && area.w * area.h > width * height * 0.6 {
+        return None;
+    }
+    let bounds = around(area, shape);
+    let mark = back.marks.iter().find(|m| {
+        let [l, t, r, b] = m.bounds();
+        m.kind != MarkKind::Unknown
+            && (m.kind == MarkKind::Text || m.is_small(width, height))
+            && touch(&bounds, &Rect::new(l, t, r - l, b - t))
+            && m.share(|x, y| {
+                let (x, y) = turned(shape, x, y, -1.0);
+                (area.x..=area.right()).contains(&x)
+                    && (area.y..=area.bottom()).contains(&y)
+                    && (!filled || shape.covers(x, y, &view.work))
+            }) > COVERED
+    })?;
+    Some(if mark.name.is_empty() {
+        "a picture".to_owned()
+    } else {
+        format!("\"{}\"", mark.name)
+    })
+}
+
 /// Checks one slide and adds what it finds to `out`.
-pub fn slide(design: &Design, slide: &SceneSlide, out: &mut Vec<Problem>) {
+pub fn slide(design: &Design, slide: &SceneSlide, back: Option<&Behind>, out: &mut Vec<Problem>) {
     let (width, height) = (design.size.width, design.size.height);
     // Looked at once per shape, not once per pair of shapes.
     // Groups are looked into: what counts is what they hold.
@@ -108,6 +363,19 @@ pub fn slide(design: &Design, slide: &SceneSlide, out: &mut Vec<Problem>) {
         .iter()
         .map(|s| has_content(s) && !s.decorative && !s.unseen)
         .collect();
+    // What each shape takes up: of a placeholder whose place the template
+    // gives, only where its words are.
+    let taken: Vec<Rect> = shapes
+        .iter()
+        .map(|s| match &s.kind {
+            ShapeKind::Text(t)
+                if back.is_some() && t.inherit_frame && t.fill.is_none() && s.rotate == 0.0 =>
+            {
+                words(&t.text, s.frame, design)
+            }
+            _ => s.frame,
+        })
+        .collect();
     // The smallest text of each element that has text too small to read.
     let mut small: BTreeMap<&str, f64> = BTreeMap::new();
     // Likewise the text that stands out least from its background.
@@ -115,7 +383,12 @@ pub fn slide(design: &Design, slide: &SceneSlide, out: &mut Vec<Problem>) {
     let mut covering: BTreeSet<&str> = BTreeSet::new();
     // An icon and its background leave the slide together.
     let mut beyond: BTreeSet<&str> = BTreeSet::new();
-    let work = Work::new();
+    let view = View {
+        design,
+        slide,
+        back,
+        work: Work::new(),
+    };
     for (i, shape) in shapes.iter().copied().enumerate() {
         // What is kept above the slide on purpose is not looked at.
         if shape.unseen {
@@ -126,7 +399,7 @@ pub fn slide(design: &Design, slide: &SceneSlide, out: &mut Vec<Problem>) {
         } else {
             shape.path.as_str()
         };
-        let f = shape.frame;
+        let (f, own) = (shape.frame, taken[i]);
 
         // Turned shapes reach further than their frame says, and some are
         // meant to run over the edge; one that has its middle beyond it is
@@ -146,7 +419,10 @@ pub fn slide(design: &Design, slide: &SceneSlide, out: &mut Vec<Problem>) {
         }
         if shape.rotate == 0.0
             && (!shape.decorative || shape.icon)
-            && (f.x < -0.5 || f.y < -0.5 || f.right() > width + 0.5 || f.bottom() > height + 0.5)
+            && (own.x < -0.5
+                || own.y < -0.5
+                || own.right() > width + 0.5
+                || own.bottom() > height + 0.5)
             && (beyond.insert(path) || !shape.icon)
         {
             push(
@@ -161,13 +437,19 @@ pub fn slide(design: &Design, slide: &SceneSlide, out: &mut Vec<Problem>) {
         }
 
         if solid[i] {
-            for (other, _) in shapes[..i].iter().zip(&solid).filter(|(_, s)| **s) {
+            for (other, at) in shapes[..i]
+                .iter()
+                .zip(&taken)
+                .zip(&solid)
+                .filter(|(_, s)| **s)
+                .map(|(o, _)| o)
+            {
                 if shape.part_of.is_some() && shape.part_of == other.part_of {
                     continue;
                 }
-                let smaller = (f.w * f.h).min(other.frame.w * other.frame.h);
+                let smaller = (own.w * own.h).min(at.w * at.h);
                 if smaller > 0.0
-                    && f.overlap(&other.frame) > smaller * 0.1
+                    && own.overlap(at) > smaller * 0.1
                     && shape.path != other.path
                     && covering.insert(path)
                 {
@@ -180,6 +462,20 @@ pub fn slide(design: &Design, slide: &SceneSlide, out: &mut Vec<Problem>) {
                     break;
                 }
             }
+        }
+
+        // The footer stands where the template puts it.
+        if path != "/footer"
+            && !covering.contains(path)
+            && let Some(what) = covered(&view, shape)
+        {
+            covering.insert(path);
+            push(
+                out,
+                path,
+                format!("\"{}\" lies on top of {what} of the template", shape.name),
+                "leave that place free, make the text shorter, or choose another \"layout\"",
+            );
         }
 
         let ShapeKind::Text(t) = &shape.kind else {
@@ -196,9 +492,10 @@ pub fn slide(design: &Design, slide: &SceneSlide, out: &mut Vec<Problem>) {
                 Fill::Solid(c) => Some(c),
                 _ => None,
             })
-            && let Some(back) = backdrop(design, slide, &shapes[..i], None, f, &work)
+            && let Some(ratio) = least(&view.behind(&shapes[..i], None, f, shape), |back| {
+                contrast(design.rgb_over(color, back), back)
+            })
         {
-            let ratio = contrast(design.rgb_over(color, back), back);
             // One that only decorates has to be seen, not to be read.
             let need = if shape.decorative { 1.5 } else { 3.0 };
             if ratio < need - 0.05 {
@@ -219,40 +516,58 @@ pub fn slide(design: &Design, slide: &SceneSlide, out: &mut Vec<Problem>) {
             let least = small.entry(path).or_insert(size);
             *least = least.min(size);
         }
-        let Some(back) = backdrop(design, slide, &shapes[..i], t.fill.as_ref(), f, &work) else {
-            continue;
+        let area = if back.is_some() {
+            words(&t.text, f, design)
+        } else {
+            f
         };
+        let backs = view.behind(&shapes[..i], t.fill.as_ref(), area, shape);
+        if backs.is_empty() {
+            continue;
+        }
         let mut worst: Option<(f64, f64)> = None;
         // The lines of program code lie on marks of their own.
         let by_line = t.text.paras.iter().any(|p| p.style.exact);
         let fonts = design.fonts();
         let mut top = f.y + t.text.insets[1];
         for para in &t.text.paras {
-            let mut back = back;
+            let mut own_backs = Vec::new();
             if by_line {
                 let wide = (f.w - t.text.insets[0] - t.text.insets[2]).max(1.0);
                 let h = crate::text::paragraph_height(para, wide, &fonts);
                 let at = Rect::new(f.x, top, f.w, h);
                 top += h;
-                if let Some(b) = backdrop(design, slide, &shapes[..i], t.fill.as_ref(), at, &work) {
-                    back = b;
-                }
+                own_backs = view.behind(&shapes[..i], t.fill.as_ref(), at, shape);
             }
+            let backs = if own_backs.is_empty() {
+                &backs
+            } else {
+                &own_backs
+            };
             for run in &para.runs {
                 if run.text.trim().is_empty() {
                     continue;
                 }
                 let s = &run.style;
-                let back = match &s.highlight {
-                    Some(h) => design.rgb_over(h, back),
-                    None => back,
-                };
-                let mut ratio = contrast(design.rgb_over(&s.color, back), back);
-                if let crate::text::RunKind::Math(f) = &run.kind {
-                    for c in f.colors() {
-                        ratio = ratio.min(contrast(design.rgb_over(&c, back), back));
+                let against = |back: Rgb| {
+                    let back = match &s.highlight {
+                        Some(h) => design.rgb_over(h, back),
+                        None => back,
+                    };
+                    let mut ratio = contrast(design.rgb_over(&s.color, back), back);
+                    if let Some(line) = &s.outline {
+                        ratio = ratio.max(contrast(design.rgb_over(line, back), back));
                     }
-                }
+                    if let crate::text::RunKind::Math(f) = &run.kind {
+                        for c in f.colors() {
+                            ratio = ratio.min(contrast(design.rgb_over(&c, back), back));
+                        }
+                    }
+                    ratio
+                };
+                let Some(ratio) = least(backs, against) else {
+                    continue;
+                };
                 let large = s.size >= 18.0 || (s.bold && s.size >= 14.0);
                 let need = if large {
                     MIN_CONTRAST_LARGE

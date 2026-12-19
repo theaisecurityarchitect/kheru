@@ -495,7 +495,61 @@ pub enum Paint<'a> {
         pixels: &'a Pixels,
         frame: (f64, f64, f64, f64),
         opacity: f64,
+        /// Whether it is laid side by side over everything, and whether
+        /// every second one is mirrored across and down.
+        tiles: Option<(bool, bool)>,
+        changes: &'a [Change],
     },
+}
+
+/// A change to the colours of a picture.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Change {
+    /// From one colour where it is dark to another where it is bright.
+    Two(Rgba, Rgba),
+    /// Brighter and with more contrast, from -1 to 1.
+    Light { bright: f64, contrast: f64 },
+    /// Without colour.
+    Grey,
+    /// White from this brightness on, black below.
+    BlackWhite(f64),
+}
+
+impl Change {
+    fn of(self, c: Rgba) -> Rgba {
+        let light = |c: Rgba| {
+            (0.299 * f64::from(c[0]) + 0.587 * f64::from(c[1]) + 0.114 * f64::from(c[2])) / 255.0
+        };
+        let with = |f: &dyn Fn(usize) -> f64| -> Rgba {
+            let v = |i| (f(i) * 255.0).round().clamp(0.0, 255.0) as u8;
+            [v(0), v(1), v(2), c[3]]
+        };
+        match self {
+            Self::Two(a, b) => {
+                let t = light(c);
+                with(&|i| (f64::from(a[i]) * (1.0 - t) + f64::from(b[i]) * t) / 255.0)
+            }
+            Self::Light { bright, contrast } => {
+                let by = if contrast > 0.0 {
+                    1.0 / (1.0 - contrast).max(0.01)
+                } else {
+                    1.0 + contrast
+                };
+                // The contrast comes first; then everything moves towards
+                // white or black.
+                with(&|i| {
+                    let v = ((f64::from(c[i]) / 255.0 - 0.5) * by + 0.5).clamp(0.0, 1.0);
+                    if bright > 0.0 {
+                        v + (1.0 - v) * bright
+                    } else {
+                        v * (1.0 + bright)
+                    }
+                })
+            }
+            Self::Grey => with(&|_| light(c)),
+            Self::BlackWhite(from) => with(&|_| f64::from(u8::from(light(c) >= from))),
+        }
+    }
 }
 
 /// Mixes two colours as light mixes, which is how PowerPoint does it.
@@ -599,10 +653,26 @@ impl Paint<'_> {
                 pixels,
                 frame,
                 opacity,
+                tiles,
+                changes,
             } => {
-                let u = (x - frame.0) / frame.2.max(1.0e-9) * pixels.width as f64;
-                let v = (y - frame.1) / frame.3.max(1.0e-9) * pixels.height as f64;
-                let mut c = pixels.sample(u, v);
+                let mut u = (x - frame.0) / frame.2.max(1.0e-9);
+                let mut v = (y - frame.1) / frame.3.max(1.0e-9);
+                if let Some((across, down)) = tiles {
+                    let one = |at: f64, mirrored: bool| {
+                        let rest = at.rem_euclid(1.0);
+                        if mirrored && at.floor().rem_euclid(2.0) >= 1.0 {
+                            1.0 - rest
+                        } else {
+                            rest
+                        }
+                    };
+                    (u, v) = (one(u, *across), one(v, *down));
+                }
+                let mut c = pixels.sample(u * pixels.width as f64, v * pixels.height as f64);
+                if c[3] > 0 {
+                    c = changes.iter().fold(c, |c, change| change.of(c));
+                }
                 c[3] = (f64::from(c[3]) * opacity).round() as u8;
                 c
             }

@@ -164,6 +164,36 @@ struct Want {
     grows: bool,
 }
 
+/// What is left of a region beside something that lies in it: the largest
+/// part above, below or to a side. All of it, if too little is left.
+fn beside(region: Rect, taken: Rect, gap: f64) -> Rect {
+    let size = |r: &Rect| r.w.max(0.0) * r.h.max(0.0);
+    if region.overlap(&taken) <= 0.0 {
+        return region;
+    }
+    let parts = [
+        Rect::new(
+            region.x,
+            taken.bottom() + gap,
+            region.w,
+            region.bottom() - taken.bottom() - gap,
+        ),
+        Rect::new(region.x, region.y, region.w, taken.y - gap - region.y),
+        Rect::new(
+            taken.right() + gap,
+            region.y,
+            region.right() - taken.right() - gap,
+            region.h,
+        ),
+        Rect::new(region.x, region.y, taken.x - gap - region.x, region.h),
+    ];
+    parts
+        .into_iter()
+        .filter(|r| size(r) >= size(&region) * 0.3 && r.h >= 100.0 && r.w >= 100.0)
+        .max_by(|a, b| size(a).total_cmp(&size(b)))
+        .unwrap_or(region)
+}
+
 pub(crate) fn rounded(frame: Rect, radius: f64) -> Geometry {
     let short = frame.w.min(frame.h).max(1.0);
     let adj = ((radius / short) * 100_000.0).round().clamp(0.0, 50_000.0) as i64;
@@ -2672,6 +2702,8 @@ impl<'a> Builder<'a> {
                 }
             }
         }
+        let design = design.of_layout(layout);
+        self.design = design;
         let def: &LayoutDef = &design.layouts[layout];
         let ink = def.ink;
         self.ground = match slide.background.as_ref().map(fill_of) {
@@ -2860,6 +2892,13 @@ impl<'a> Builder<'a> {
         // leaves between title and footer.
         let bodies = def.bodies();
         let mut region = bodies.first().map_or(design.content(), |b| b.frame);
+        if bodies.is_empty()
+            && titled
+            && let Some(ShapeKind::Text(t)) = title_def.and(shapes.last()).map(|s| &s.kind)
+        {
+            let words = crate::check::words(&t.text, shapes[shapes.len() - 1].frame, design);
+            region = beside(region, words, design.tokens.gap / 2.0);
+        }
         let style = TextStyle::default();
 
         // A takeaway takes a band at the bottom of the region. It is read

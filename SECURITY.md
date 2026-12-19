@@ -65,7 +65,9 @@ an AI agent that has been taken over.
   outside it and nothing is executed. The width and the pixels of a picture,
   the shapes of a slide, the pixels of pictures in the file, their nesting,
   the characters of a text and the time are limited, and the time is also
-  looked at within a shape, a text and a chart; numbers that make no
+  looked at within a shape, a text and a chart; the layouts of a
+  template are drawn in the same way to check a deck, for 15 seconds at
+  most; numbers that make no
   sense are cut to a range or left out. Tests draw files with values
   damaged at random.
 - No `unsafe` code in Kheru's own crates.

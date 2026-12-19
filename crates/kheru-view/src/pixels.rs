@@ -16,6 +16,8 @@ pub struct Pixels {
     pub width: usize,
     pub height: usize,
     pub data: Vec<[u8; 4]>,
+    /// The size in points it has by itself.
+    pub natural: (f64, f64),
     /// The same at half the size, once it was asked for.
     half: OnceCell<Rc<Self>>,
 }
@@ -154,6 +156,7 @@ impl Pixels {
             width,
             height,
             data,
+            natural: info.size_pt(),
             half: OnceCell::new(),
         })
     }
@@ -184,6 +187,7 @@ impl Pixels {
             width: w,
             height: h,
             data,
+            natural: self.natural,
             half: OnceCell::new(),
         }
     }

@@ -7,6 +7,7 @@
 //!
 //! Files are hostile input: everything that is read and drawn is limited.
 
+mod behind;
 mod canvas;
 mod chart;
 mod custom;
@@ -22,6 +23,8 @@ mod text;
 use std::time::Duration;
 
 use kheru_ooxml::Package;
+
+pub use behind::{Behind, Layouts, Mark, MarkKind};
 
 /// The most pixels of a sheet.
 const MAX_SHEET: usize = 180_000_000;

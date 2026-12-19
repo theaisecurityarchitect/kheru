@@ -10,14 +10,13 @@ use kheru_ooxml::theme::Theme;
 use kheru_ooxml::{Element, Package};
 
 use crate::Limits;
+use crate::behind::{Mark, MarkKind};
 use crate::canvas::{Canvas, Matrix, Outline, Paint, Rgba, Step};
 use crate::custom;
 use crate::math;
 use crate::pixels::Pixels;
 use crate::preset::{self, Part};
-use crate::style::{
-    Effects, EndKind, Fill, Line, Look, fill_of, length, number, picture_fill, share, yes,
-};
+use crate::style::{Effects, EndKind, Fill, Line, Look, fill_of, length, number, share, yes};
 use crate::text::{self, Align, Anchor, Face, OBJECT, Para, Space, Span};
 
 /// How deep groups may lie in each other.
@@ -83,6 +82,19 @@ struct GroupFill {
     m: Matrix,
 }
 
+/// The most shapes of a layout that are remembered.
+const MAX_MARKS: usize = 200;
+
+/// Remembers where the shapes of a layout left something to see.
+#[derive(Default)]
+struct Watch {
+    marks: Vec<Mark>,
+    /// The canvas before the text of the shape at hand was drawn.
+    before_text: Option<Vec<u8>>,
+    /// Whether something in the shape at hand could not be drawn.
+    missing: bool,
+}
+
 /// Everything one slide is drawn with.
 pub struct Page<'d, 'a> {
     pub deck: &'d Deck<'a>,
@@ -90,10 +102,16 @@ pub struct Page<'d, 'a> {
     pub look: Look,
     /// From points to pixels.
     pub zoom: Matrix,
+    /// The background, and the part it is in: shapes may be filled with it.
+    ground: Option<(Fill, String)>,
+    /// The part the theme is in.
+    theme: String,
     number: usize,
     layout: Option<Rc<Element>>,
     master: Option<Rc<Element>>,
     shapes: usize,
+    /// What is remembered about the shapes, if anybody asked for it.
+    watch: Option<Watch>,
     /// How many steps the outlines of formulas may still have.
     formulas: std::cell::Cell<usize>,
 }
@@ -237,6 +255,15 @@ fn placeholder(el: &Element) -> Option<&Element> {
         .child(ns::P, "ph")
 }
 
+/// The name of a shape.
+fn called(el: &Element) -> &str {
+    el.elements()
+        .find(|e| e.local().starts_with("nv"))
+        .and_then(|n| n.child(ns::P, "cNvPr"))
+        .and_then(|c| c.attr("name"))
+        .unwrap_or("")
+}
+
 fn is_hidden(el: &Element) -> bool {
     el.elements()
         .find(|e| e.local().starts_with("nv"))
@@ -307,6 +334,49 @@ impl<'d, 'a> Page<'d, 'a> {
     pub fn draw(deck: &'d Deck<'a>, index: usize, width: usize) -> Result<Self, String> {
         let name = deck.slides.get(index).ok_or("there is no such slide")?;
         let slide = deck.part(name)?;
+        let layout_name = deck
+            .package
+            .targets_by_type(name, rel::SLIDE_LAYOUT)
+            .into_iter()
+            .next()
+            .unwrap_or_default();
+        let page = Self::start(
+            deck,
+            Some((&slide, name.as_str())),
+            &layout_name,
+            None,
+            index,
+            width,
+        )?;
+        deck.forget(name);
+        Ok(page)
+    }
+
+    /// Draws what a layout puts behind every slide, on its own background
+    /// or on a colour instead, and says where its pictures and words are.
+    pub fn behind(
+        deck: &'d Deck<'a>,
+        layout: &str,
+        color: Option<[u8; 3]>,
+        width: usize,
+    ) -> Result<(Self, Vec<Mark>), String> {
+        deck.part(layout)?;
+        let mut page = Self::start(deck, None, layout, Some(color), 0, width)?;
+        let marks = page.watch.take().map(|w| w.marks).unwrap_or_default();
+        Ok((page, marks))
+    }
+
+    /// Draws a slide, or its layout alone. `only` says the latter, and
+    /// which colour is behind it instead of its own background.
+    fn start(
+        deck: &'d Deck<'a>,
+        own: Option<(&Rc<Element>, &str)>,
+        layout_name: &str,
+        only: Option<Option<[u8; 3]>>,
+        index: usize,
+        width: usize,
+    ) -> Result<Self, String> {
+        let (slide, name) = (own.map(|o| o.0), own.map_or("", |o| o.1));
         let next = |from: &str, kind: &str| {
             deck.package
                 .targets_by_type(from, kind)
@@ -314,10 +384,9 @@ impl<'d, 'a> Page<'d, 'a> {
                 .next()
                 .unwrap_or_default()
         };
-        let layout_name = next(name, rel::SLIDE_LAYOUT);
-        let master_name = next(&layout_name, rel::SLIDE_MASTER);
+        let master_name = next(layout_name, rel::SLIDE_MASTER);
         let theme_name = next(&master_name, rel::THEME);
-        let (layout, master) = (deck.part(&layout_name).ok(), deck.part(&master_name).ok());
+        let (layout, master) = (deck.part(layout_name).ok(), deck.part(&master_name).ok());
         let theme = deck.part(&theme_name)?;
         let own_map = |p: &'_ Rc<Element>| {
             p.path(ns::P, &["clrMapOvr"])
@@ -325,7 +394,7 @@ impl<'d, 'a> Page<'d, 'a> {
                 .cloned()
         };
         let maps = [
-            own_map(&slide),
+            slide.and_then(own_map),
             layout.as_ref().and_then(own_map),
             master
                 .as_ref()
@@ -349,21 +418,34 @@ impl<'d, 'a> Page<'d, 'a> {
                 + number(&deck.root, "firstSlideNum")
                     .filter(|n| (0.0..=1.0e6).contains(n))
                     .map_or(1, |n| n as usize),
+            ground: None,
+            theme: theme_name,
             layout: layout.clone(),
             master: master.clone(),
             shapes: 0,
+            watch: only.is_some().then(Watch::default),
             formulas: std::cell::Cell::new(MAX_FORMULAS),
         };
         page.canvas.deadline = Some(deck.deadline);
         // The background: that of the slide, or of what is behind it.
         let sources = [
-            (Some(&slide), name.as_str()),
-            (layout.as_ref(), layout_name.as_str()),
+            (slide, name),
+            (layout.as_ref(), layout_name),
             (master.as_ref(), master_name.as_str()),
         ];
+        let plain = only.flatten();
+        if let Some([r, g, b]) = plain {
+            for p in page.canvas.data.as_chunks_mut::<4>().0 {
+                *p = [r, g, b, 255];
+            }
+            page.ground = Some((Fill::Solid([r, g, b, 255]), String::new()));
+        }
         for (part, at) in sources {
+            if plain.is_some() {
+                break;
+            }
             if let Some(bg) = part.and_then(|p| p.path(ns::P, &["cSld", "bg"])) {
-                page.background(bg, at);
+                page.watched(None, "", |page| page.background(bg, at));
                 break;
             }
         }
@@ -374,20 +456,19 @@ impl<'d, 'a> Page<'d, 'a> {
             scale: (1.0, 1.0),
             shift: (0.0, 0.0),
         };
-        if shows(Some(&slide)) {
+        if shows(slide) {
             if shows(layout.as_ref())
                 && let Some(t) = master.as_ref().and_then(|m| tree(m))
             {
                 page.tree(t, &master_name, all, true);
             }
             if let Some(t) = layout.as_ref().and_then(|l| tree(l)) {
-                page.tree(t, &layout_name, all, true);
+                page.tree(t, layout_name, all, true);
             }
         }
-        if let Some(t) = tree(&slide) {
+        if let Some(t) = slide.and_then(|s| tree(s)) {
             page.tree(t, name, all, false);
         }
-        deck.forget(name);
         if page.canvas.late() {
             page.look
                 .note("drawing took too long; what comes last is missing");
@@ -437,6 +518,79 @@ impl<'d, 'a> Page<'d, 'a> {
         };
         let m = self.zoom;
         self.fill(&Outline::rect(0.0, 0.0, w, h), &m, &fill, frame, source);
+        self.ground = Some((fill, part.to_owned()));
+    }
+
+    /// Draws something and remembers what it changed, if that was asked
+    /// for: where a picture is, where words are, and what is not known
+    /// because it could not be drawn.
+    fn watched(&mut self, kind: Option<MarkKind>, name: &str, draw: impl FnOnce(&mut Self)) {
+        let Some(watch) = &mut self.watch else {
+            return draw(self);
+        };
+        (watch.before_text, watch.missing) = (None, false);
+        let before = self.canvas.data.clone();
+        draw(self);
+        let Some(watch) = &mut self.watch else {
+            return;
+        };
+        let (text, missing) = (watch.before_text.take(), watch.missing);
+        let kinds = if missing {
+            [Some((MarkKind::Unknown, &before)), None]
+        } else {
+            [
+                kind.map(|k| (k, &before)),
+                text.as_ref().map(|t| (MarkKind::Text, t)),
+            ]
+        };
+        for (kind, before) in kinds.into_iter().flatten() {
+            if watch.marks.len() < MAX_MARKS {
+                let by = self.zoom.0;
+                watch.marks.extend(Mark::between(
+                    kind,
+                    name,
+                    before,
+                    &self.canvas.data,
+                    self.canvas.width,
+                    (by[0], by[3]),
+                ));
+            }
+        }
+    }
+
+    /// A group of the layout. A small one with drawn outlines, pictures or
+    /// words is a sign, such as a logo, and counts as one.
+    fn watched_group(&mut self, el: &Element, source: Source, space: Space2) {
+        let Some(known) = self.watch.as_ref().map(|w| w.marks.len()) else {
+            return self.group(el, source, space, 0);
+        };
+        let mut sign = false;
+        el.walk(&mut |e| sign |= matches!(e.local(), "custGeom" | "pic" | "t"));
+        let before = self.canvas.data.clone();
+        self.group(el, source, space, 0);
+        let (w, h) = self.deck.size;
+        let by = self.zoom.0;
+        let Some(watch) = self.watch.as_mut().filter(|_| sign) else {
+            return;
+        };
+        if watch.marks[known..]
+            .iter()
+            .any(|m| m.kind == MarkKind::Unknown)
+        {
+            return;
+        }
+        let whole = Mark::between(
+            MarkKind::Group,
+            called(el),
+            &before,
+            &self.canvas.data,
+            self.canvas.width,
+            (by[0], by[3]),
+        );
+        if let Some(whole) = whole.filter(|m| m.is_small(w, h)) {
+            watch.marks.truncate(known);
+            watch.marks.push(whole);
+        }
     }
 
     /// Whether another shape may be drawn.
@@ -487,9 +641,16 @@ impl<'d, 'a> Page<'d, 'a> {
                     }
                 }
             }
+            "grpSp" if depth == 0 => self.watched_group(el, source, space),
             "grpSp" => self.group(el, source, space, depth),
-            "sp" | "cxnSp" | "pic" if self.count() => self.single(el, source, space),
-            "graphicFrame" if self.count() => self.graphic(el, source, space),
+            "sp" | "cxnSp" | "pic" if self.count() => {
+                let kind = (el.local() == "pic").then_some(MarkKind::Picture);
+                self.watched(kind, called(el), |page| page.single(el, source, space));
+            }
+            "graphicFrame" if self.count() => {
+                let kind = Some(MarkKind::Picture);
+                self.watched(kind, called(el), |page| page.graphic(el, source, space));
+            }
             "contentPart" => self.look.note("ink is not drawn"),
             _ => {}
         }
@@ -625,11 +786,13 @@ impl<'d, 'a> Page<'d, 'a> {
         };
         if el.local() == "pic" {
             let blip = el.child(ns::P, "blipFill");
-            let picture = blip.and_then(picture_fill).unwrap_or_else(|| {
-                self.look
-                    .note("a picture that is not in the file is missing");
-                Fill::None
-            });
+            let picture = blip
+                .and_then(|b| self.look.picture_fill(b, None))
+                .unwrap_or_else(|| {
+                    self.look
+                        .note("a picture that is not in the file is missing");
+                    Fill::None
+                });
             // What is transparent in a picture shows its fill.
             if fill != Fill::None {
                 self.parts(&parts, &m, &fill, None, &Effects::default(), frame, source);
@@ -650,7 +813,32 @@ impl<'d, 'a> Page<'d, 'a> {
         }) {
             self.look.note("shapes in three dimensions are drawn flat");
         }
-        self.parts(&parts, &m, &fill, line.as_ref(), &effects, frame, source);
+        let ground = self
+            .ground
+            .clone()
+            .filter(|_| yes(el, "useBgFill") == Some(true));
+        if let Some((fill, part)) = ground {
+            // A window to the background of the slide.
+            let (w, h) = self.deck.size;
+            let window = GroupFill {
+                fill,
+                frame: Frame {
+                    w,
+                    h,
+                    ..Frame::default()
+                },
+                m: self.zoom,
+            };
+            let source = Source {
+                part: &part,
+                group_fill: Some(&window),
+                ..source
+            };
+            let fill = Fill::Group;
+            self.parts(&parts, &m, &fill, line.as_ref(), &effects, frame, source);
+        } else {
+            self.parts(&parts, &m, &fill, line.as_ref(), &effects, frame, source);
+        }
 
         // The text.
         let Some(body) = el.child(ns::P, "txBody") else {
@@ -715,6 +903,9 @@ impl<'d, 'a> Page<'d, 'a> {
             tm = tm
                 .then_inner(Matrix::shift(w, 0.0))
                 .then_inner(Matrix::scale(-1.0, 1.0));
+        }
+        if let Some(watch) = &mut self.watch {
+            watch.before_text = Some(self.canvas.data.clone());
         }
         self.body(body, &bodies, styles, inner, &tm);
     }
@@ -883,10 +1074,12 @@ impl<'d, 'a> Page<'d, 'a> {
                 crop,
                 inset,
                 opacity,
-                tiled,
-                recoloured,
+                tile,
+                changes,
+                themed,
             } => {
-                let name = self.deck.package.target(source.part, id);
+                let part = if *themed { &self.theme } else { source.part };
+                let name = self.deck.package.target(part, id);
                 let shown = (self.canvas.width * self.canvas.height) as u64;
                 let found = name
                     .ok_or("it is not in the file")
@@ -896,18 +1089,11 @@ impl<'d, 'a> Page<'d, 'a> {
                     Err(why) => {
                         self.look
                             .note(format!("a picture is shown as a grey box: {why}"));
-                        self.canvas
-                            .paint(cover, &Paint::Solid([128, 128, 128, 70]), m);
+                        let grey = self.not_drawn();
+                        self.canvas.paint(cover, &Paint::Solid(grey), m);
                         return;
                     }
                 };
-                if *recoloured {
-                    self.look
-                        .note("a picture is drawn in its own colours, not in changed ones");
-                }
-                if *tiled {
-                    self.look.note("a picture that is repeated is drawn once");
-                }
                 let (cw, ch) = (
                     (1.0 - crop[0] - crop[2]).max(1.0e-3),
                     (1.0 - crop[1] - crop[3]).max(1.0e-3),
@@ -918,7 +1104,20 @@ impl<'d, 'a> Page<'d, 'a> {
                     (1.0 - inset[1] - inset[3]).max(1.0e-3) * h,
                 );
                 let (fw, fh) = (iw / cw, ih / ch);
-                let at = (x - crop[0] * fw, y - crop[1] * fh, fw, fh);
+                let mut at = (x - crop[0] * fw, y - crop[1] * fh, fw, fh);
+                if let Some(t) = tile {
+                    let (tw, th) = (
+                        (pixels.natural.0 * t.scale.0).max(0.1),
+                        (pixels.natural.1 * t.scale.1).max(0.1),
+                    );
+                    at = (
+                        (w - tw) * t.at.0 + t.shift.0,
+                        (h - th) * t.at.1 + t.shift.1,
+                        tw,
+                        th,
+                    );
+                }
+                let (fw, fh) = (at.2, at.3);
                 // A picture shown small is made smaller first, so that no
                 // pixel is passed over.
                 let size = m.size();
@@ -933,6 +1132,8 @@ impl<'d, 'a> Page<'d, 'a> {
                     pixels: &pixels,
                     frame: at,
                     opacity: *opacity,
+                    tiles: tile.map(|t| t.mirror),
+                    changes,
                 };
                 self.canvas.paint(cover, &paint, m);
                 return;
@@ -1602,11 +1803,24 @@ impl<'d, 'a> Page<'d, 'a> {
         true
     }
 
+    /// The colour of a box in place of what is not drawn. Where shapes are
+    /// watched it is one that stands out from everything behind it.
+    fn not_drawn(&mut self) -> Rgba {
+        match &mut self.watch {
+            Some(watch) => {
+                watch.missing = true;
+                [255, 0, 255, 255]
+            }
+            None => [128, 128, 128, 70],
+        }
+    }
+
     /// A box in place of what is not drawn.
     pub fn missing(&mut self, m: &Matrix, w: f64, h: f64, what: &str) {
         self.look.note(format!("{what} is shown as a grey box"));
         let o = Outline::rect(0.0, 0.0, w, h);
-        self.canvas.fill(&o, m, &Paint::Solid([128, 128, 128, 70]));
+        let grey = self.not_drawn();
+        self.canvas.fill(&o, m, &Paint::Solid(grey));
     }
 
     fn table(&mut self, table: &Element, m: &Matrix, source: Source) {

@@ -1136,7 +1136,8 @@ slide. They are for looking a deck over, not a replacement for PowerPoint:
 - A slide is shown as it is when every effect has played, without movement.
 - Pictures that are only an SVG, or EMF and WMF, are grey boxes; so is what
   an object of another program shows. Reflections, bevels and 3-D, shadows
-  of whole groups, bent text, changed colours of pictures, error bars,
+  of whole groups, bent text, artistic effects and some rare changes to
+  the colours of pictures, error bars,
   curved trend lines and data tables of charts are left out.
 
 Where something is not drawn as it would be, a line says so: `note: slide
@@ -1177,7 +1178,11 @@ it. Kheru writes what such a program needs, and says what is missing.
   dictionary. A chart names the language once for all its text. Without
   `lang` nothing is said about the language, and the reader takes its own.
 - **Contrast.** Text that stands out too little from what is behind it
-  gets a warning (4.5 to 1, or 3 to 1 for large text).
+  gets a warning (4.5 to 1, or 3 to 1 for large text). With a template,
+  what its layouts put behind the slides counts too: pictures, gradients,
+  bars. Some templates have colours that are weak by themselves; the
+  warning is then about the template. Text in tables and charts is not
+  looked at.
 
 Checked in the written file and after PowerPoint saved it again. It has not
 been listened to with a screen reader.
@@ -1194,7 +1199,10 @@ warning: /slides/3/content: the text "Our customers tell us that ..." needs 412 
 
 Errors stop the file from being written. Warnings do not: text that does
 not fit, elements that overlap or leave the slide, weak contrast, small
-text, pictures without a description, words that have no effect.
+text, pictures without a description, words that have no effect. With a
+template there is also a warning where something covers a logo or words of
+its layouts. A large picture or a band across the slide counts as
+background, not as a logo.
 
 ## Limits
 

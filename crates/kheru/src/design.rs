@@ -69,6 +69,9 @@ pub struct LayoutDef {
     pub ink: Color,
     /// The part of the file the layout was read from, for templates.
     pub part: Option<String>,
+    /// Which of [`Design::mapped`] its slides have, if the layout uses the
+    /// theme colours in another way than its master, such as light on dark.
+    pub mapped: Option<usize>,
 }
 
 impl LayoutDef {
@@ -158,6 +161,8 @@ pub struct Design {
     /// Which theme colours the master uses for text and backgrounds, where
     /// that differs from the usual: pairs of a slot and what it stands for.
     pub color_map: Vec<(SchemeColor, SchemeColor)>,
+    /// This design with the colour maps some of its layouts have.
+    pub mapped: Vec<Design>,
     /// The shadow an element gets that asks for one, if any.
     pub shadow: Option<Shadow>,
     /// The designs of the further slide masters a template has.
@@ -255,6 +260,7 @@ fn chars(font: FontRef, size: f64, bold: bool, color: Color) -> CharStyle {
         size,
         bold,
         italic: false,
+        outline: None,
         color,
         underline: false,
         strike: false,
@@ -397,6 +403,15 @@ impl Design {
         index
             .checked_sub(1)
             .and_then(|i| self.others.get(i))
+            .unwrap_or(self)
+    }
+
+    /// The design as the slides of a layout have it: some layouts turn the
+    /// colours of their master around.
+    pub fn of_layout(&self, index: usize) -> &Self {
+        self.layouts
+            .get(index)
+            .and_then(|l| self.mapped.get(l.mapped?))
             .unwrap_or(self)
     }
 
@@ -694,6 +709,7 @@ impl Design {
                 footer: true,
                 ink: ink(),
                 part: None,
+                mapped: None,
             }
         };
         let (left, right) = (r(54.0, 124.0, 414.0, 354.0), r(492.0, 124.0, 414.0, 354.0));
@@ -752,6 +768,7 @@ impl Design {
             footer: false,
             ink: ink(),
             part: None,
+            mapped: None,
         });
 
         // Section: the whole slide in the accent colour.
@@ -783,6 +800,7 @@ impl Design {
             footer: false,
             ink: on_panel,
             part: None,
+            mapped: None,
         });
 
         layouts.push(titled(Layout::Text, "Text", "obj", vec![body_ph.clone()]));
@@ -909,6 +927,7 @@ impl Design {
             footer: true,
             ink: ink(),
             part: None,
+            mapped: None,
         });
 
         let object = |kind: PhKind, name: &str| {
@@ -974,6 +993,7 @@ impl Design {
             footer: false,
             ink: on_panel,
             part: None,
+            mapped: None,
         });
 
         layouts.push(LayoutDef {
@@ -986,6 +1006,7 @@ impl Design {
             footer: false,
             ink: ink(),
             part: None,
+            mapped: None,
         });
 
         Self {
@@ -1010,6 +1031,7 @@ impl Design {
             panel: accent,
             on_panel,
             color_map: Vec::new(),
+            mapped: Vec::new(),
             others: Vec::new(),
             place: 1,
             unusable: Vec::new(),

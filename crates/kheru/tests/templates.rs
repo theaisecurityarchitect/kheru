@@ -468,3 +468,269 @@ fn a_list_of_masters_names_masters() {
         assert!(message.contains("not a master"), "{message}");
     }
 }
+
+/// The template with more on its slide master: `shapes` behind its
+/// placeholders, where `LOGO` stands for a picture that is grey in one half
+/// and white in the other.
+fn decorated(shapes: &str) -> Package {
+    let mut pkg = Package::read(&template(), &kheru_ooxml::Limits::default()).unwrap();
+    let logo = "/ppt/media/decor.png";
+    pkg.put(
+        logo,
+        "image/png",
+        kheru_ooxml::image::solid_png(30, 20, [100, 100, 100, 255]),
+    )
+    .unwrap();
+    let master = "/ppt/slideMasters/slideMaster1.xml";
+    let id = pkg.relate(master, ns::rel::IMAGE, logo);
+    change(&mut pkg, master, |xml| {
+        let at = xml.find("<p:sp>").unwrap();
+        let shapes = shapes.replace("LOGO", &id);
+        format!("{}{shapes}{}", &xml[..at], &xml[at..])
+    });
+    pkg
+}
+
+fn change(pkg: &mut Package, name: &str, by: impl Fn(String) -> String) {
+    let kind = pkg.get(name).unwrap().content_type.clone();
+    let xml = by(text(pkg, name));
+    pkg.put_xml(name, &kind, xml).unwrap();
+}
+
+/// A place in points.
+fn at(x: i64, y: i64, w: i64, h: i64) -> String {
+    let [x, y, w, h] = [x, y, w, h].map(|v| v * 12_700);
+    format!(r#"<a:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{w}" cy="{h}"/></a:xfrm>"#)
+}
+
+fn block(name: &str, place: &str, fill: &str) -> String {
+    format!(
+        r#"<p:sp><p:nvSpPr><p:cNvPr id="900" name="{name}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>{place}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>{fill}</p:spPr></p:sp>"#
+    )
+}
+
+fn picture(name: &str, place: &str, changes: &str) -> String {
+    format!(
+        r#"<p:pic><p:nvPicPr><p:cNvPr id="901" name="{name}"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="LOGO">{changes}</a:blip><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>{place}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>"#
+    )
+}
+
+const BLACK: &str = r#"<a:solidFill><a:srgbClr val="000000"/></a:solidFill>"#;
+
+fn found(pkg: &Package, elements: &str) -> Vec<(String, String)> {
+    let json = format!(
+        r#"{{"kheru": 1, "template": "company.pptx", "slides": [
+            {{"title": "T", "bullets": ["One"], "elements": [{elements}]}}]}}"#
+    );
+    let out = render(
+        json.as_bytes(),
+        &with(pkg.write().unwrap()),
+        &Limits::default(),
+    )
+    .unwrap_or_else(|f| panic!("{f}"));
+    out.warnings
+        .into_iter()
+        .map(|w| (w.path, w.message))
+        .collect()
+}
+
+#[test]
+fn text_is_checked_against_the_decoration_of_a_template() {
+    let pkg = decorated(&block("Band", &at(0, 300, 480, 100), BLACK));
+    let text = |x: i64, y: i64, more: &str| {
+        format!(
+            r##"{{"type": "text", "content": "Some words", "x": {x}, "y": {y}, "width": 300, "height": 40{more}}}"##
+        )
+    };
+    let dark = r##", "color": "#000000""##;
+    let over = found(&pkg, &text(100, 330, dark));
+    assert!(
+        over.iter()
+            .any(|(p, m)| p == "/slides/0/elements/0" && m.contains("contrast of 1.0")),
+        "{over:?}"
+    );
+    // Beside the band it can be read, and on the band in white; a frame that
+    // only reaches over it with its empty part is fine.
+    for fine in [
+        text(500, 330, dark),
+        text(100, 330, r##", "color": "#FFFFFF""##),
+        text(100, 330, r##", "color": "#000000", "fill": "#FFFFFF""##),
+        text(100, 265, dark).replace("\"height\": 40", "\"height\": 100"),
+    ] {
+        assert_eq!(found(&pkg, &fine), [], "{fine}");
+    }
+}
+
+#[test]
+fn a_logo_of_a_template_is_not_covered_without_a_word() {
+    let pkg = decorated(&picture("Company logo", &at(800, 420, 90, 60), ""));
+    let box_at = |x: i64| {
+        format!(
+            r##"{{"type": "shape", "shape": "rectangle", "x": {x}, "y": 430, "width": 100, "height": 60, "fill": "#334455", "content": "Box", "color": "#FFFFFF"}}"##
+        )
+    };
+    let over = found(&pkg, &box_at(780));
+    assert!(
+        over.iter()
+            .any(|(p, m)| p == "/slides/0/elements/0"
+                && m.contains("\"Company logo\" of the template")),
+        "{over:?}"
+    );
+    assert_eq!(found(&pkg, &box_at(600)), []);
+    // A picture over the whole slide is a background, not a logo.
+    let pkg = decorated(&picture("Paper", &at(0, 0, 960, 540), ""));
+    assert!(
+        !found(&pkg, &box_at(780))
+            .iter()
+            .any(|(_, m)| m.contains("on top of")),
+    );
+}
+
+#[test]
+fn layouts_that_turn_the_colours_around_are_understood() {
+    let mut pkg = decorated("");
+    // Every layout is light on dark, whatever the master says.
+    let layouts: Vec<String> = pkg
+        .names()
+        .filter(|n| n.starts_with("/ppt/slideLayouts/slideLayout"))
+        .map(str::to_owned)
+        .collect();
+    let turned = r#"<p:clrMapOvr><a:overrideClrMapping bg1="dk1" tx1="lt1" bg2="dk2" tx2="lt2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/></p:clrMapOvr>"#;
+    for name in &layouts {
+        change(&mut pkg, name, |xml| {
+            xml.replace("<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>", turned)
+        });
+        assert!(text(&pkg, name).contains("overrideClrMapping"));
+    }
+    let words = |color: &str| {
+        format!(
+            r##"{{"type": "text", "content": "Some words", "x": 500, "y": 400, "width": 300, "height": 40{color}}}"##
+        )
+    };
+    let usual = found(&pkg, &words(""));
+    assert!(
+        !usual.iter().any(|(p, _)| p == "/slides/0/elements/0"),
+        "{usual:?}"
+    );
+    let black = found(&pkg, &words(r##", "color": "#000000""##));
+    assert!(
+        black
+            .iter()
+            .any(|(p, m)| p == "/slides/0/elements/0" && m.contains("contrast")),
+        "{black:?}"
+    );
+}
+
+#[test]
+fn pictures_of_a_template_show_their_changed_colours() {
+    let two = r#"<a:duotone><a:srgbClr val="000000"/><a:srgbClr val="FF0000"/></a:duotone>"#;
+    let light = r#"<a:lum bright="70000" contrast="-70000"/>"#;
+    let shapes = [
+        picture("Two", &at(0, 0, 100, 100), two),
+        picture("Light", &at(100, 0, 100, 100), light),
+        picture("Grey", &at(200, 0, 100, 100), "<a:grayscl/>"),
+        picture("Black", &at(300, 0, 100, 100), r#"<a:biLevel thresh="50000"/>"#),
+        block(
+            "Window",
+            &at(400, 0, 100, 100),
+            BLACK,
+        )
+        .replace("<p:sp>", r#"<p:sp useBgFill="1">"#),
+        picture("Lost", &at(500, 0, 100, 100), "").replace("LOGO", "rId999"),
+        // Tiles of 22.5 by 15 points, every second one mirrored.
+        block(
+            "Tiles",
+            &at(600, 0, 100, 100),
+            r#"<a:blipFill><a:blip r:embed="LOGO"/><a:tile tx="0" ty="0" sx="100000" sy="100000" flip="xy" algn="ctr"/></a:blipFill>"#,
+        ),
+    ]
+    .concat();
+    let mut pkg = decorated(&shapes);
+    // A background of the theme is a picture that the theme names.
+    let theme = "/ppt/theme/theme1.xml";
+    let id = pkg.relate(theme, ns::rel::IMAGE, "/ppt/media/decor.png");
+    change(&mut pkg, theme, |xml| {
+        let at = xml.find("<a:bgFillStyleLst>").unwrap() + "<a:bgFillStyleLst>".len();
+        format!(
+            r#"{}<a:blipFill><a:blip xmlns:r="{}" r:embed="{id}"><a:duotone><a:srgbClr val="0000FF"/><a:schemeClr val="phClr"/></a:duotone></a:blip><a:stretch/></a:blipFill>{}"#,
+            &xml[..at],
+            ns::R,
+            &xml[at..]
+        )
+    });
+    let master = "/ppt/slideMasters/slideMaster1.xml";
+    change(&mut pkg, master, |xml| {
+        let (a, b) = (
+            xml.find("<p:bg>").unwrap(),
+            xml.find("</p:bg>").unwrap() + "</p:bg>".len(),
+        );
+        format!(
+            r#"{}<p:bg><p:bgRef idx="1001"><a:srgbClr val="FFFFFF"/></p:bgRef></p:bg>{}"#,
+            &xml[..a],
+            &xml[b..]
+        )
+    });
+    let limits = kheru_view::Limits::default();
+    let layouts = kheru_view::Layouts::new(&pkg, &limits).unwrap();
+    let part = pkg
+        .targets_by_type(master, ns::rel::SLIDE_LAYOUT)
+        .into_iter()
+        .find(|p| text(&pkg, p).contains(r#"type="titleOnly""#))
+        .unwrap();
+    let behind = layouts.behind(&part, None, 480).unwrap();
+    // Grey 100 is as bright as 0.392 of white.
+    assert_eq!(behind.at(50.0, 50.0), Some([100, 0, 0]));
+    let lighter = behind.at(150.0, 50.0).unwrap()[0];
+    assert!((214..=222).contains(&lighter), "{lighter}");
+    assert_eq!(behind.at(250.0, 50.0), Some([100; 3]));
+    assert_eq!(behind.at(350.0, 50.0), Some([0; 3]));
+    let ground = behind.at(800.0, 200.0);
+    assert_eq!(ground, Some([100, 100, 255]));
+    assert_eq!(behind.at(450.0, 50.0), ground);
+    assert_eq!(behind.at(650.0, 50.0), Some([100; 3]));
+    // What cannot be drawn has no colour that could be known.
+    assert_eq!(behind.at(550.0, 50.0), None);
+    assert_eq!(behind.at(-1.0, 50.0), None);
+    // Another colour behind it all.
+    let green = layouts.behind(&part, Some([0, 200, 0]), 480).unwrap();
+    assert_eq!(green.at(800.0, 200.0), Some([0, 200, 0]));
+    assert_eq!(green.at(450.0, 50.0), Some([0, 200, 0]));
+}
+
+#[test]
+fn content_keeps_clear_of_a_title_at_the_bottom() {
+    let mut pkg = decorated("");
+    let layouts: Vec<String> = pkg
+        .names()
+        .filter(|n| n.starts_with("/ppt/slideLayouts/slideLayout"))
+        .map(str::to_owned)
+        .collect();
+    for name in &layouts {
+        change(&mut pkg, name, |xml| {
+            if !xml.contains(r#"type="titleOnly""#) {
+                return xml;
+            }
+            let title = xml.find(r#"<p:ph type="title""#).unwrap();
+            let tail = &xml[title..];
+            let props = title + tail.find("<p:spPr").unwrap();
+            let end = props + xml[props..].find('>').unwrap() + 1;
+            let empty = xml[..end].ends_with("/>");
+            let place = at(60, 440, 800, 60);
+            if empty {
+                format!("{}<p:spPr>{place}</p:spPr>{}", &xml[..props], &xml[end..])
+            } else {
+                let close = end + xml[end..].find("</p:spPr>").unwrap();
+                format!("{}{place}{}", &xml[..end], &xml[close..])
+            }
+        });
+    }
+    let json = r#"{"kheru": 1, "template": "company.pptx", "slides": [
+        {"title": "Below", "chart": {"kind": "column", "series": [{"name": "s", "values": [3, 4]}]}}]}"#;
+    let out = render(
+        json.as_bytes(),
+        &with(pkg.write().unwrap()),
+        &Limits::default(),
+    )
+    .unwrap_or_else(|f| panic!("{f}"));
+    assert_eq!(out.warnings, Vec::new());
+}
