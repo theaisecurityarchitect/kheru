@@ -983,6 +983,96 @@ struct Replacing<'c> {
     found: Vec<usize>,
 }
 
+/// Says which texts to replace also stand in speaker notes, where they are
+/// not replaced: somebody who changes a year would not expect the old one
+/// there. Slides for which `done` holds get new notes or are gone.
+fn tell_of_notes(
+    b: &mut Builder<'_>,
+    file: &Template,
+    parts: &[String],
+    origin: &[usize],
+    replacing: &[Option<Replacing<'_>>],
+    target: &[Option<usize>],
+    done: &dyn Fn(usize) -> bool,
+) {
+    let mut still: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
+    // A word of advice is not worth more than this.
+    let mut scan = MAX_SCANNED / 10;
+    for (index, part) in parts.iter().enumerate() {
+        let wanted = |k: usize| {
+            let here = target[k].is_none_or(|i| i == index);
+            replacing[k]
+                .as_ref()
+                .filter(|r| here && !r.pairs.is_empty())
+        };
+        if done(index) || !(0..replacing.len()).any(|k| wanted(k).is_some()) {
+            continue;
+        }
+        for name in file
+            .package
+            .targets_by_type(part, ns::rel::NOTES_SLIDE)
+            .iter()
+            .take(1)
+        {
+            if b.spent() {
+                return;
+            }
+            let Ok(root) = file.package.xml(name, &b.limits.package) else {
+                continue;
+            };
+            let mut lines = Vec::new();
+            paragraphs(&root, &mut lines, 0);
+            for (k, usable) in (0..replacing.len()).filter_map(|k| Some((k, wanted(k)?))) {
+                for (n, (old, _)) in usable.pairs.iter().enumerate() {
+                    let cost: usize = lines.iter().map(|l| l.len() + 1).sum();
+                    let Some(left) = scan.checked_sub(cost as u64) else {
+                        return;
+                    };
+                    scan = left;
+                    if lines.iter().any(|l| l.contains(old)) {
+                        still.entry((k, n)).or_default().push(origin[index]);
+                    }
+                }
+            }
+        }
+    }
+    for ((k, n), slides) in still {
+        let Some(usable) = &replacing[k] else {
+            continue;
+        };
+        let short: String = usable.pairs[n].0.chars().take(60).collect();
+        let first: Vec<String> = slides.iter().take(8).map(usize::to_string).collect();
+        b.warn(
+            &usable.paths[n],
+            format!(
+                "\"{short}\" stays in the speaker notes of slide {}{}",
+                first.join(", "),
+                if slides.len() > first.len() {
+                    " and others"
+                } else {
+                    ""
+                }
+            ),
+            Some("\"replace\" does not reach notes; give a slide new ones with \"notes\""),
+        );
+    }
+}
+
+/// The text of every paragraph.
+fn paragraphs(e: &Element, out: &mut Vec<String>, depth: usize) {
+    if e.is(ns::A, "p") {
+        out.extend(
+            stretches(e)
+                .iter()
+                .map(|runs| stretch_texts(e, runs).concat()),
+        );
+    } else if depth < 300 {
+        for child in e.elements() {
+            paragraphs(child, out, depth + 1);
+        }
+    }
+}
+
 /// What is asked of the placeholders of a slide.
 struct Filling {
     /// Where the first change that asks for it is, if one does.
@@ -2639,6 +2729,9 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
 
     // What was looked for and is nowhere is worth a word.
     if finished {
+        tell_of_notes(b, file, &parts, &origin, &replacing, &target, &|i| {
+            removed.contains(&i) || plan.notes.iter().any(|(part, _)| *part == parts[i])
+        });
         for (k, change) in changes.iter().enumerate() {
             let gone = target[k].is_some_and(|i| removed.contains(&i));
             if change.fill

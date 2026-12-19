@@ -1,0 +1,12 @@
+{
+  "kheru": 1, "theme": "midnight",
+  "slides": [
+    {"layout": "title", "title": "Warmth without gas", "subtitle": "Our heat-pumps for industry"},
+    {"layout": "statement", "title": "Heat is the largest part of the energy a factory buys"},
+    {"title": "One machine replaces the boiler", "bullets": ["It uses waste heat", "It runs on electricity"]},
+    {"title": "More customers every year", "content": [
+      "31 factories run on our heat pumps today.",
+      {"type": "chart", "kind": "line", "alt": "Plants from 2024 to 2026", "categories": ["End of 2024", "End of 2025", "End of 2026"], "series": [{"name": "Running", "values": [12, 20, 31]}]}]},
+    {"title": "Thank you!", "content": "Contact: Ana Example, sales"}
+  ]
+}

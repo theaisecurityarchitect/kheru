@@ -1,0 +1,12 @@
+{
+  "kheru": 1,
+  "slides": [
+    {"title": "Project Atlas: we could start, but we may not yet",
+     "content": "The hall is built and the machines run, but the permit is late by 14 days.",
+     "notes": "Say first what went well."},
+    {"title": "Where Atlas stands",
+     "table": {"header": [["Part", "State"]], "rows": [["Hall", "built"], ["Machines", "in operation"], ["Permit", "expected two weeks later than planned"]]}},
+    {"title": "What the risk is", "bullets": ["Each week without production costs money"]},
+    {"title": "What we need from the board", "bullets": ["A decision on a start in two steps", "A call to the authority"]}
+  ]
+}

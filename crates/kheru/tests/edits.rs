@@ -502,3 +502,29 @@ fn damaged_files_are_refused_or_changed_never_worse() {
     }
     assert!(rendered > 0 && rendered < 200, "{rendered}");
 }
+
+/// Notes are not searched, so what stays there is told, once for each text.
+#[test]
+fn a_text_that_stays_in_the_notes_is_told() {
+    let (_, warnings) = done(r#"{"replace": {"Old": "New", "2025": "2026"}}"#);
+    let told: Vec<&Problem> = warnings
+        .iter()
+        .filter(|w| w.message.contains("stays in the speaker notes of slide 1"))
+        .collect();
+    assert_eq!(told.len(), 1, "{warnings:?}");
+    assert_eq!(told[0].path, "/changes/0/replace/Old");
+    // With new notes, on another slide or without the slide there is nothing to tell.
+    for changes in [
+        r#"{"replace": {"Old": "New"}}, {"slide": 1, "notes": "Fresh"}"#,
+        r#"{"slide": 2, "replace": {"Old": "New"}}"#,
+        r#"{"replace": {"Old": "New"}}, {"slide": 1, "remove": true}"#,
+    ] {
+        let (_, warnings) = done(changes);
+        assert!(
+            warnings
+                .iter()
+                .all(|w| !w.message.contains("speaker notes")),
+            "{changes}: {warnings:?}"
+        );
+    }
+}

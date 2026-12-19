@@ -1,11 +1,88 @@
 {
-  "status": [["\"notes\": \"Thank the team before you talk about the permit.\",", ""], ["ermit", "aper"]],
-  "umsatz": [["[120, 95, 70]", "[120, 70, 95]"], ["\"column\"", "\"bar\""], ["Nord liegt beim Umsatz vor Süd und West", "Umsatz der Regionen"]],
-  "prices": [["\"25 €\"", "\"20 €\""], ["\"by mail\", \"by phone\"", "\"by phone\", \"by mail\""]],
-  "ablauf": [["B[Prüfen] --> C[Versand]", "B[Prüfen]; A --> C[Versand]"], ["\\n B -- etwas fehlt --> A", ""]],
-  "dark": [["midnight", "paper"], ["[12, 20, 31]", "[12, 20, 30]"], ["Thank you", "Contact"]],
-  "formula": [["\\\\sqrt{n}", "n"], ["\"animate\": {\"effect\": \"fade\", \"by\": \"paragraph\"}", "\"name\": \"Points\""]],
-  "data": [["\"people\": 80", "\"people\": 90"], ["in {{ s.name }}", "there"]],
-  "change": [["{\"slide\": 2, \"notes\"", "{\"slide\": 1, \"notes\""], ["{\"replace\": {\"2025\": \"2026\"}},", ""], ["\"A third plant\", ", ""], ["The year 2026 was a good one.", "2026"]],
-  "mend": [["[38, 44]", "[38, 45]"], ["\"Sign\", ", ""], ["paper", "slate"]]
+  "status": [
+    ["\"notes\": \"Thank the team before you talk about the permit.\",", ""],
+    ["ermit", "aper"],
+    ["Two weeks late", "Two months late"],
+    ["but the permit is late by 14 days", "but the permit is late by 14 weeks"],
+    ["The hall is built and the machines run, but the permit is late by 14 days.", "The permit is here and the machines run, but the hall is late by 14 days."],
+    ["The hall is built", "The hall is not built"],
+    ["\"label\": \"Permit\", \"text\": \"Two weeks late\"", "\"label\": \"Machines\", \"text\": \"Two weeks late\""],
+    [",\n    {\"title\": \"What we need from the board\", \"bullets\": [\"A decision on a start in two steps\", \"A call to the authority\"]}", ""]
+  ],
+  "umsatz": [
+    ["[120, 95, 70]", "[120, 70, 95]"],
+    ["\"column\"", "\"bar\""],
+    ["Nord liegt beim Umsatz vor Süd und West", "Umsatz der Regionen"],
+    ["Nord liegt beim Umsatz vor Süd und West", "Süd liegt beim Umsatz vor Nord und West"],
+    ["Die stärkste Region ist Nord", "Süd liegt vorn, Nord ist die schwächste Region"],
+    ["Millionen Euro", "Tausend Euro"],
+    ["\"Region Süd\", \"values\": [95]", "\"Region Süd\", \"values\": [70]"]
+  ],
+  "prices": [
+    ["\"25 €\"", "\"20 €\""],
+    ["\"by mail\", \"by phone\"", "\"by phone\", \"by mail\""],
+    ["\"Basic\", \"Plus\"", "\"Plus\", \"Basic\""],
+    ["\"Price per month\", \"10 €\", \"25 €\"], [\"Users\", \"5\", \"50\"]", "\"Users\", \"10 €\", \"25 €\"], [\"Price per month\", \"5\", \"50\"]"],
+    ["Price per month", "Price per year"],
+    ["\"Plus\", \"25.00\"", "\"Plus\", \"250.00\""],
+    ["50 users", "500 users"],
+    ["Telephone", "E-mail"]
+  ],
+  "ablauf": [
+    ["B[Prüfen] --> C[Versand]", "B[Prüfen]; A --> C[Versand]"],
+    ["\\n B -- etwas fehlt --> A", ""],
+    ["B -- etwas fehlt --> A", "C -- etwas fehlt --> A"],
+    ["B[Prüfen] --> C[Versand]\\n B -- etwas fehlt --> A", "B[Prüfen] -- etwas fehlt --> C[Versand]\\n B --> A"],
+    ["A[Bestellung] --> B[Prüfen] --> C[Versand]", "C[Versand] --> B[Prüfen] --> A[Bestellung]"],
+    ["-- etwas fehlt -->", "-->"],
+    ["\"from\": \"b\", \"to\": \"c\"", "\"from\": \"a\", \"to\": \"c\""],
+    ["\"from\": \"c\", \"to\": \"d\", \"end\": \"arrow\"", "\"from\": \"c\", \"to\": \"d\""],
+    ["\"content\": \"Ja\", \"x\": 700, \"y\": 205, \"width\": 40", "\"content\": \"Nein\", \"x\": 700, \"y\": 205, \"width\": 40"],
+    ["\"shape\": \"a\", \"side\": \"bottom\"", "\"shape\": \"d\", \"side\": \"bottom\""]
+  ],
+  "dark": [
+    ["midnight", "paper"],
+    ["[12, 20, 31]", "[12, 20, 30]"],
+    ["[12, 20, 31]", "[31, 20, 12]"],
+    ["Thank you", "Contact"],
+    ["31 plants run today", "20 plants run today"],
+    ["hello@heat.example", "See you soon"],
+    ["31 plants run today", "31 plants run since 2025"],
+    ["31 factories run on our heat pumps today", "12 factories run on our heat pumps today"]
+  ],
+  "formula": [
+    ["\\\\sqrt{n}", "n"],
+    ["\\\\frac{s}{\\\\sqrt{n}}", "\\\\frac{\\\\sqrt{s}}{n}"],
+    ["\\\\frac{s}{\\\\sqrt{n}}", "\\\\frac{\\\\sqrt{n}}{s}"],
+    ["\\\\frac{s}{\\\\sqrt{n}}", "\\\\sqrt{\\\\frac{s}{n}}"],
+    ["\"animate\": {\"effect\": \"fade\", \"by\": \"paragraph\"}", "\"name\": \"Points\""],
+    ["\"animate\": {\"effect\": \"fade\", \"by\": \"paragraph\"}", "\"animate\": {\"effect\": \"fade\"}"],
+    ["{\\\\sigma}{\\\\sqrt{n}}", "{n}{\\\\sqrt{\\\\sigma}}"]
+  ],
+  "data": [
+    ["\"people\": 80", "\"people\": 90"],
+    ["in {{ s.name }}", "there"],
+    ["\"Berlin\", \"people\": 120}, {\"name\": \"Madrid\", \"people\": 80}", "\"Berlin\", \"people\": 80}, {\"name\": \"Madrid\", \"people\": 120}"],
+    ["people", "machines"],
+    ["45 colleagues", "120 colleagues"],
+    ["\"title\": \"Oslo\"", "\"title\": \"Madrid\""]
+  ],
+  "change": [
+    ["{\"slide\": 2, \"notes\"", "{\"slide\": 1, \"notes\""],
+    ["{\"replace\": {\"2025\": \"2026\"}},", ""],
+    ["\"A third plant\", ", ""],
+    ["The year 2026 was a good one.", "2026"],
+    ["\"More people\"]", "\"More people\", \"Less gas\"]"],
+    ["Outlook for the next year", "Outlook for the next year 2026"],
+    ["{\"replace\": {\"2025\": \"2026\"}},", "{\"replace\": {\"2025\": \"2026\", \"Graz\": \"Linz\"}},"]
+  ],
+  "mend": [
+    ["[38, 44]", "[38, 45]"],
+    ["\"Sign\", ", ""],
+    ["paper", "slate"],
+    ["\"Sign\", \"Build\"", "\"Build\", \"Sign\""],
+    ["\"kind\": \"bar\"", "\"kind\": \"line\""],
+    ["[40, 45]", "[38, 44]"],
+    ["Two steps are left", "Three steps are left"]
+  ]
 }

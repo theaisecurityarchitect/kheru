@@ -1,0 +1,9 @@
+{
+  "kheru": 1,
+  "slides": [
+    {"layout": "title", "title": "Where we work", "subtitle": "Berlin, Madrid and Oslo"},
+    {"title": "Berlin", "content": "Here we have 120 colleagues."},
+    {"title": "Madrid", "content": "Here we have 80 colleagues."},
+    {"title": "Oslo", "content": "Here we have 45 colleagues."}
+  ]
+}

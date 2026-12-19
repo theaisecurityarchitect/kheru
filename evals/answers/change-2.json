@@ -1,0 +1,8 @@
+{
+  "kheru": 1, "edit": "report.pptx",
+  "changes": [
+    {"add": {"title": "Outlook for the next year", "content": {"type": "list", "items": ["We build in Linz", "We hire ten people"]}}},
+    {"replace": {"in 2025": "in 2026", "Report 2025": "Report 2026", "March 2025": "March 2026"}},
+    {"slide": 2, "notes": ["The year 2026 was a good one."]}
+  ]
+}

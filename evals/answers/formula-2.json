@@ -1,0 +1,10 @@
+{
+  "kheru": 1,
+  "slides": [
+    {"title": "The standard error of a mean", "layout": "title_only", "elements": [
+      {"type": "equation", "tex": "\\mathrm{SE} = \\frac{\\sigma}{\\sqrt{n}}", "x": 280, "y": 150, "width": 400, "height": 120},
+      {"type": "text", "content": "σ is the standard deviation.", "x": 100, "y": 320, "width": 700, "height": 40, "animate": "appear"},
+      {"type": "text", "content": "n is the number of samples.", "x": 100, "y": 380, "width": 700, "height": 40, "animate": "appear"}
+    ]}
+  ]
+}

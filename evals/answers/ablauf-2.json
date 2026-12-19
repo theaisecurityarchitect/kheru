@@ -1,0 +1,17 @@
+{
+  "kheru": 1, "lang": "de-DE",
+  "slides": [
+    {"layout": "title_only", "title": "So läuft ein Auftrag", "elements": [
+      {"type": "shape", "shape": "rounded", "name": "a", "content": "Bestellung", "x": 60, "y": 200, "width": 150, "height": 70},
+      {"type": "shape", "shape": "rect", "name": "b", "content": "Prüfen", "x": 290, "y": 200, "width": 150, "height": 70},
+      {"type": "shape", "shape": "diamond", "name": "c", "content": "Komplett?", "x": 510, "y": 180, "width": 170, "height": 110},
+      {"type": "shape", "shape": "rounded", "name": "d", "content": "Versand", "x": 760, "y": 200, "width": 140, "height": 70},
+      {"type": "line", "from": "a", "to": "b", "end": "arrow"},
+      {"type": "line", "from": "b", "to": "c", "end": "arrow"},
+      {"type": "line", "from": "c", "to": "d", "end": "arrow"},
+      {"type": "text", "content": "Ja", "x": 700, "y": 205, "width": 40, "height": 24},
+      {"type": "line", "from": {"shape": "c", "side": "bottom"}, "to": {"shape": "a", "side": "bottom"}, "route": "elbow", "end": "triangle"},
+      {"type": "text", "content": "Nein, etwas fehlt", "x": 300, "y": 330, "width": 160, "height": 24}
+    ]}
+  ]
+}

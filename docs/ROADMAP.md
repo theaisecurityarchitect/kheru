@@ -13,7 +13,7 @@ brackets say how far an open item is.
 - [x] The same input gives the same bytes
 - [x] Help for models that write the JSON: the schema and an example of one part, messages that name what there is
 - [ ] Tried with a small model
-      (done: nine tasks in plain words with fixed checks and one way to solve each, `evals/`. Open: letting a model do them)
+      (done: nine tasks in plain words with checks of what the slides say, two ways to solve each and many ways to fail, `evals/`. Open: letting a model do them)
 - [ ] Files open without a repair message in PowerPoint, LibreOffice and Keynote
       (done: the examples open in PowerPoint for Mac, checked by hand with `tools/powerpoint.sh`, and in LibreOffice 26.8, checked with `tools/libreoffice.sh`; what looks different there is listed in [FORMAT.md](FORMAT.md#in-libreoffice). Open: Keynote, which is not installed here; a check that runs by itself)
 - [x] Crate `kheru-ooxml`, shared with Hieratic: ZIP container, relationships, content types, themes, drawings, charts

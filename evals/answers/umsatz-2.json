@@ -1,0 +1,7 @@
+{
+  "kheru": 1, "lang": "de-DE",
+  "slides": [
+    {"title": "Die stärkste Region ist Nord", "content": ["Umsatz in Mio. €", {"type": "chart", "kind": "column", "categories": ["Umsatz"], "alt": "Umsatz der drei Regionen", "labels": true,
+       "series": [{"name": "Region West", "values": [70]}, {"name": "Region Süd", "values": [95]}, {"name": "Region Nord", "values": [120]}]}]}
+  ]
+}

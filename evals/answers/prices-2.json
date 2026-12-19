@@ -1,0 +1,8 @@
+{
+  "kheru": 1,
+  "slides": [
+    {"title": "Two offers for small and large teams",
+     "content": {"type": "table", "header": [["Offer", "Euros per month", "Up to", "Support"]],
+               "rows": [["Plus", "25.00", "50 users", "Telephone"], ["Basic", "10.00", "5 users", "E-mail"]]}}
+  ]
+}

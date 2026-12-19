@@ -4,6 +4,7 @@
   "changes": [
     {"replace": {"2025": "2026"}},
     {"slide": 1, "title": "Annual report"},
+    {"slide": 2, "notes": "Say what was new in 2026."},
     {"after": 1, "add": {"title": "What has changed since last year", "bullets": ["A new plant", "Two new products"]}}
   ]
 }
