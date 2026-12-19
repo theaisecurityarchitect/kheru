@@ -28,8 +28,14 @@ pub const MIN_SCALE: f64 = 0.6;
 
 /// Builds the scene of a presentation.
 pub struct Builder<'a> {
-    /// The design in use.
+    /// The design in use: that of the slide being laid out.
     pub design: &'a Design,
+    /// The design of the presentation, with those of all slide masters.
+    main: &'a Design,
+    /// The slide master of the slide being laid out, by its number.
+    pub(crate) master: usize,
+    /// The slide master of slides that name none.
+    usual: usize,
     /// The fonts of the theme.
     pub fonts: Fonts,
     /// The files handed over by the caller.
@@ -90,8 +96,9 @@ pub struct Builder<'a> {
     pub(crate) drawn_shapes: usize,
     /// The nodes of all diagrams so far.
     pub(crate) diagram_nodes: u32,
-    /// Diagrams that are drawn, by their source and the colour of text.
-    pub(crate) diagrams: BTreeMap<(String, [u8; 3]), std::sync::Arc<iteru::Scene>>,
+    /// Diagrams that are drawn, by their source, the colour of text and the
+    /// slide master.
+    pub(crate) diagrams: BTreeMap<(String, [u8; 3], usize), std::sync::Arc<iteru::Scene>>,
     /// On the slide being laid out: the names that stand for an element of
     /// several shapes, of which only the first carries the name.
     pub(crate) composed: Vec<String>,
@@ -335,6 +342,9 @@ impl<'a> Builder<'a> {
     pub fn new(design: &'a Design, doc: &Document, assets: &'a Assets, limits: &'a Limits) -> Self {
         let mut builder = Self {
             design,
+            main: design,
+            master: 0,
+            usual: 0,
             fonts: design.fonts(),
             assets,
             limits,
@@ -385,6 +395,9 @@ impl<'a> Builder<'a> {
             ground: None,
             slide_path: None,
         };
+        if let Some(name) = &doc.master {
+            builder.usual = builder.master_named(name, "/master");
+        }
         // Looked at once, not for every slide that uses it.
         if let Some(t) = &doc.transition {
             builder.transition = builder.transition(t, "/transition");
@@ -2381,6 +2394,36 @@ impl<'a> Builder<'a> {
         })
     }
 
+    /// The slide master with this name or number; the first one if there is
+    /// none, which is an error.
+    fn master_named(&mut self, name: &str, path: &str) -> usize {
+        let wanted = name.trim().to_lowercase();
+        let masters: Vec<&Design> = self.main.masters().collect();
+        let found = masters
+            .iter()
+            .position(|d| d.name.trim().to_lowercase() == wanted)
+            .or_else(|| {
+                let n = wanted.parse::<usize>().ok()?.checked_sub(1)?;
+                (n < masters.len()).then_some(n)
+            });
+        if let Some(found) = found {
+            return found;
+        }
+        let names: Vec<String> = masters
+            .iter()
+            .zip(1..)
+            .take(30)
+            .map(|(d, i)| format!("{i} \"{}\"", d.name.chars().take(60).collect::<String>()))
+            .collect();
+        let short: String = name.chars().take(80).collect();
+        self.error(
+            path,
+            format!("there is no slide master named \"{short}\""),
+            Some(&format!("there is: {}", names.join(", "))),
+        );
+        0
+    }
+
     /// Lays out one slide.
     pub fn slide(
         &mut self,
@@ -2395,15 +2438,33 @@ impl<'a> Builder<'a> {
         self.current = index;
         self.drawn_shapes = 0;
         let mut kind = Self::infer(slide, index);
-        let design = self.design;
-        let mut layout = design.layout(kind);
-        if let Some(name) = slide.layout_name.as_deref().map(str::trim) {
-            let wanted = name.to_lowercase();
-            match design
-                .layouts
+        let mut master = match &slide.master {
+            Some(name) => self.master_named(name, &format!("{path}/master")),
+            None => self.usual,
+        };
+        let layout_name = slide.layout_name.as_deref().map(str::trim);
+        let wanted = layout_name.map(str::to_lowercase).unwrap_or_default();
+        let named = |d: &Design| {
+            d.layouts
                 .iter()
                 .position(|l| l.name.trim().to_lowercase() == wanted)
-            {
+        };
+        // A layout is looked for in the other masters too, unless the slide
+        // says which one it is in.
+        if layout_name.is_some()
+            && slide.master.is_none()
+            && named(self.main.master(master)).is_none()
+            && let Some(other) = self.main.masters().position(|d| named(d).is_some())
+        {
+            master = other;
+        }
+        let design = self.main.master(master);
+        self.design = design;
+        self.master = master;
+        self.fonts = design.fonts();
+        let mut layout = design.layout(kind);
+        if let Some(name) = layout_name {
+            match named(design) {
                 Some(found) => {
                     layout = found;
                     // The layout says what the slide is for, unless the
@@ -2413,7 +2474,13 @@ impl<'a> Builder<'a> {
                     }
                 }
                 None => {
-                    let names: Vec<&str> = design.layouts.iter().map(|l| l.name.as_str()).collect();
+                    let names: Vec<&str> = self
+                        .main
+                        .masters()
+                        .filter(|d| slide.master.is_none() || std::ptr::eq(*d, design))
+                        .flat_map(|d| &d.layouts)
+                        .map(|l| l.name.as_str())
+                        .collect();
                     let hint = crate::decode::closest(name, names.iter().copied()).map_or_else(
                         || {
                             format!(
@@ -3213,6 +3280,7 @@ impl<'a> Builder<'a> {
         };
 
         SceneSlide {
+            master,
             layout,
             shapes,
             notes,

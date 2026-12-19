@@ -1955,6 +1955,9 @@ object! {
         /// The name of a layout of the template to use for this slide,
         /// instead of the one Kheru would pick. Only with a template.
         pub layout_name: Option<String>,
+        /// The slide master of the template this slide uses, by the name of
+        /// its theme or by its number. Only with a template that has several.
+        pub master: Option<String>,
     }
 }
 
@@ -2434,6 +2437,10 @@ object! {
         /// The name of a PPTX or POTX among the files handed over whose
         /// layouts, colours and fonts are used instead of a built-in theme.
         pub template: Option<String>,
+        /// The slide master of the template, or of the file that is changed,
+        /// that slides use which name none: the name of its theme or its
+        /// number. The first one by default.
+        pub master: Option<String>,
         /// The line at the bottom of the slides.
         pub footer: Footer,
         /// What happens when text does not fit its box, unless a box says otherwise.

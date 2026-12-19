@@ -646,7 +646,7 @@ fn lay_out_raw(
         if late() {
             return Err(too_late());
         }
-        check::slide(&design, slide, &mut warnings);
+        check::slide(design.master(slide.master), slide, &mut warnings);
     }
     check::close(&mut warnings);
     for w in &mut warnings {

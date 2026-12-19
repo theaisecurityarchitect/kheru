@@ -438,8 +438,10 @@ struct Writer<'a> {
     /// The part of each picture, once it is used.
     media_parts: Vec<Option<String>>,
     clip_parts: Vec<Option<String>>,
-    /// The part of each layout of the design.
-    layout_parts: Vec<String>,
+    /// The part of each layout of each slide master.
+    layout_parts: Vec<Vec<String>>,
+    /// The design of the slide being written.
+    design: &'a Design,
     /// The part of the notes master.
     notes_master: String,
     /// The part of every slide of the finished file, in order.
@@ -683,7 +685,7 @@ impl Writer<'_> {
     /// Whether the effects are just the shadow of the theme this file carries.
     /// Then the shape refers to it and follows when the theme is changed.
     fn themed(&self, effects: Option<&Effects>) -> bool {
-        match (effects, self.scene.design.theme.shadow) {
+        match (effects, self.design.theme.shadow) {
             (Some(e), Some(theme)) => {
                 *e == Effects {
                     shadow: Some(theme),
@@ -781,7 +783,7 @@ impl Writer<'_> {
         .write(w, "p:blipFill");
         let geometry = match p.mask {
             Mask::None => Geometry::rect(),
-            Mask::Rounded => crate::layout::rounded(shape.frame, self.scene.design.tokens.radius),
+            Mask::Rounded => crate::layout::rounded(shape.frame, self.design.tokens.radius),
             Mask::Circle => Geometry::Preset("ellipse", Vec::new()),
         };
         let themed = self.themed(p.effects.as_ref());
@@ -1183,11 +1185,12 @@ impl Writer<'_> {
         has_notes_master: bool,
     ) -> Result<(), Error> {
         let part = self.slide_parts[index].clone();
+        self.design = self.scene.design.master(slide.master);
         // The layout comes first, so that it is the slide's first relationship.
         self.pkg.relate(
             &part,
             ns::rel::SLIDE_LAYOUT,
-            &self.layout_parts[slide.layout].clone(),
+            &self.layout_parts[slide.master][slide.layout].clone(),
         );
         let mut w = open_root("p:sld");
         if slide.hidden {
@@ -1723,7 +1726,8 @@ pub fn write(scene: &Scene, package: Option<Package>) -> Result<Vec<u8>, Error> 
         pkg: Package::new(),
         media_parts: vec![None; scene.media.len()],
         clip_parts: vec![None; scene.clips.len()],
-        layout_parts: (0..scene.design.layouts.len()).map(layout_name).collect(),
+        layout_parts: vec![(0..scene.design.layouts.len()).map(layout_name).collect()],
+        design: scene.design,
         notes_master: NOTES_MASTER.to_owned(),
         slide_parts: (0..scene.slides.len()).map(slide_name).collect(),
         fresh: true,
@@ -2225,12 +2229,16 @@ fn write_into(
         });
     }
 
-    let layout_parts: Vec<String> = scene
+    let layout_parts: Vec<Vec<String>> = scene
         .design
-        .layouts
-        .iter()
-        .enumerate()
-        .map(|(i, l)| l.part.clone().unwrap_or_else(|| layout_name(i)))
+        .masters()
+        .map(|d| {
+            d.layouts
+                .iter()
+                .enumerate()
+                .map(|(i, l)| l.part.clone().unwrap_or_else(|| layout_name(i)))
+                .collect()
+        })
         .collect();
     let new_notes = scene.plan.is_some_and(|p| !p.notes.is_empty());
     let has_notes = new_notes
@@ -2294,6 +2302,7 @@ fn write_into(
         },
         clip_parts: vec![None; scene.clips.len()],
         layout_parts,
+        design: scene.design,
         slide_parts,
         fresh: false,
         authors,

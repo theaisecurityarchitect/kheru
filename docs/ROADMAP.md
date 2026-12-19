@@ -53,7 +53,7 @@ brackets say how far an open item is.
 
 ## 5. Templates and existing files
 - [x] Start from a given PPTX or POTX and use its layouts, colours and fonts
-      (checked by hand with three templates made by PowerPoint for Mac, as .pptx and .potx. Not yet: several masters in one template, the first is used; decoration of the template is not known to the overlap and contrast checks)
+      (checked by hand with three templates made by PowerPoint for Mac, as .pptx and .potx. A template may have several masters, each slide chooses; looked at in PowerPoint. Not yet: decoration of the template is not known to the overlap and contrast checks)
 - [x] Fill placeholders, repeat slides over supplied data, within limits
       (`data`, `let`, `each`, `if`, components, formats by language, data from outside with `--data`; in a file that is changed, `fill` fills placeholders in the text of its slides. Looked at in PowerPoint with `examples/regions.json`. A slide of an existing file is repeated with `copy`, each with its own charts and notes)
 - [x] Change an existing PPTX by JSON instructions and leave everything else in it untouched

@@ -310,3 +310,108 @@ fn macros_of_a_template_are_not_carried_over() {
     let after = sound(&out.pptx);
     assert!(!after.contains("/ppt/vbaProject.bin"));
 }
+
+/// Two presentations of Kheru in one file: the slide master of the second
+/// stands behind that of the first.
+fn two_masters() -> Vec<u8> {
+    let one = |theme: &str| {
+        let json = format!(
+            r#"{{"kheru": 1, "theme": "{theme}", "slides": [{{"title": "Old {theme}"}}]}}"#
+        );
+        let out = render(json.as_bytes(), &Assets::new(), &Limits::default()).unwrap();
+        Package::read(&out.pptx, &kheru_ooxml::Limits::default()).unwrap()
+    };
+    let (mut first, second) = (one("forest"), one("midnight"));
+    let moved = |name: &str| {
+        let dot = name.rfind('.').unwrap();
+        format!("{}_b{}", &name[..dot], &name[dot..])
+    };
+    let theirs: Vec<&str> = second
+        .names()
+        .filter(|n| {
+            n.starts_with("/ppt/slideMasters/")
+                || n.starts_with("/ppt/slideLayouts/")
+                || *n == "/ppt/theme/theme1.xml"
+        })
+        .collect();
+    for name in &theirs {
+        let kind = &second.get(name).unwrap().content_type;
+        let mut xml = text(&second, name);
+        // The numbers of masters and layouts are counted through.
+        for id in 2_147_483_648_u64..2_147_483_700 {
+            xml = xml.replace(&format!("id=\"{id}\""), &format!("id=\"{}\"", id + 1000));
+        }
+        first.put_xml(&moved(name), kind, xml).unwrap();
+        for rel in second.rels(name).into_iter().flat_map(|r| r.iter()) {
+            let target = moved(&second.target(name, &rel.id).unwrap());
+            let id = first.relate(&moved(name), &rel.rel_type, &target);
+            assert_eq!(id, rel.id);
+        }
+    }
+    let pres = "/ppt/presentation.xml";
+    let id = first.relate(
+        pres,
+        ns::rel::SLIDE_MASTER,
+        "/ppt/slideMasters/slideMaster1_b.xml",
+    );
+    let kind = first.get(pres).unwrap().content_type.clone();
+    let xml = text(&first, pres).replace(
+        "</p:sldMasterIdLst>",
+        &format!("<p:sldMasterId id=\"2147484900\" r:id=\"{id}\"/></p:sldMasterIdLst>"),
+    );
+    first.put_xml(pres, &kind, xml).unwrap();
+    first.write().unwrap()
+}
+
+#[test]
+fn every_master_of_a_template_can_be_used() {
+    let file = two_masters();
+    let masters = |json: &str| -> Vec<bool> {
+        let out = render(json.as_bytes(), &with(file.clone()), &Limits::default())
+            .unwrap_or_else(|f| panic!("{f}"));
+        let pkg = sound(&out.pptx);
+        assert_eq!(count(&pkg, "/ppt/slideMasters/"), 2);
+        // Whether a slide uses a layout of the second master.
+        (1..=out.slides)
+            .map(|i| {
+                let slide = format!("/ppt/slides/slide{i}.xml");
+                pkg.targets_by_type(&slide, ns::rel::SLIDE_LAYOUT)[0].contains("_b.")
+            })
+            .collect()
+    };
+    let names: Vec<String> = {
+        let pkg = Package::read(&file, &kheru_ooxml::Limits::default()).unwrap();
+        ["theme1", "theme1_b"]
+            .map(|t| {
+                let xml = text(&pkg, &format!("/ppt/theme/{t}.xml"));
+                let at = xml.find(" name=\"").unwrap() + 7;
+                xml[at..].split('"').next().unwrap().to_owned()
+            })
+            .into()
+    };
+    assert_ne!(names[0], names[1]);
+    let json = format!(
+        r#"{{"kheru": 1, "template": "company.pptx", "slides": [
+            {{"title": "a"}}, {{"title": "b", "master": "{}"}}, {{"title": "c", "master": "2", "bullets": ["x"]}},
+            {{"title": "d"}}]}}"#,
+        names[1]
+    );
+    assert_eq!(masters(&json), [false, true, true, false]);
+    let json = r#"{"kheru": 1, "template": "company.pptx", "master": "2", "slides": [
+        {"title": "a"}, {"title": "b", "master": "1"}]}"#;
+    assert_eq!(masters(json), [true, false]);
+    let json =
+        r#"{"kheru": 1, "template": "company.pptx", "slides": [{"title": "a", "master": "Nope"}]}"#;
+    let failure = render(json.as_bytes(), &with(file.clone()), &Limits::default()).unwrap_err();
+    assert_eq!(failure.problems[0].path, "/slides/0/master");
+    assert!(
+        failure.problems[0]
+            .hint
+            .as_deref()
+            .is_some_and(|h| h.contains(&names[1])),
+        "{failure}"
+    );
+    if let Ok(dir) = std::env::var("KHERU_KEEP") {
+        std::fs::write(format!("{dir}/two.pptx"), file).unwrap();
+    }
+}

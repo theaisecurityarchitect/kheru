@@ -21,6 +21,8 @@ use crate::text::{CharStyle, FontRef, LevelStyle, Marker, ParaStyle};
 
 /// The most layouts read from a template.
 pub const MAX_LAYOUTS: usize = 200;
+/// The most slide masters of a template.
+const MAX_MASTERS: usize = 50;
 /// The most placeholders one master or layout may hold.
 pub const MAX_PLACEHOLDERS: usize = 100;
 /// The most slides a file that is read may hold.
@@ -686,82 +688,35 @@ fn strip_svg(el: &mut Element, bad: &std::collections::HashSet<&str>, depth: usi
     count
 }
 
-/// Reads a template, or a file that is to be changed: then `keep_slides`
-/// says that its slides stay, and they are looked at as closely as the
-/// rest. Problems are reported under `/template`.
-pub fn read(
-    bytes: &[u8],
+/// Reads a part of the file as XML.
+fn xml(package: &Package, name: &str, limits: &PackageLimits) -> Result<Element, Problem> {
+    package.xml(name, limits).map_err(|e| {
+        let name: String = name.chars().take(120).collect();
+        problem(format!("{name} cannot be read: {e}"))
+    })
+}
+
+fn fail(what: &str) -> Problem {
+    problem(format!("the template has no {what}"))
+}
+
+fn too_late() -> Problem {
+    problem("reading the template took too long")
+}
+
+/// Reads the design of one slide master with its layouts. `layouts` counts
+/// the layouts of all masters.
+fn master_design(
+    package: &Package,
+    master_name: &str,
+    size: SlideSize,
     limits: &PackageLimits,
-    keep_slides: bool,
+    layouts: &mut usize,
     deadline: Option<std::time::Instant>,
-) -> Result<Template, Problem> {
-    let late = || deadline.is_some_and(|d| std::time::Instant::now() >= d);
-    let too_late = || problem("reading the template took too long");
-    if office_lock::is_locked(bytes) {
-        return Err(
-            problem("the file is protected with a password")
-                .hint("hand it over opened: \"kheru render\" takes --password-file, and the crate office-lock opens it for a library"),
-        );
-    }
-    let mut package = Package::read(bytes, limits).map_err(|e| {
-        problem(format!(
-            "the template is not a presentation that can be read: {e}"
-        ))
-        .hint("use a .pptx or .potx file saved by PowerPoint")
-    })?;
-    let fail = |what: &str| problem(format!("the template has no {what}"));
-    let presentation = package
-        .targets_by_type(ROOT, ns::rel::OFFICE_DOCUMENT)
-        .into_iter()
-        .next()
-        .ok_or_else(|| fail("presentation part"))?;
-    fn xml(package: &Package, name: &str, limits: &PackageLimits) -> Result<Element, Problem> {
-        package.xml(name, limits).map_err(|e| {
-            let name: String = name.chars().take(120).collect();
-            problem(format!("{name} cannot be read: {e}"))
-        })
-    }
-    let pres = xml(&package, &presentation, limits)?;
-    if !pres.is(ns::P, "presentation") {
-        return Err(
-            problem("the template is not a PowerPoint file").hint("use a .pptx or .potx file")
-        );
-    }
-
-    // Anything the file would fetch from elsewhere when opened is refused:
-    // a presentation made from a template must not call out.
-    let names: Vec<String> = package.names().map(str::to_owned).collect();
-    for source in names.iter().map(String::as_str).chain([ROOT]) {
-        if let Some(rels) = package.rels(source)
-            && let Some(rel) = rels
-                .iter()
-                .find(|r| r.external && r.rel_type != ns::rel::HYPERLINK)
-        {
-            let target: String = rel.target.chars().take(60).collect();
-            return Err(problem(format!(
-                "the template refers to a file outside itself (\"{target}\")"
-            ))
-            .hint("embed linked pictures and media in the template, then save it again"));
-        }
-    }
-
-    let size = pres
-        .child(ns::P, "sldSz")
-        .and_then(|s| Some((pt(s, "cx")?, pt(s, "cy")?)))
-        .filter(|(w, h)| (72.0..=4032.0).contains(w) && (72.0..=4032.0).contains(h))
-        .map(|(width, height)| SlideSize { width, height })
-        .ok_or_else(|| fail("usable slide size"))?;
-
-    let master_id = pres
-        .path(ns::P, &["sldMasterIdLst", "sldMasterId"])
-        .and_then(|m| m.attr_ns(ns::R, "id"))
-        .ok_or_else(|| fail("slide master"))?;
-    let master_name = package
-        .target(&presentation, master_id)
-        .ok_or_else(|| fail("slide master"))?;
-    let master_xml = xml(&package, &master_name, limits)?;
+) -> Result<Design, Problem> {
+    let master_xml = xml(package, master_name, limits)?;
     let theme_name = package
-        .targets_by_type(&master_name, ns::rel::THEME)
+        .targets_by_type(master_name, ns::rel::THEME)
         .into_iter()
         .next()
         .ok_or_else(|| fail("theme"))?;
@@ -823,7 +778,8 @@ pub fn read(
     if layout_ids.is_empty() {
         return Err(fail("layouts"));
     }
-    if layout_ids.len() > MAX_LAYOUTS {
+    *layouts += layout_ids.len();
+    if *layouts > MAX_LAYOUTS {
         return Err(problem(format!(
             "the template has more than {MAX_LAYOUTS} layouts"
         )));
@@ -888,6 +844,7 @@ pub fn read(
         panel: Color::scheme(SchemeColor::Accent(1)),
         on_panel: Color::rgb(255, 255, 255),
         color_map,
+        others: Vec::new(),
         // The effects of the template are its own and are not read.
         shadow: Some(Shadow::soft()),
         theme,
@@ -914,13 +871,13 @@ pub fn read(
     };
 
     for id in layout_ids {
-        let Some(name) = package.target(&master_name, id) else {
+        let Some(name) = package.target(master_name, id) else {
             continue;
         };
-        if late() {
+        if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
             return Err(too_late());
         }
-        let root = xml(&package, &name, limits)?;
+        let root = xml(package, &name, limits)?;
         if !root.is(ns::P, "sldLayout") {
             continue;
         }
@@ -969,6 +926,96 @@ pub fn read(
     if design.layouts.is_empty() {
         return Err(fail("layouts"));
     }
+    Ok(design)
+}
+
+/// Reads a template, or a file that is to be changed: then `keep_slides`
+/// says that its slides stay, and they are looked at as closely as the
+/// rest. Problems are reported under `/template`.
+pub fn read(
+    bytes: &[u8],
+    limits: &PackageLimits,
+    keep_slides: bool,
+    deadline: Option<std::time::Instant>,
+) -> Result<Template, Problem> {
+    let late = || deadline.is_some_and(|d| std::time::Instant::now() >= d);
+    if office_lock::is_locked(bytes) {
+        return Err(
+            problem("the file is protected with a password")
+                .hint("hand it over opened: \"kheru render\" takes --password-file, and the crate office-lock opens it for a library"),
+        );
+    }
+    let mut package = Package::read(bytes, limits).map_err(|e| {
+        problem(format!(
+            "the template is not a presentation that can be read: {e}"
+        ))
+        .hint("use a .pptx or .potx file saved by PowerPoint")
+    })?;
+    let presentation = package
+        .targets_by_type(ROOT, ns::rel::OFFICE_DOCUMENT)
+        .into_iter()
+        .next()
+        .ok_or_else(|| fail("presentation part"))?;
+    let pres = xml(&package, &presentation, limits)?;
+    if !pres.is(ns::P, "presentation") {
+        return Err(
+            problem("the template is not a PowerPoint file").hint("use a .pptx or .potx file")
+        );
+    }
+
+    // Anything the file would fetch from elsewhere when opened is refused:
+    // a presentation made from a template must not call out.
+    let names: Vec<String> = package.names().map(str::to_owned).collect();
+    for source in names.iter().map(String::as_str).chain([ROOT]) {
+        if let Some(rels) = package.rels(source)
+            && let Some(rel) = rels
+                .iter()
+                .find(|r| r.external && r.rel_type != ns::rel::HYPERLINK)
+        {
+            let target: String = rel.target.chars().take(60).collect();
+            return Err(problem(format!(
+                "the template refers to a file outside itself (\"{target}\")"
+            ))
+            .hint("embed linked pictures and media in the template, then save it again"));
+        }
+    }
+
+    let size = pres
+        .child(ns::P, "sldSz")
+        .and_then(|s| Some((pt(s, "cx")?, pt(s, "cy")?)))
+        .filter(|(w, h)| (72.0..=4032.0).contains(w) && (72.0..=4032.0).contains(h))
+        .map(|(width, height)| SlideSize { width, height })
+        .ok_or_else(|| fail("usable slide size"))?;
+
+    // Most files have one master. The first one is used unless a slide
+    // names another.
+    let master_ids: Vec<&str> = pres
+        .child(ns::P, "sldMasterIdLst")
+        .into_iter()
+        .flat_map(|l| l.children_named(ns::P, "sldMasterId"))
+        .filter_map(|m| m.attr_ns(ns::R, "id"))
+        .collect();
+    if master_ids.len() > MAX_MASTERS {
+        return Err(problem(format!(
+            "the template has more than {MAX_MASTERS} slide masters"
+        )));
+    }
+    let mut masters = Vec::new();
+    let mut master_set = std::collections::HashSet::new();
+    let mut layouts = 0;
+    for id in master_ids {
+        let name = package
+            .target(&presentation, id)
+            .ok_or_else(|| fail("slide master"))?;
+        // Named twice, it is still one.
+        if master_set.insert(name.clone()) {
+            let read = master_design(&package, &name, size, limits, &mut layouts, deadline)?;
+            masters.push(read);
+        }
+    }
+    let mut masters = masters.into_iter();
+    let mut design = masters.next().ok_or_else(|| fail("slide master"))?;
+    design.others = masters.collect();
 
     // The slides: each entry of the list has to be a slide of its own.
     let damaged = |what: String| {

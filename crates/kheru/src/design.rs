@@ -160,6 +160,8 @@ pub struct Design {
     pub color_map: Vec<(SchemeColor, SchemeColor)>,
     /// The shadow an element gets that asks for one, if any.
     pub shadow: Option<Shadow>,
+    /// The designs of the further slide masters a template has.
+    pub others: Vec<Design>,
 }
 
 fn hex(v: u32) -> Rgb {
@@ -385,6 +387,20 @@ fn ph(
 }
 
 impl Design {
+    /// The design of a slide master, counted from zero; the first one if
+    /// there is no such.
+    pub fn master(&self, index: usize) -> &Self {
+        index
+            .checked_sub(1)
+            .and_then(|i| self.others.get(i))
+            .unwrap_or(self)
+    }
+
+    /// The designs of all slide masters.
+    pub fn masters(&self) -> impl Iterator<Item = &Self> {
+        std::iter::once(self).chain(&self.others)
+    }
+
     /// The fonts of the theme by name.
     pub fn fonts(&self) -> Fonts {
         Fonts {
@@ -990,6 +1006,7 @@ impl Design {
             panel: accent,
             on_panel,
             color_map: Vec::new(),
+            others: Vec::new(),
         }
     }
 }

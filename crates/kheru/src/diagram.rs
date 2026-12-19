@@ -1086,7 +1086,7 @@ impl Builder<'_> {
     /// Reads and draws a diagram, once however often it is asked for.
     fn diagram_scene(&mut self, e: &DiagramEl, ink: Color, path: &str) -> Option<Arc<Scene>> {
         let at = format!("{path}/source");
-        let key = (e.source.0.clone(), self.design.rgb(&ink));
+        let key = (e.source.0.clone(), self.design.rgb(&ink), self.master);
         if self.spent() {
             return None;
         }

@@ -532,7 +532,9 @@ pub struct Comment {
 /// A slide, laid out.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SceneSlide {
-    /// The layout, as an index into the design's layouts.
+    /// The slide master, as `Design::master` counts them.
+    pub master: usize,
+    /// The layout, as an index into the layouts of that master.
     pub layout: usize,
     /// The shapes, back to front.
     pub shapes: Vec<Shape>,

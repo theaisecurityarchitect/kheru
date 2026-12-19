@@ -35,6 +35,7 @@ documents, are spelled the same: `type`, `text`, `content`, `items`, `size`,
 | `fit` | What happens to text that does not fit its box: `shrink` makes it smaller down to a readable size, `report` leaves it and warns, `grow` lets the box grow. |
 | `transition` | How every slide appears that does not say it for itself, see [Movement](#movement). |
 | `template` | A .pptx or .potx whose design is used, see [Templates](#templates). |
+| `master` | Which slide master of the template slides use that name none. |
 | `edit`, `changes` | A .pptx that is changed, see [Changing a file](#changing-a-file). |
 
 A theme changed in places:
@@ -82,6 +83,7 @@ that.
 | `transition` | How the slide appears: `fade`, `push`, `wipe`, … or an object. See [Movement](#movement). |
 | `build` | An effect such as `fade` that builds the body up step by step. See [Movement](#movement). |
 | `layout_name` | With a template: the layout to use, by the name PowerPoint shows. |
+| `master` | With a template that has several slide masters: the one to use, by name or number, see [Templates](#templates). |
 
 Without `layout`, a slide with a `chart` is a chart slide, one with `left`
 or `right` has two columns, and so on; the first slide with nothing but a
@@ -860,7 +862,12 @@ Kheru picks the layout of the template that fits each slide, by the kind
 PowerPoint stores for it, its name and its placeholders; `layout_name`
 picks one by name. `theme` and `size` have no effect and are reported.
 
-A template with several masters is used with its first.
+A template may have several slide masters. Slides use the first one, or the
+one `master` at the top of the document names; `master` on a slide holds
+for that slide alone. It is the name of the theme of the master, as
+PowerPoint shows it, or its number: `"master": "2"`. A `layout_name` is
+looked for in the usual master first, then in the others. The same holds
+for slides added to a file that is changed.
 
 A template is not trusted:
 
@@ -872,8 +879,8 @@ A template is not trusted:
 - Nothing of its old slides stays: not their notes or comments, the names
   of those who commented, custom properties, or buttons on the master that
   jumped to a slide.
-- It may hold up to 200 layouts, 100 placeholders on each, and 10 000
-  slides.
+- It may hold up to 50 masters and 200 layouts, 100 placeholders on each,
+  and 10 000 slides.
 
 ## Changing a file
 
