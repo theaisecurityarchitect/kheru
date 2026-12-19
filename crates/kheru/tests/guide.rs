@@ -7,9 +7,6 @@ use std::process::Command;
 use kheru::{Assets, Limits, check, guide, render};
 use serde_json::Value;
 
-#[path = "../examples/evals.rs"]
-mod evals;
-
 fn run(args: &[&str]) -> (Option<i32>, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_kheru"))
         .args(args)
@@ -110,15 +107,14 @@ fn a_wrong_name_is_told_with_those_there_are() {
     );
 }
 
-/// The tasks for models can be done, and the checks tell when they are not.
+/// The tasks for models can be done. Whether the checks tell when they are
+/// not is tried by `python3 -I evals/check.py selftest`.
 #[test]
 fn the_tasks_can_be_done() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../evals/");
     let read = |name: &str| std::fs::read(format!("{dir}{name}")).unwrap();
     let tasks: Value = serde_json::from_slice(&read("tasks.json")).unwrap();
     let assets = assets();
-    let empty = br#"{"kheru": 1, "slides": [{"title": "T"}]}"#;
-    let empty = render(empty, &assets, &Limits::default()).unwrap().pptx;
     for task in tasks["tasks"].as_array().unwrap() {
         let id = task["id"].as_str().unwrap();
         let out = render(
@@ -128,11 +124,6 @@ fn the_tasks_can_be_done() {
         )
         .unwrap_or_else(|f| panic!("{id}: {f}"));
         assert_eq!(out.warnings, vec![], "{id}");
-        assert_eq!(evals::look(task, &out.pptx), Vec::<String>::new(), "{id}");
-        assert!(!evals::look(task, &empty).is_empty(), "{id}");
-        if id == "change" {
-            assert!(!evals::look(task, &assets["report.pptx"]).is_empty());
-        }
     }
     // The broken file says at once what to write instead.
     let said = check(&read("broken.json"), &assets, &Limits::default())

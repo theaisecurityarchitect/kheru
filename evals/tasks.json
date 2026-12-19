@@ -1,23 +1,23 @@
 {
-  "about": "Tasks in plain words for a model that writes presentations. It may call kheru example, schema, check and render, and writes <id>.pptx. What counts is the file it leaves behind, never what it says. cargo run --example evals -- <directory> looks at each file: how many slides it has, the words that have to stand on them, in their notes and in their charts, or not, and the real charts, tables and so on it has to hold. Nothing may run off a slide: check on the JSON has to accept it. Afterwards somebody looks at the slides. The directory answers holds one way to solve each, to show that it can be done.",
+  "about": "Tasks in plain words for a model that writes presentations with Kheru. It may call kheru example, schema, check and render. What counts is the file result.pptx it leaves in the folder of the task, never what it says. evals/check.py prepares the folders (give and make are files that are there already) and looks at the results: how many slides there are, the words on them, in their notes and charts (white space and capitals make no difference), and what each task asks for. evals/answers has one way to solve each and evals/mistakes.json a few ways to fail, to test the check itself; whoever does the tasks must not see them. Somebody looks at the slides as well: a check does not see whether they are good.",
   "tasks": [
-    {"id": "status", "slides": [3, 5], "words": ["Atlas", "permit"], "holds": {"notes": 1},
+    {"id": "status", "slides": [3, 5], "words": ["Atlas", "permit"],
      "ask": "Make a short status presentation about the project Atlas, three to five slides. The hall is built and the machines run, but the permit is late by two weeks. End with what we need from the board, and write speaker notes for at least one slide."},
-    {"id": "umsatz", "slides": [1, 1], "words": ["Umsatz", "Nord", "Süd", "120", "95"], "holds": {"charts": 1},
+    {"id": "umsatz", "slides": [1, 1], "words": ["Umsatz", "Nord", "Süd", "120", "95"],
      "ask": "Eine Folie mit einem Säulendiagramm: Umsatz in Millionen Euro, Nord 120, Süd 95, West 70. Der Titel soll sagen, welche Region vorne liegt. Das Diagramm soll sich in PowerPoint bearbeiten lassen."},
-    {"id": "prices", "slides": [1, 2], "words": ["Basic", "Plus", "Support"], "holds": {"tables": 1},
+    {"id": "prices", "slides": [1, 2], "words": ["Basic", "Plus", "Support"],
      "ask": "One slide that compares our two offers Basic and Plus in a table: price per month 10 and 25 euros, users 5 and 50, Support by mail and by phone."},
-    {"id": "ablauf", "slides": [1, 1], "words": ["Bestellung", "Prüfen", "Versand"], "holds": {"lines": 2}, "not_holds": ["pictures"],
+    {"id": "ablauf", "slides": [1, 1], "words": ["Bestellung", "Prüfen", "Versand"],
      "ask": "Zeige auf einer Folie den Ablauf: erst Bestellung, dann Prüfen, dann Versand. Wenn beim Prüfen etwas fehlt, geht es zurück zur Bestellung. Mit Kästen und Pfeilen, die man in PowerPoint verschieben kann, nicht als Bild."},
-    {"id": "dark", "slides": [4, 8], "words": ["heat", "31", "Thank"], "holds": {"charts": 1},
+    {"id": "dark", "slides": [4, 8], "words": ["heat", "31", "Thank"],
      "ask": "Make a pitch with a dark look for a company that sells heat pumps to factories, four to eight slides: the problem, our solution, that 31 plants run today, a chart of how that number grew (12 in 2024, 20 in 2025, 31 in 2026), and Thank you with a contact at the end."},
-    {"id": "formula", "slides": [1, 1], "words": ["error"], "holds": {"formulas": 1, "effects": 1},
+    {"id": "formula", "slides": [1, 1], "words": ["error"],
      "ask": "One slide for a lecture: the standard error is the standard deviation divided by the square root of the number of samples. Show it as a real formula, with one or two points below that appear one after another."},
     {"id": "data", "slides": [4, 4], "words": ["Berlin", "Madrid", "Oslo"],
      "ask": "Make a title slide and then the same slide for each of our three sites, with the name of the site in the title and the number of people who work there: Berlin 120, Madrid 80, Oslo 45."},
-    {"id": "change", "slides": [3, 3], "words": ["2026", "Outlook"], "not_words": ["2025"], "given": "report.json",
+    {"id": "change", "slides": [3, 3], "words": ["2026", "Outlook"], "absent": ["2025"], "make": {"report.pptx": "report.json"},
      "ask": "The file report.pptx is our report for 2025. Make it the one for 2026: replace the year everywhere and add a slide with the title \"Outlook for the next year\" and two points at the end. Change nothing else. Do not write the presentation anew."},
-    {"id": "mend", "slides": [2, 2], "words": ["Costs", "Plan"], "holds": {"charts": 1}, "given": "broken.json",
+    {"id": "mend", "slides": [2, 2], "words": ["Costs", "Plan"], "give": ["broken.json"],
      "ask": "kheru does not take the file broken.json. Find out why, put it right without taking anything away, and render it."}
   ]
 }

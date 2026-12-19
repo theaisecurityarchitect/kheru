@@ -20,5 +20,7 @@ cargo deny check
   `NOTICE`.
 - A new element gets an example in `crates/kheru/src/samples`.
 - `evals/tasks.json` holds tasks for a model that writes presentations;
-  `cargo run --example evals -- <directory>` looks at what it left there.
+  `python3 -I evals/check.py prepare <directory>` makes a directory for each,
+  `check <directory>` looks at the `result.pptx` left there, and `selftest`
+  tries the checks with right and wrong answers.
 - A roadmap item is ticked when it works, is tested and is documented.

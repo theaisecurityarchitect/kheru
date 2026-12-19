@@ -1,0 +1,11 @@
+{
+  "status": [["\"notes\": \"Thank the team before you talk about the permit.\",", ""], ["ermit", "aper"]],
+  "umsatz": [["[120, 95, 70]", "[120, 70, 95]"], ["\"column\"", "\"bar\""], ["Nord liegt beim Umsatz vor Süd und West", "Umsatz der Regionen"]],
+  "prices": [["\"25 €\"", "\"20 €\""], ["\"by mail\", \"by phone\"", "\"by phone\", \"by mail\""]],
+  "ablauf": [["B[Prüfen] --> C[Versand]", "B[Prüfen]; A --> C[Versand]"], ["\\n B -- etwas fehlt --> A", ""]],
+  "dark": [["midnight", "paper"], ["[12, 20, 31]", "[12, 20, 30]"], ["Thank you", "Contact"]],
+  "formula": [["\\\\sqrt{n}", "n"], ["\"animate\": {\"effect\": \"fade\", \"by\": \"paragraph\"}", "\"name\": \"Points\""]],
+  "data": [["\"people\": 80", "\"people\": 90"], ["in {{ s.name }}", "there"]],
+  "change": [["{\"slide\": 2, \"notes\"", "{\"slide\": 1, \"notes\""], ["{\"replace\": {\"2025\": \"2026\"}},", ""], ["\"A third plant\", ", ""], ["The year 2026 was a good one.", "2026"]],
+  "mend": [["[38, 44]", "[38, 45]"], ["\"Sign\", ", ""], ["paper", "slate"]]
+}
