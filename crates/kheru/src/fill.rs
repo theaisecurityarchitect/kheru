@@ -183,7 +183,7 @@ fn parent(path: &[String]) -> Option<&str> {
 
 /// Whether a text is a formula: in an element, or as the `equation` of a
 /// slide. A shape or a parameter may have such a name.
-fn is_formula(at: &Insertion) -> bool {
+fn is_formula(at: &Place) -> bool {
     match at.key {
         "tex" => match at.kind {
             Some(kind) => kind == "equation" || kind == "math",
@@ -274,7 +274,17 @@ pub fn expand(
     let reading = RefCell::new(Reading::default());
     let put = asked(|at| {
         // A formula that comes from the data as a whole is read as one.
-        if at.whole || !is_formula(at) {
+        let place = Place {
+            key: at.key,
+            path: at.path,
+            kind: at.kind,
+        };
+        if at.whole || !is_formula(&place) {
+            return Ok(Cow::Borrowed(at.text));
+        }
+        // What the document hands to its own component is notation: only a
+        // number is held together, so that x^{{n}} with 12 is x to the 12th.
+        if at.own && at.text.parse::<f64>().is_err() {
             return Ok(Cow::Borrowed(at.text));
         }
         if at.before.len() > MAX_FORMULA {
@@ -290,6 +300,7 @@ pub fn expand(
             guard: Some(&put),
             raw: Some(&is_notation),
             objects: Some(&takes_objects),
+            every: Some(&is_formula),
         },
     )
     .map_err(|problems| problems.into_iter().map(Problem::from).collect())

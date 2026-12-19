@@ -7,8 +7,10 @@ cargo test --workspace --all-features
 cargo deny check
 ```
 
-- The sister project Iteru has to lie beside this folder (`../iteru`): Kheru
-  is built with it.
+- The sister projects Iteru, Heseb and Medu have to lie beside this folder
+  (`../iteru`, `../heseb`, `../medu`): Kheru draws diagrams with the first,
+  encrypts with a part of the second, and fills in data with a part of the
+  third.
 - No C or C++ dependencies. A new dependency needs a reason.
 - Every feature has a test that looks at the result: the file is read
   back, and shown as a picture where that is possible.
