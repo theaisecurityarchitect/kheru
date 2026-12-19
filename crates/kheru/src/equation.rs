@@ -47,9 +47,13 @@ object! {
         /// The formula in words, for those who cannot see it. By default it
         /// is written in plain characters.
         pub alt: Option<String>,
-        /// The number that stands at the right end of the line, such as
-        /// "(1)". "none" is the same as no number.
+        /// The number at the right end of the line. In "(1)" the 1 is
+        /// counted through the presentation; another number, as in "(7)",
+        /// stays as it is. "none" is no number.
         pub numbering: Option<String>,
+        /// A name for a `ref` in a text to lead to. A formula with one has a
+        /// number, "(1)" unless `numbering` says otherwise.
+        pub label: Option<String>,
     }
     flatten(place: Place, style: TextStyle)
     required(tex)

@@ -87,6 +87,8 @@ pub struct Cx {
     /// The names of the icons the document brings along, in their order:
     /// they may be used before they are read.
     pub icons: Vec<String>,
+    /// The formulas references may lead to.
+    pub labels: crate::refs::Labels,
 }
 
 impl Cx {
@@ -135,6 +137,19 @@ impl Cx {
         let out = f(self);
         self.path.pop();
         out
+    }
+
+    /// Goes one key or one index deeper, until `leave`.
+    pub(crate) fn enter(&mut self, to: Result<&str, usize>) {
+        self.path.push(match to {
+            Ok(key) => Seg::Key(key.to_owned()),
+            Err(index) => Seg::Index(index),
+        });
+    }
+
+    /// Goes back to where `enter` was called.
+    pub(crate) fn leave(&mut self) {
+        self.path.pop();
     }
 
     /// Runs `f` one index deeper.
@@ -237,7 +252,7 @@ pub fn suggest(word: &str, options: &[&str]) -> Option<String> {
     if let Some(c) = closest(word, options.iter().copied()) {
         return Some(format!("did you mean \"{c}\"?"));
     }
-    (!options.is_empty() && options.len() <= 40).then(|| format!("one of: {}", options.join(", ")))
+    (!options.is_empty() && options.len() <= 48).then(|| format!("one of: {}", options.join(", ")))
 }
 
 /// Named schemas collected while describing the model.

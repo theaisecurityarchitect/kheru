@@ -200,6 +200,7 @@ Text is a string, or a list of pieces:
 | `code` | A font with letters of one width. |
 | `span` | Text with settings of its own, see below. |
 | `link` | `to` is an https, http, mailto or tel address, or a slide: `#3`, `#next`, `#previous`, `#first`, `#last`. `tooltip` is shown while the pointer rests on it. |
+| `ref` | `to` is the `label` of a [formula](#formulas): shows "Equation 2" and leads to its slide. |
 | `math` | A formula: `tex`, `alt`, see [Formulas](#formulas). |
 | `linebreak` | A new line in the same paragraph. |
 | `slide_number` | The number of the slide. |
@@ -903,8 +904,14 @@ stands after `\\` or has a space behind it. `&` aligns several lines at a sign.
   allows: up to 40 points where it has much room to itself, as the `equation`
   of a slide, and 28 in `content`.
 - `numbering` such as `"(1)"` puts a number at the right end of the line. The
-  formula stays in the middle if it is short enough. The numbers are not
-  counted: each is written as it is given.
+  formula stays in the middle if it is short enough. The 1 is counted through
+  the presentation, so `"(1)"` at every formula gives (1), (2), (3); `"(a)"`,
+  `"(A)"`, `"(i)"` and `"(I)"` count in letters and Roman numbers, `"(01)"`
+  in two digits. Anything else, such as `"(7)"` or `"(1.1)"`, stays as it is.
+- `label` gives a formula a name, and with it a number, `"(1)"` unless
+  `numbering` says otherwise. `{"type": "ref", "to": "gauss"}` in a line of
+  text then shows "Equation 2" in the language of the presentation and leads
+  to the slide of the formula. `supplement` is another word, empty for none.
 - `alt` of an `equation` says in words what it means, for those who cannot see
   it. `alt` of a `math` is shown where only plain text is possible: in speaker
   notes and in programs that do not know formulas on slides. Without one a

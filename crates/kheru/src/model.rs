@@ -14,6 +14,7 @@ use crate::decode::{Cx, Decode, Defs, Object, decode_map, object, object_body, s
 use crate::diagram::{DiagramShort, DiagramSource};
 use crate::equation::{EquationEl, EquationShort, MathEl, Read};
 use crate::motion::{Animate, EffectSpec, Transition};
+use crate::refs::RefEl;
 use crate::values::{
     Dim, Factor, FillSpec, Finish, GlowSpec, Length, OneOrMany, Paint, ReflectionSpec, ShadowSpec,
     StrokeSpec, Weight,
@@ -124,6 +125,7 @@ pub const INLINE_KINDS: &[&str] = &[
     "code",
     "math",
     "link",
+    "ref",
     "linebreak",
     "slide_number",
 ];
@@ -249,6 +251,7 @@ fn decode_inline_into(v: &Value, cx: &mut Cx, out: &mut Vec<Span>) {
                         Span::SlideNumber
                     }
                     "math" => Span::Math(Box::new(Read::<MathEl>::decode(m, cx)?)),
+                    "ref" => crate::refs::decode(m, cx)?,
                     "link" => Span::Link(Box::new(decode_map(m, cx, &["type"]))),
                     kind => {
                         let mut s: Styled = decode_map(m, cx, &["type", "kind"]);
@@ -322,6 +325,7 @@ impl Decode for Inline {
             }
             options.push(tagged_schema::<MathEl>(defs, "math", &[]));
             options.push(tagged_schema::<Link>(defs, "link", &[]));
+            options.push(tagged_schema::<RefEl>(defs, "ref", &[]));
             options.push(json!({ "type": "object", "properties": { "type": { "enum": ["linebreak", "slide_number"] } }, "required": ["type"], "additionalProperties": false }));
             options.push(json!({ "type": "array", "items": { "$ref": "#/$defs/Inline" } }));
             json!({

@@ -19,10 +19,10 @@
     },
     {
       "title": "Step by step",
-      "equation": "\\operatorname{Var}(X) &= E\\left[(X - \\mu)^2\\right] \\\\ &= E[X^2] - 2\\mu E[X] + \\mu^2 \\\\ &= E[X^2] - \\mu^2"
+      "equation": {"label": "variance", "tex": "\\operatorname{Var}(X) &= E\\left[(X - \\mu)^2\\right] \\\\ &= E[X^2] - 2\\mu E[X] + \\mu^2 \\\\ &= E[X^2] - \\mu^2"}
     },
     {
-      "title": "The same in code",
+      "title": ["The same as in ", {"type": "ref", "to": "variance"}, ", in code"],
       "code": {
         "language": "python",
         "line_numbers": true,

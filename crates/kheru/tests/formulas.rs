@@ -898,3 +898,87 @@ fn a_formula_may_have_a_number() {
     let found = problems(&doc(json!({"numbering": "9".repeat(80)}), true));
     assert!(found[0].path.ends_with("/numbering"), "{found:?}");
 }
+
+#[test]
+fn formulas_are_counted_and_referred_to() {
+    let f = |more: Value| {
+        let mut e = json!({"type": "equation", "tex": "a = b"});
+        e.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        e
+    };
+    let to = |name: &str| json!({"type": "ref", "to": name});
+    let doc = json!({"kheru": 1, "lang": "de", "slides": [
+        {"title": "One", "content": [["Siehe ", to("late"), " und ", to("first")], f(json!({"label": "first"}))]},
+        {"title": ["Two ", to("first")],
+         "right": [f(json!({"numbering": "(1)"}))], "left": [f(json!({})), f(json!({"label": "own", "numbering": "(A.7)"}))]},
+        {"title": "Three", "bullets": ["x"], "equation": {"tex": "c", "label": "late", "numbering": "[01]"}},
+        {"title": "Four", "content": [[{"type": "ref", "to": "own", "supplement": "Formel"}, ", ",
+            {"type": "ref", "to": "late", "supplement": ""}]], "notes": ["Wie ", to("late")]}
+    ]});
+    let out = render(
+        doc.to_string().as_bytes(),
+        &Assets::new(),
+        &Limits::default(),
+    )
+    .unwrap_or_else(|f| panic!("{f}"));
+    assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+    let pkg = sound(&out.pptx);
+    let slide = |n: usize| text(&pkg, &format!("/ppt/slides/slide{n}.xml"));
+    // "left" is read before "right".
+    let one = slide(1);
+    assert!(one.contains("<a:t>(1)</a:t>"));
+    assert!(one.contains("<a:t>Gleichung\u{A0}04</a:t>"), "{one}");
+    assert!(one.contains("<a:t>Gleichung\u{A0}1</a:t>"));
+    // Only the one that stands elsewhere is a link.
+    assert_eq!(one.matches("hlinksldjump").count(), 1);
+    let two = slide(2);
+    assert!(two.contains("<a:t>(A.7)</a:t>") && two.contains("<a:t>(3)</a:t>"));
+    assert!(two.contains("hlinksldjump"));
+    assert!(slide(3).contains("<a:t>[04]</a:t>"));
+    let four = slide(4);
+    assert!(four.contains("<a:t>Formel\u{A0}A.7</a:t>") && four.contains("<a:t>04</a:t>"));
+    assert!(text(&pkg, "/ppt/notesSlides/notesSlide4.xml").contains("Gleichung\u{A0}04"));
+
+    // A reference in a component finds its formula too, and new slides of a
+    // file count among themselves.
+    let mut files = Assets::new();
+    files.insert("old.pptx".into(), out.pptx);
+    let change = json!({"kheru": 1, "edit": "old.pptx", "changes": [
+        {"add": {"title": "New", "content": [f(json!({"label": 5})), ["See ", {"type": "ref", "to": 5}]]}}]});
+    let out = render(change.to_string().as_bytes(), &files, &Limits::default())
+        .unwrap_or_else(|f| panic!("{f}"));
+    let pkg = sound(&out.pptx);
+    assert!(text(&pkg, "/ppt/slides/slide5.xml").contains("<a:t>Equation\u{A0}1</a:t>"));
+
+    for (slide, at, part) in [
+        (json!([[to("no")]]), "/0/0/to", "no formula has"),
+        (
+            json!([f(json!({"label": "gauss"})), [to("gaus")]]),
+            "/1/0/to",
+            "gaus",
+        ),
+        (
+            json!([f(json!({"label": "a"})), f(json!({"label": "a"}))]),
+            "/1/label",
+            "already",
+        ),
+        (
+            json!([f(json!({"label": "a", "numbering": "none"})), [to("a")]]),
+            "/1/0/to",
+            "no number",
+        ),
+        (json!([f(json!({"label": " "}))]), "/0/label", "characters"),
+        (json!([f(json!({"label": true}))]), "/0/label", "text"),
+        (json!([[{"type": "ref"}]]), "/0/0", "to"),
+    ] {
+        let found = problems(&json!({"kheru": 1, "slides": [{"title": "T", "content": slide}]}));
+        assert!(
+            found
+                .iter()
+                .any(|p| p.path.ends_with(at) && p.message.contains(part)),
+            "{part}: {found:?}"
+        );
+    }
+}

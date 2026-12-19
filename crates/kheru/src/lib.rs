@@ -37,6 +37,7 @@ pub mod model;
 pub mod motion;
 mod parts;
 pub mod pptx;
+mod refs;
 mod rework;
 pub mod scene;
 mod spread;
@@ -320,7 +321,7 @@ fn read(json: &[u8], data: Option<&serde_json::Value>, limits: &Limits) -> Resul
     // Data is filled in before anything is checked: what is checked is
     // the document that results.
     let mut values = None;
-    let value = if fill::is_template(&value) || data.is_some() {
+    let mut value = if fill::is_template(&value) || data.is_some() {
         let mut bounds = limits.data.clone();
         let until = limits.max_time.map(|t| std::time::Instant::now() + t);
         bounds.deadline = bounds.deadline.or(until);
@@ -346,6 +347,7 @@ fn read(json: &[u8], data: Option<&serde_json::Value>, limits: &Limits) -> Resul
     }
     let mut cx = Cx::new(limits.max_depth);
     cx.icons = model::OwnIcons::names(map);
+    refs::count(&mut value, &mut cx);
     let document = Document::decode(&value, &mut cx);
     let problems = cx.finish();
     match document {
