@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use kheru_ooxml::color::{Color, SchemeColor};
+use kheru_ooxml::color::{Color, SchemeColor, luminance};
 use kheru_ooxml::drawing::{Effects, Fill, Geometry, Gradient, GradientKind, Line};
 use kheru_ooxml::handles::{self, Handle};
 use kheru_ooxml::units::{Emu, angle};
@@ -151,6 +151,58 @@ fn widest_word(text: &Text, fonts: &Fonts) -> f64 {
         }
     }
     widest
+}
+
+/// How strongly a picture behind a slide is covered where its text stands.
+const SHADE: f64 = 0.84;
+
+/// The veil between a picture behind the slide and what stands on it: strong
+/// where that is, and thin where the picture has the slide to itself.
+fn veil(shapes: &[Shape], (color, shade): (Color, f64), design: &Design) -> Shape {
+    let (width, height) = (design.size.width, design.size.height);
+    let (mut left, mut right) = (f64::MAX, 0.0f64);
+    let mut all = Vec::new();
+    crate::scene::flat(shapes, &mut all);
+    for shape in all.iter().filter(|s| !s.unseen) {
+        let at = match &shape.kind {
+            ShapeKind::Text(t) if t.fill.is_none() && !t.text.is_blank() => {
+                crate::check::words(&t.text, shape.frame, design)
+            }
+            ShapeKind::Text(t) if t.text.is_blank() && shape.decorative => continue,
+            _ => shape.frame,
+        };
+        (left, right) = (left.min(at.x), right.max(at.right()));
+    }
+    let frame = Rect::new(0.0, 0.0, width, height);
+    let mut veil = Shape::block("Shade", frame, Geometry::rect(), color.with_alpha(shade));
+    // How strong it is from the side of the text on: full as far as that
+    // reaches, then falling softly, as eyes see an edge at once.
+    let (angle, end) = if right > 0.0 && right < width * 0.8 {
+        (0, right / width + 0.03)
+    } else if right > 0.0 && left > width * 0.2 {
+        (180, 1.0 - left / width + 0.03)
+    } else {
+        return veil;
+    };
+    const STEPS: u32 = 8;
+    let thin = 0.1 + 0.5 * end * end;
+    let mut stops = vec![(0, color.with_alpha(shade))];
+    for i in 0..=STEPS {
+        let t = f64::from(i) / f64::from(STEPS);
+        let soft = t * t * (3.0 - 2.0 * t);
+        let at = end + (1.0 - end) * t;
+        stops.push((
+            (at.clamp(0.0, 1.0) * 100_000.0).round() as u32,
+            color.with_alpha(shade * (1.0 - (1.0 - thin) * soft)),
+        ));
+    }
+    if let ShapeKind::Text(t) = &mut veil.kind {
+        t.fill = Some(Fill::Gradient(Gradient {
+            stops,
+            kind: GradientKind::Linear(angle * 60_000),
+        }));
+    }
+    veil
 }
 
 /// How much larger than usual an element may be set where there is room;
@@ -2870,10 +2922,38 @@ impl<'a> Builder<'a> {
                 }
             }
         }
-        let design = design.of_layout(layout);
+        // A slide may be dark among light ones. A layout with a colour of its
+        // own, such as a section, keeps it.
+        let usual = design.of_layout(layout);
+        let wants = match slide.tone {
+            crate::model::Tone::Auto => usual.dark,
+            crate::model::Tone::Light => false,
+            crate::model::Tone::Dark => true,
+        };
+        let follows = usual.layouts[layout].background.is_none_or(|b| {
+            matches!(
+                b.base,
+                kheru_ooxml::color::ColorBase::Scheme(SchemeColor::Bg1 | SchemeColor::Bg2)
+            )
+        });
+        let turned = wants != usual.dark && follows && usual.turns();
+        // Its own colour may already be what was asked for.
+        let own = luminance(usual.rgb(&usual.background(layout))) < 0.2;
+        if slide.tone != crate::model::Tone::Auto && !turned && own != wants {
+            self.warn(
+                &format!("{path}/tone"),
+                "this layout has colours of its own, which do not turn around",
+                Some("use \"background\", or another layout"),
+            );
+        }
+        let design = design.of_slide(layout, turned);
         self.design = design;
         let def: &LayoutDef = &design.layouts[layout];
         let ink = def.ink;
+        let photo = slide.background_picture.is_some();
+        // Where a picture fills the slide, the panel of the title slide
+        // would only hide it.
+        let hides = photo && def.part.is_none() && kind == Layout::Title;
         self.ground = match slide.background.as_ref().map(fill_of) {
             Some(Fill::Solid(c)) => Some(design.rgb_over(&c, design.slot(SchemeColor::Bg1))),
             _ => None,
@@ -3289,7 +3369,7 @@ impl<'a> Builder<'a> {
                                 heading,
                                 size,
                                 true,
-                                Color::scheme(SchemeColor::Accent(1)),
+                                self.accent_on(ink),
                                 Align::Left,
                                 &p,
                             );
@@ -3585,7 +3665,8 @@ impl<'a> Builder<'a> {
         }
 
         // Footer, date and slide number.
-        if def.footer && slide.footer != Some(false) {
+        // On a picture that fills the slide, small print is in the way.
+        if def.footer && slide.footer.unwrap_or(!photo) {
             // A template's layouts bring their own footer placeholders.
             let own: Vec<&PhDef> = def
                 .placeholders
@@ -3638,13 +3719,34 @@ impl<'a> Builder<'a> {
         let notes = self.notes_text(&slide.notes, &format!("{path}/notes"));
         let comments = self.comments_of(&slide.comments, 0, &format!("{path}/comments"));
 
-        let background = slide.background.as_ref().map(fill_of);
-        let background_picture = slide.background_picture.as_ref().and_then(|src| {
-            let at = format!("{path}/background_picture");
-            let media = self.load(src, &at)?;
+        let background = slide
+            .background
+            .as_ref()
+            .map(fill_of)
+            .or_else(|| turned.then(|| Fill::Solid(Color::scheme(SchemeColor::Bg1))));
+        let background_picture = slide.background_picture.as_ref().and_then(|b| {
+            let mut at = format!("{path}/background_picture");
+            if !b.1 {
+                at.push_str("/src");
+            }
+            let media = self.load(&b.0.src, &at)?;
             self.load_fallback(media, None, &at);
             Some(media)
         });
+        if let Some(b) = &slide.background_picture {
+            let shade = b.0.shade.unwrap_or(SHADE);
+            if !(0.0..=1.0).contains(&shade) {
+                self.error(
+                    &format!("{path}/background_picture/shade"),
+                    "the shade is a number from 0 to 1",
+                    None,
+                );
+            } else if shade > 0.0 {
+                let color = design.background(layout);
+                let veil = veil(&shapes, (color, shade), design);
+                shapes.insert(0, veil);
+            }
+        }
         if let Some(name) = &slide.section
             && (name.trim().is_empty() || name.len() > 255)
         {
@@ -3756,6 +3858,8 @@ impl<'a> Builder<'a> {
             comments,
             background,
             background_picture,
+            turned,
+            bare: hides,
             hidden: slide.hidden,
             transition,
             section: slide.section.clone().filter(|n| !n.trim().is_empty()),

@@ -166,6 +166,8 @@ pub struct Design {
     pub color_map: Vec<(SchemeColor, SchemeColor)>,
     /// This design with the colour maps some of its layouts have.
     pub mapped: Vec<Design>,
+    /// This design with light and dark turned around.
+    pub turned: Option<Box<Design>>,
     /// The shadow an element gets that asks for one, if any.
     pub shadow: Option<Shadow>,
     /// The designs of the further slide masters a template has.
@@ -416,6 +418,68 @@ impl Design {
             .get(index)
             .and_then(|l| self.mapped.get(l.mapped?))
             .unwrap_or(self)
+    }
+
+    /// The design of a slide: that of its layout, or with light and dark
+    /// turned around.
+    pub fn of_slide(&self, layout: usize, turned: bool) -> &Self {
+        let usual = self.of_layout(layout);
+        if !turned {
+            usual
+        } else if usual.dark != self.dark {
+            self
+        } else {
+            self.turned.as_deref().unwrap_or(usual)
+        }
+    }
+
+    /// Whether light and dark can be turned around: the two differ enough.
+    pub fn turns(&self) -> bool {
+        contrast(self.slot(SchemeColor::Bg1), self.slot(SchemeColor::Tx1)) >= 7.0
+    }
+
+    /// Adds the design with light and dark turned around.
+    pub(crate) fn with_turned(mut self) -> Self {
+        use SchemeColor::{Bg1, Bg2, Dk1, Dk2, Lt1, Lt2, Tx1, Tx2};
+        let stands_for = |slot: SchemeColor, usual: SchemeColor| {
+            let own = self.color_map.iter().find(|(from, _)| *from == slot);
+            own.map_or(usual, |(_, to)| *to)
+        };
+        let mut color_map = vec![
+            (Bg1, stands_for(Tx1, Dk1)),
+            (Tx1, stands_for(Bg1, Lt1)),
+            (Bg2, stands_for(Tx2, Dk2)),
+            (Tx2, stands_for(Bg2, Lt2)),
+        ];
+        // An accent colour made for white may be lost on black. Those that
+        // are seen there come first, so that the first one is.
+        // Best are those that are seen on cards too.
+        let (ground, card) = (self.slot(Tx1), self.slot(Tx2));
+        let mut accents: Vec<SchemeColor> = (1..=6).map(SchemeColor::Accent).collect();
+        accents.sort_by_key(|a| {
+            let seen = |on| contrast(self.theme.colors.get(*a), on) >= 3.0;
+            match (seen(ground), seen(card)) {
+                (true, true) => 0,
+                (true, false) => 1,
+                _ => 2,
+            }
+        });
+        color_map.extend((1..=6).map(SchemeColor::Accent).zip(accents));
+        let on = self.rgb(&self.on_panel);
+        let (mapped, others) = (
+            std::mem::take(&mut self.mapped),
+            std::mem::take(&mut self.others),
+        );
+        let turned = Self {
+            color_map,
+            dark: !self.dark,
+            on_panel: Color::rgb(on[0], on[1], on[2]),
+            turned: None,
+            ..self.clone()
+        };
+        (self.mapped, self.others) = (mapped, others);
+        self.turned = Some(Box::new(turned));
+        self
     }
 
     /// The designs of all slide masters.
@@ -1076,10 +1140,12 @@ impl Design {
             on_panel,
             color_map: Vec::new(),
             mapped: Vec::new(),
+            turned: None,
             others: Vec::new(),
             place: 1,
             unusable: Vec::new(),
         }
+        .with_turned()
     }
 }
 

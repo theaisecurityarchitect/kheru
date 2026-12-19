@@ -2083,6 +2083,54 @@ words! {
     }
 }
 
+words! {
+    /// Whether a slide is light or dark.
+    pub enum Tone {
+        /// As the design has it.
+        Auto = "auto",
+        /// Dark text on a light ground.
+        Light = "light",
+        /// Light text on a dark ground.
+        Dark = "dark",
+    }
+}
+
+object! {
+    /// A picture behind everything on a slide.
+    pub struct BackdropSpec {
+        /// The name of the picture among the files handed over, or a
+        /// `data:` address.
+        pub src: String,
+        /// How strongly the colour of the background is laid over the
+        /// picture, so that text reads: from 0, not at all, to 1. It is
+        /// strongest where the text stands. Chosen by Kheru when left out.
+        pub shade: Option<f64>,
+    }
+    required(src)
+}
+
+/// A picture behind a slide: its name alone, or an object.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Backdrop(pub BackdropSpec, pub bool);
+
+impl Decode for Backdrop {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        match v {
+            Value::String(src) => Some(Self(
+                BackdropSpec {
+                    src: src.clone(),
+                    shade: None,
+                },
+                true,
+            )),
+            other => BackdropSpec::decode(other, cx).map(|b| Self(b, false)),
+        }
+    }
+    fn schema(defs: &mut Defs) -> Value {
+        json!({ "anyOf": [{ "type": "string" }, BackdropSpec::schema(defs)] })
+    }
+}
+
 object! {
     /// A slide.
     pub struct Slide {
@@ -2143,8 +2191,12 @@ object! {
         pub comments: Vec<Comment>,
         /// The background of this slide.
         pub background: Option<FillSpec>,
-        /// A picture behind everything on this slide.
-        pub background_picture: Option<String>,
+        /// A picture behind everything on this slide: its name, or an object
+        /// with `src` and `shade`. A veil keeps the text on it readable.
+        pub background_picture: Option<Backdrop>,
+        /// Turns the colours of this slide around: a dark slide in a light
+        /// presentation, or the other way round.
+        pub tone: Tone,
         /// Whether the slide is skipped when presenting.
         pub hidden: bool,
         /// Starts a section of this name at this slide.

@@ -79,10 +79,11 @@ that. What makes slides good rather than only correct is in
 | `elements` | Elements placed by hand, on top of what the layout holds. |
 | `notes` | Speaker notes. |
 | `comments` | Comments for the people who work on the presentation. See [Comments](#comments). |
-| `background`, `background_picture` | A fill, or a picture behind everything. |
+| `background`, `background_picture` | A fill, or a picture behind everything. See [Pictures behind a slide](#pictures-behind-a-slide). |
+| `tone` | `dark` or `light` turns the colours of this slide around. |
 | `section` | Starts a section of this name at this slide. |
 | `hidden` | The slide is skipped when presenting. |
-| `footer` | `false` leaves footer and slide number off this slide. |
+| `footer` | `false` leaves footer and slide number off this slide; `true` shows them on a slide with a picture behind it, where they are left out otherwise. |
 | `transition` | How the slide appears: `fade`, `push`, `wipe`, … or an object. See [Movement](#movement). |
 | `build` | An effect such as `fade` that builds the body up step by step. See [Movement](#movement). |
 | `layout_name` | With a template: the layout to use, by the name PowerPoint shows. |
@@ -96,6 +97,41 @@ fills the coloured panel at its side.
 Figures, cards, timelines, people, tables and status lines become larger
 while there is room on the slide, up to one and a half times. One or two
 figures are shown very large.
+
+## Pictures behind a slide
+
+```json
+{"layout": "statement", "title": "Nine of ten guests come for the silence",
+ "background_picture": "ridge.jpg", "tone": "dark"}
+```
+
+The picture fills the slide and is cropped where its proportions differ.
+Between it and the text Kheru lays a veil in the colour of the background,
+strong where the text stands and thin where the picture has the slide to
+itself. If the content takes the whole width, the veil is even. How strong
+it is can be chosen; 0 leaves it out:
+
+```json
+"background_picture": {"src": "ridge.jpg", "shade": 0.6}
+```
+
+The contrast of the text with what is really behind it, picture and veil, is
+checked as on any other slide. With a template this is left out where its
+layout draws over the picture. Footer and slide number do not show on such a
+slide unless it says `"footer": true`, and a title slide goes without its
+coloured panel.
+
+`tone` makes a slide dark in a light presentation, or light in a dark one.
+Text and background, cards and lines change places with each other, the way
+PowerPoint does it: the colours stay colours of the theme. If the first
+accent colour is hard to see on the new background, another one of the theme
+takes its place. Photographs mostly look better behind a dark slide. Layouts
+with a colour of their own, such as sections, stay as they are.
+
+A photo straight from a telephone is often stored on its side, with a note
+how to turn it. PowerPoint does not heed that note, so there is a warning.
+
+`examples/photos.json` shows all of this.
 
 ## Comments
 

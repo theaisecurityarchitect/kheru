@@ -146,7 +146,15 @@ impl Builder<'_> {
         self.tried.push((false, src.to_owned()));
         let most = self.limits.max_picture_bytes;
         let data = self.bytes(src, path, most, "a picture", "data:image/png")?;
+        let lies_wrong = kheru_ooxml::image::lies_wrong(&data);
         let index = self.keep(data, path)?;
+        if lies_wrong {
+            self.warn(
+                path,
+                "the photo is stored turned or mirrored and only notes how to show it, which PowerPoint does not heed",
+                Some("save the photo the right way up, for example with a program for pictures"),
+            );
+        }
         self.media_index.insert(src.to_owned(), index);
         Some(index)
     }
@@ -1465,7 +1473,7 @@ impl Builder<'_> {
     }
 
     /// The colour behind the slide being laid out, as far as it is one.
-    fn ground_rgb(&self) -> kheru_ooxml::color::Rgb {
+    pub(crate) fn ground_rgb(&self) -> kheru_ooxml::color::Rgb {
         self.ground
             .unwrap_or_else(|| self.design.rgb(&Color::scheme(SchemeColor::Bg1)))
     }
@@ -2003,7 +2011,7 @@ impl Builder<'_> {
         let mut texts: Vec<Vec<Para>> = Vec::new();
         for (i, item) in items.iter().enumerate() {
             let p = format!("{path}/{i}");
-            let color = item.color.map_or_else(|| self.accent_on(ink), |c| c.0);
+            let color = item.color.map_or_else(|| self.accent_on_card(ink), |c| c.0);
             let value = Inline::plain(&unbroken(&item.value));
             let mut para = self.line(&value, size, true, color, Align::Left, &p);
             for r in &mut para.runs {
@@ -2055,7 +2063,7 @@ impl Builder<'_> {
             let in_row = &items[r * per_row..((r + 1) * per_row).min(items.len())];
             for (i, (item, cell)) in in_row.iter().zip(row.columns(per_row, gap)).enumerate() {
                 let p = format!("{path}/{}", r * per_row + i);
-                let color = item.color.map_or_else(|| self.accent_on(ink), |c| c.0);
+                let color = item.color.map_or_else(|| self.accent_on_card(ink), |c| c.0);
                 let paras = texts.next().unwrap_or_default();
                 let free = cell.h - 2.0 * inset - on_top - tallest;
                 let insets = [

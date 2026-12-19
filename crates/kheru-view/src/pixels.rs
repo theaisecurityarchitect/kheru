@@ -192,6 +192,37 @@ impl Pixels {
         }
     }
 
+    /// The mean colours of so many parts across and down, on white.
+    pub fn means(&self, across: usize, down: usize) -> Option<Vec<[u8; 3]>> {
+        if across == 0 || down == 0 {
+            return None;
+        }
+        // From one pixel up to the next part, but at least one.
+        let part = |i: usize, n: usize, size: usize| {
+            let from = (i * size / n).min(size - 1);
+            from..((i + 1) * size / n).clamp(from + 1, size)
+        };
+        let mut out = Vec::with_capacity(across * down);
+        for j in 0..down {
+            for i in 0..across {
+                let (mut sum, mut count) = ([0u64; 3], 0u64);
+                for y in part(j, down, self.height) {
+                    let columns = part(i, across, self.width);
+                    for p in
+                        &self.data[y * self.width + columns.start..y * self.width + columns.end]
+                    {
+                        for (s, v) in sum.iter_mut().zip(p) {
+                            *s += u64::from(*v) + u64::from(255 - p[3]);
+                        }
+                        count += 1;
+                    }
+                }
+                out.push(sum.map(|s| (s / count.max(1)).min(255) as u8));
+            }
+        }
+        Some(out)
+    }
+
     /// The colour at a place between the pixels, the colours no longer
     /// multiplied. Outside of the picture there is nothing.
     pub fn sample(&self, u: f64, v: f64) -> [u8; 4] {

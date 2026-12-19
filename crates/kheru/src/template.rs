@@ -884,6 +884,7 @@ fn master_design(
         on_panel: Color::rgb(255, 255, 255),
         color_map,
         mapped: Vec::new(),
+        turned: None,
         others: Vec::new(),
         place: 1,
         unusable: Vec::new(),
@@ -1122,7 +1123,7 @@ pub fn read(
         }
         let before = layouts;
         match master_design(&package, &name, size, limits, &mut layouts, deadline) {
-            Ok(design) => masters.push(Design { place, ..design }),
+            Ok(design) => masters.push(Design { place, ..design }.with_turned()),
             // The first one has to be sound. What is wrong with another
             // matters only to a slide that names it.
             Err(e) if masters.is_empty() || late() => return Err(e),

@@ -73,6 +73,18 @@ fn the_examples_with_pictures_render_without_warnings() {
         "hills.png".into(),
         include_bytes!("../../../examples/hills.png").to_vec(),
     );
+    assets.insert(
+        "ridge.jpg".into(),
+        include_bytes!("../../../examples/ridge.jpg").to_vec(),
+    );
+    for theme in ["kheru", "midnight", "paper", "slate", "forest", "ember"] {
+        let photos = include_str!("../../../examples/photos.json")
+            .replace("\"slate\"", &format!("\"{theme}\""));
+        let out = render(photos.as_bytes(), &assets, &Limits::default())
+            .unwrap_or_else(|f| panic!("{f}"));
+        assert_eq!(out.warnings, Vec::new(), "{theme}");
+        sound(&out.pptx);
+    }
     let effects = include_str!("../../../examples/effects.json");
     let out =
         render(effects.as_bytes(), &assets, &Limits::default()).unwrap_or_else(|f| panic!("{f}"));

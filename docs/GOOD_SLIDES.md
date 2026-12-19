@@ -59,6 +59,8 @@ They agree with each other to a high degree.
 - Bars that show their values have no axis and no grid lines.
 - `highlight` in a chart colours what is named and greys the rest.
 - The layout `statement` gives one sentence a slide of its own.
+- A photo behind a slide gets a veil where the text stands, and the contrast
+  is measured on the picture itself.
 - `source` writes the origin of the figures small below the content.
 
 ## Advice

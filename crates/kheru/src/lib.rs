@@ -665,14 +665,24 @@ fn lay_out_raw(
         }),
         ..kheru_view::Limits::default()
     };
+    let mut photos: std::collections::HashMap<usize, Option<check::Photo>> =
+        std::collections::HashMap::new();
     let mut behind = check::Backs::new(template.as_ref().map(|t| &t.package), &drawn);
     for slide in &slides {
         if late() {
             return Err(too_late());
         }
-        let design = design.master(slide.master).of_layout(slide.layout);
+        let design = design
+            .master(slide.master)
+            .of_slide(slide.layout, slide.turned);
         let back = behind.of(design, slide);
-        check::slide(design, slide, back, &mut warnings);
+        let photo = slide.background_picture.and_then(|i| {
+            photos
+                .entry(i)
+                .or_insert_with(|| check::Photo::of(&media[i]))
+                .as_ref()
+        });
+        check::slide(design, slide, (back, photo), &mut warnings);
     }
     if behind.late {
         warnings.push(Problem::new(

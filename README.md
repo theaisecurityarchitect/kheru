@@ -272,6 +272,10 @@ path or leave. Each effect is written the way PowerPoint writes it, so it
 shows under its own name there and can be changed. See [the
 format](docs/FORMAT.md#movement) and `examples/motion.json`.
 
+A photo can fill a slide, with a veil that keeps the text on it readable, and
+single slides can be dark among light ones. See [the
+format](docs/FORMAT.md#pictures-behind-a-slide) and `examples/photos.json`.
+
 A presentation can be encrypted with a password, see
 [Passwords](docs/FORMAT.md#passwords).
 

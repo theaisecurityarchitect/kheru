@@ -1375,10 +1375,22 @@ impl Builder<'_> {
     /// The colour for what is to stand out: the accent colour, or the
     /// colour of the text on a slide with a coloured background.
     pub(crate) fn accent_on(&self, ink: Color) -> Color {
+        self.accent_over(ink, self.ground_rgb(), 2.0)
+    }
+
+    /// The accent colour for large text on a card.
+    pub(crate) fn accent_on_card(&self, ink: Color) -> Color {
+        let card = self
+            .design
+            .rgb_over(&self.card_fill(ink), self.ground_rgb());
+        self.accent_over(ink, card, 3.0)
+    }
+
+    /// The accent colour where it has at least this contrast with what is
+    /// behind it, otherwise the colour of the text.
+    fn accent_over(&self, ink: Color, behind: kheru_ooxml::color::Rgb, least: f64) -> Color {
         let accent = Color::scheme(SchemeColor::Accent(1));
-        let seen = self.ground.is_none_or(|ground| {
-            kheru_ooxml::color::contrast(self.design.rgb(&accent), ground) >= 2.0
-        });
+        let seen = kheru_ooxml::color::contrast(self.design.rgb(&accent), behind) >= least;
         if ink == Color::scheme(SchemeColor::Tx1) && seen {
             accent
         } else {

@@ -1,0 +1,32 @@
+{
+  "kheru": 1,
+  "lang": "en-GB",
+  "theme": "slate",
+  "info": {"title": "The long way over the ridge"},
+  "footer": {"text": "Ridgeline Trails"},
+  "slides": [
+    {"layout": "title", "title": "The long way over the ridge", "subtitle": "Plan for the 2027 season",
+     "tone": "dark", "background_picture": "ridge.jpg"},
+    {"layout": "statement", "title": "Nine of ten guests come for the silence", "subtitle": "They say so themselves: guest survey, autumn 2026",
+     "background_picture": "ridge.jpg"},
+    {"title": "Most guests stay longer than they planned", "tone": "dark", "background_picture": "ridge.jpg",
+     "numbers": [
+       {"value": "2.4", "label": "nights planned"},
+       {"value": "3.6", "label": "nights stayed", "detail": "+50 %", "trend": "up", "state": "good"}],
+     "source": "Source: bookings of the 2026 season"},
+    {"title": "Three huts need work before June", "tone": "dark",
+     "bullets": ["Eagle hut: new roof", "Saddle hut: water pipe", "Lake hut: solar panels and battery"],
+     "background_picture": {"src": "ridge.jpg", "shade": 0.8}},
+    {"title": "September is as full as July", "tone": "dark",
+     "chart": {"kind": "column", "alt": "Nights booked from May to October 2026", "categories": ["May", "Jun", "Jul", "Aug", "Sep", "Oct"],
+       "series": [{"name": "Nights booked", "values": [310, 720, 980, 1040, 965, 410]}], "labels": true, "highlight": ["Jul", "Sep"]},
+     "source": "Source: bookings of the 2026 season"},
+    {"layout": "section", "title": "What we do next", "subtitle": "Huts, paths and people", "background_picture": "ridge.jpg"},
+    {"title": "The path by the lake opens in May", "picture": {"src": "ridge.jpg", "alt": "Mountain ridges in the evening mist", "fit": "cover"},
+     "bullets": ["Six kilometres, no climb", "Open to wheelchairs", "Two resting places with water"]},
+    {"title": "What guests tell us", "quote": {"text": "I came for one night and stayed for four.", "by": "Guest of the Saddle hut", "role": "August 2026"},
+     "tone": "dark", "background_picture": "ridge.jpg"},
+    {"layout": "closing", "title": "Approve the repairs by March", "subtitle": "huts@ridgeline.example",
+     "background_picture": "ridge.jpg"}
+  ]
+}

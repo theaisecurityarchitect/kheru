@@ -167,6 +167,62 @@ fn jpeg(b: &[u8]) -> Option<Info> {
     None
 }
 
+/// Whether a JPEG says that it is to be turned or mirrored when it is shown,
+/// as cameras and telephones do. Office programs show it as it is stored.
+pub fn lies_wrong(data: &[u8]) -> bool {
+    orientation(data).is_some_and(|o| (2..=8).contains(&o))
+}
+
+/// The orientation in the Exif part of a JPEG, which is a small TIFF.
+fn orientation(b: &[u8]) -> Option<u16> {
+    if !b.starts_with(&[0xFF, 0xD8]) {
+        return None;
+    }
+    let mut at = 2usize;
+    for _ in 0..64 {
+        while *b.get(at)? == 0xFF && *b.get(at + 1)? == 0xFF {
+            at += 1;
+        }
+        let marker = *b.get(at + 1)?;
+        if *b.get(at)? != 0xFF || !(0xC0..=0xFE).contains(&marker) || marker == 0xDA {
+            return None;
+        }
+        let len = be16(b, at + 2)? as usize;
+        let part = b.get(at + 4..at.checked_add(2 + len)?)?;
+        if marker == 0xE1
+            && let Some(tiff) = part.strip_prefix(b"Exif\0\0")
+        {
+            let little = tiff.starts_with(b"II*\0");
+            if !little && !tiff.starts_with(b"MM\0*") {
+                return None;
+            }
+            let short = |at: usize| {
+                let two: [u8; 2] = tiff.get(at..at.checked_add(2)?)?.try_into().ok()?;
+                Some(if little {
+                    u16::from_le_bytes(two)
+                } else {
+                    u16::from_be_bytes(two)
+                })
+            };
+            let four: [u8; 4] = tiff.get(4..8)?.try_into().ok()?;
+            let list = if little {
+                u32::from_le_bytes(four)
+            } else {
+                u32::from_be_bytes(four)
+            } as usize;
+            for i in 0..usize::from(short(list)?) {
+                let entry = list.checked_add(2 + i * 12)?;
+                if short(entry)? == 0x0112 {
+                    return short(entry.checked_add(8)?);
+                }
+            }
+            return None;
+        }
+        at = at.checked_add(2 + len)?;
+    }
+    None
+}
+
 /// Recognises a picture by its content, never by a file name.
 ///
 /// Returns an error if the bytes are none of the supported formats, if the
@@ -343,6 +399,35 @@ mod tests {
         );
         assert_eq!(info.dpi, Some((72.0, 72.0)));
         assert_eq!(info.size_pt(), (200.0, 100.0));
+    }
+
+    #[test]
+    fn a_photo_that_is_to_be_turned_is_recognised() {
+        let photo = |big: bool, value: u8| {
+            let mut tiff: Vec<u8> = if big {
+                b"MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0".to_vec()
+            } else {
+                b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec()
+            };
+            tiff.extend_from_slice(&[value, 0, 0, 0, 0, 0, 0]);
+            let mut data = vec![0xFF, 0xD8, 0xFF, 0xE1, 0, tiff.len() as u8 + 8];
+            data.extend_from_slice(b"Exif\0\0");
+            data.extend_from_slice(&tiff);
+            data
+        };
+        for big in [true, false] {
+            assert!(lies_wrong(&photo(big, 6)), "{big}");
+            assert!(!lies_wrong(&photo(big, 1)), "{big}");
+            assert!(!lies_wrong(&photo(big, 200)), "{big}");
+            // Cut off anywhere, it is no reason to fall over.
+            let whole = photo(big, 6);
+            for end in 0..whole.len() {
+                let _ = lies_wrong(&whole[..end]);
+            }
+        }
+        // No length that leads nowhere does either.
+        assert!(!lies_wrong(&[0xFF, 0xD8, 0xFF, 0xE1, 0, 0, 1, 2]));
+        assert!(!lies_wrong(&solid_png(2, 2, [0, 0, 0, 255])));
     }
 
     #[test]

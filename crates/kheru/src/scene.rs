@@ -586,6 +586,10 @@ pub struct SceneSlide {
     pub background: Option<Fill>,
     /// A picture behind everything.
     pub background_picture: Option<usize>,
+    /// Whether the slide has the colours of its design turned around.
+    pub turned: bool,
+    /// Whether what the layout draws is left out.
+    pub bare: bool,
     /// Skipped when presenting.
     pub hidden: bool,
     /// How the slide appears.

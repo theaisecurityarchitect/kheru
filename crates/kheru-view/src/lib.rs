@@ -26,6 +26,22 @@ use kheru_ooxml::Package;
 
 pub use behind::{Behind, Layouts, Mark, MarkKind};
 
+/// The mean colours of the parts of a picture, row by row, so many across
+/// and down; on white where it lets something through. Nothing for an SVG,
+/// for a picture that cannot be read and for a very large one.
+pub fn colors(
+    data: &[u8],
+    info: &kheru_ooxml::image::Info,
+    across: usize,
+    down: usize,
+) -> Option<Vec<[u8; 3]>> {
+    const MOST: u64 = 40_000_000;
+    if u64::from(info.width) * u64::from(info.height) > MOST {
+        return None;
+    }
+    pixels::Pixels::read(data, info).ok()?.means(across, down)
+}
+
 /// A number in a format such as `#,##0.0`, with the signs of a language.
 pub fn number_text(value: f64, format: &str, lang: &str) -> String {
     number::show(value, format, number::Signs::of(lang))

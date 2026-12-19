@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use kheru_ooxml::Package;
 use kheru_ooxml::color::{Color, Rgb, contrast};
-use kheru_ooxml::drawing::Fill;
+use kheru_ooxml::drawing::{Fill, Gradient, GradientKind};
 use kheru_view::{Behind, Layouts, MarkKind};
 
 use crate::decode::{MAX_PROBLEMS, Problem};
@@ -141,6 +141,75 @@ fn fill_color(fill: &Fill) -> Option<Color> {
     }
 }
 
+/// The colour a fill shows at a point: of a gradient along a line the
+/// colour between its stops.
+fn color_at(fill: &Fill, frame: &Rect, x: f64, y: f64) -> Option<Color> {
+    let Fill::Gradient(Gradient {
+        stops,
+        kind: GradientKind::Linear(angle),
+    }) = fill
+    else {
+        return fill_color(fill);
+    };
+    let (sin, cos) = (f64::from(*angle) / 60_000.0).to_radians().sin_cos();
+    let (fx, fy) = (
+        (x - frame.x) / frame.w.max(1e-6) - 0.5,
+        (y - frame.y) / frame.h.max(1e-6) - 0.5,
+    );
+    let reach = (sin.abs() + cos.abs()) / 2.0;
+    let at = ((fx * cos + fy * sin) / reach.max(1e-6) / 2.0 + 0.5) * 100_000.0;
+    let next = stops.iter().position(|s| f64::from(s.0) >= at);
+    let (a, b) = match next {
+        Some(0) => return Some(stops[0].1),
+        Some(i) => (&stops[i - 1], &stops[i]),
+        None => return stops.last().map(|s| s.1),
+    };
+    let t = (at - f64::from(a.0)) / f64::from(b.0 - a.0).max(1.0);
+    // Only how much they let through differs along a veil; between other
+    // colours the nearer one is taken.
+    let near = if t < 0.5 { a.1 } else { b.1 };
+    if a.1.base != b.1.base {
+        return Some(near);
+    }
+    let alpha = |c: &Color| f64::from(c.alpha.unwrap_or(100_000)) / 100_000.0;
+    Some(near.with_alpha(alpha(&a.1) + (alpha(&b.1) - alpha(&a.1)) * t))
+}
+
+/// The colours of a picture behind a slide, coarsely.
+pub struct Photo {
+    colors: Vec<Rgb>,
+    /// Its width by its height.
+    aspect: f64,
+}
+
+/// How many colours of a picture are looked at across and down.
+const PHOTO: (usize, usize) = (64, 36);
+
+impl Photo {
+    /// Nothing for a drawing, or a picture that cannot be read.
+    pub fn of(media: &crate::scene::Media) -> Option<Self> {
+        let colors = kheru_view::colors(&media.data, &media.info, PHOTO.0, PHOTO.1)?;
+        Some(Self {
+            colors,
+            aspect: f64::from(media.info.width) / f64::from(media.info.height),
+        })
+    }
+
+    /// The colour at a place of the slide, which the picture fills.
+    fn at(&self, x: f64, y: f64, size: &crate::model::SlideSize) -> Option<Rgb> {
+        let (mut u, mut v) = (x / size.width, y / size.height);
+        let frame = size.width / size.height;
+        if frame > self.aspect {
+            v = 0.5 + (v - 0.5) * self.aspect / frame;
+        } else {
+            u = 0.5 + (u - 0.5) * frame / self.aspect;
+        }
+        let cell = |t: f64, n: usize| ((t * n as f64).max(0.0) as usize).min(n - 1);
+        let i = cell(v, PHOTO.1) * PHOTO.0 + cell(u, PHOTO.0);
+        self.colors.get(i).copied()
+    }
+}
+
 /// The contrast of a text, what it should be, and the row and the column of
 /// a table it is in.
 type Faint = (f64, f64, Option<(usize, usize)>);
@@ -150,6 +219,7 @@ struct View<'a> {
     design: &'a Design,
     slide: &'a SceneSlide,
     back: Option<&'a Behind>,
+    photo: Option<&'a Photo>,
     work: Work,
     points: Work,
     pixels: Work,
@@ -160,18 +230,25 @@ impl View<'_> {
     /// the background of the slide. `None` when a picture is in the way.
     fn at(&self, below: &[&Shape], own: Option<&Fill>, x: f64, y: f64) -> Option<Rgb> {
         let (design, slide) = (self.design, self.slide);
-        if slide.background_picture.is_some() {
-            return None;
-        }
+        // With a template its layout draws over the picture.
+        let photo = match (slide.background_picture, self.photo) {
+            (None, _) => None,
+            (Some(_), Some(photo)) if self.back.is_none() => Some(photo.at(x, y, &design.size)?),
+            _ => return None,
+        };
         let base = match &slide.background {
             Some(fill) => Some(fill_color(fill)?),
             None => None,
         };
         let mut decor: &[Shape] = &[];
-        let mut rgb = if let Some(back) = self.back {
+        let mut rgb = if photo.is_some() {
+            photo
+        } else if let Some(back) = self.back {
             back.at(x, y)
         } else {
-            if let Some(l) = design.layouts.get(slide.layout) {
+            if let Some(l) = design.layouts.get(slide.layout)
+                && !slide.bare
+            {
                 decor = &l.decor;
             }
             Some(design.rgb(&base.unwrap_or_else(|| design.background(slide.layout))))
@@ -183,7 +260,7 @@ impl View<'_> {
             match &shape.kind {
                 ShapeKind::Text(t) => match &t.fill {
                     Some(Fill::None) | None => {}
-                    Some(fill) => rgb = self.over(&fill_color(fill)?, rgb),
+                    Some(fill) => rgb = self.over(&color_at(fill, &shape.frame, x, y)?, rgb),
                 },
                 ShapeKind::Picture(_) => return None,
                 _ => {}
@@ -226,9 +303,14 @@ impl View<'_> {
         let near: Vec<&Shape> = below
             .iter()
             .copied()
-            .filter(|s| s.rotate != 0.0 || self.back.is_none() || touch(&s.frame, &bounds))
+            .filter(|s| {
+                s.rotate != 0.0
+                    || !(self.back.is_some() || self.photo.is_some())
+                    || touch(&s.frame, &bounds)
+            })
             .collect();
-        let many = self.back.is_some() && self.points.take(ACROSS * DOWN * (near.len() + 1));
+        let many = (self.back.is_some() || self.photo.is_some())
+            && self.points.take(ACROSS * DOWN * (near.len() + 1));
         let (across, down) = if many { (ACROSS, DOWN) } else { (1, 1) };
         let mut found: BTreeMap<Rgb, usize> = BTreeMap::new();
         for i in 0..across * down {
@@ -394,7 +476,7 @@ fn palest(
     shape: &Shape,
 ) -> Option<(f64, f64)> {
     let design = view.design;
-    let area = if view.back.is_some() {
+    let area = if view.back.is_some() || view.photo.is_some() {
         words(text, f, design)
     } else {
         f
@@ -461,7 +543,12 @@ fn palest(
 }
 
 /// Checks one slide and adds what it finds to `out`.
-pub fn slide(design: &Design, slide: &SceneSlide, back: Option<&Behind>, out: &mut Vec<Problem>) {
+pub fn slide(
+    design: &Design,
+    slide: &SceneSlide,
+    (back, photo): (Option<&Behind>, Option<&Photo>),
+    out: &mut Vec<Problem>,
+) {
     let (width, height) = (design.size.width, design.size.height);
     // Looked at once per shape, not once per pair of shapes.
     // Groups are looked into: what counts is what they hold.
@@ -502,6 +589,7 @@ pub fn slide(design: &Design, slide: &SceneSlide, back: Option<&Behind>, out: &m
         design,
         slide,
         back,
+        photo,
         work: Work::new(),
         points: Work::of(MAX_POINTS),
         pixels: Work::of(MAX_PIXELS),

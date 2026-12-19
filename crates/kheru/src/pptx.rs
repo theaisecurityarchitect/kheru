@@ -533,6 +533,11 @@ fn write_ph(w: &mut XmlWriter, ph: Ph) {
     w.end();
 }
 
+/// The colours of a theme that a colour map passes through.
+const ACCENTS: [&str; 8] = [
+    "accent1", "accent2", "accent3", "accent4", "accent5", "accent6", "hlink", "folHlink",
+];
+
 fn write_background(w: &mut XmlWriter, fill: &Fill) {
     w.start("p:bg");
     w.start("p:bgPr");
@@ -1236,9 +1241,7 @@ impl Writer<'_> {
             .attr("tx1", "dk1")
             .attr("bg2", "lt2")
             .attr("tx2", "dk2");
-        for name in [
-            "accent1", "accent2", "accent3", "accent4", "accent5", "accent6", "hlink", "folHlink",
-        ] {
+        for name in ACCENTS {
             w.attr(name, name);
         }
         w.end();
@@ -1350,6 +1353,9 @@ impl Writer<'_> {
         if slide.hidden {
             w.attr("show", 0);
         }
+        if slide.bare {
+            w.attr("showMasterSp", 0);
+        }
         w.start("p:cSld");
         if let Some(media) = slide.background_picture {
             let (rel_id, svg_rel_id) = self.picture_rels(&part, media, None)?;
@@ -1399,7 +1405,29 @@ impl Writer<'_> {
         w.end();
         w.end();
         w.start("p:clrMapOvr");
-        w.start("a:masterClrMapping").end();
+        if slide.turned {
+            w.start("a:overrideClrMapping");
+            let design = self.design.of_slide(slide.layout, true);
+            for (slot, name) in [
+                (SchemeColor::Bg1, "bg1"),
+                (SchemeColor::Tx1, "tx1"),
+                (SchemeColor::Bg2, "bg2"),
+                (SchemeColor::Tx2, "tx2"),
+            ] {
+                let to = design.color_map.iter().find(|(from, _)| *from == slot);
+                w.attr(name, to.map_or(slot, |(_, to)| *to).name());
+            }
+            for name in ACCENTS {
+                let to = design
+                    .color_map
+                    .iter()
+                    .find(|(from, _)| from.name() == name);
+                w.attr(name, to.map_or(name, |(_, to)| to.name()));
+            }
+            w.end();
+        } else {
+            w.start("a:masterClrMapping").end();
+        }
         w.end();
         if let Some(t) = &slide.transition {
             crate::motion::write_transition(&mut w, t);
