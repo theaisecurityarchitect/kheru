@@ -18,6 +18,8 @@ const MAX_PEN: f32 = 1500.0;
 const MAX_STEPS: usize = 1_000_000;
 /// The most straight pieces curves are made of where they are cut off.
 const MAX_PIECES: usize = 1_000_000;
+/// Outlines of more steps are drawn as they are.
+const MAX_GENTLE: usize = 100_000;
 /// The most dashes of one line.
 const MAX_DASHES: f64 = 100_000.0;
 /// Text is drawn in portions of so many steps.
@@ -208,6 +210,169 @@ impl Outline {
             t = u;
         }
         end
+    }
+
+    /// The outline of the line a pen draws along this one, all in measures
+    /// `by` times as large.
+    pub fn line_of(&self, pen: &Pen, by: f64) -> Option<Self> {
+        if self.0.len() > MAX_STEPS {
+            return None;
+        }
+        let mut s = Stroke::new(((pen.width * by) as f32).clamp(0.6, MAX_PEN));
+        s.cap(pen.cap).join(pen.join).miter_limit(pen.miter as f32);
+        let dash: Vec<f32> = pen.dash.iter().map(|d| (d * by) as f32).collect();
+        let round = f64::from(dash.iter().sum::<f32>());
+        if round >= 1.0 && self.reach() / round < MAX_DASHES {
+            s.dash(&dash, (pen.start * by) as f32);
+        }
+        let mut out: Vec<Command> = Vec::new();
+        zeno::apply(&self.gentle().commands(), Style::Stroke(s), None, &mut out);
+        let at = |v: Vector| (f64::from(v.x), f64::from(v.y));
+        Some(Self(
+            out.into_iter()
+                .map(|c| match c {
+                    Command::MoveTo(p) => Step::Move(at(p).0, at(p).1),
+                    Command::LineTo(p) => Step::Line(at(p).0, at(p).1),
+                    Command::QuadTo(a, p) => Step::Quad(at(a).0, at(a).1, at(p).0, at(p).1),
+                    Command::CurveTo(a, b, p) => {
+                        Step::Cubic(at(a).0, at(a).1, at(b).0, at(b).1, at(p).0, at(p).1)
+                    }
+                    Command::Close => Step::Close,
+                })
+                .collect(),
+        ))
+    }
+
+    /// The same with its curves in shorter pieces. The rasterizer moves the
+    /// control points of a curve aside to get the edges of its line, which is
+    /// true only for pieces that turn a little.
+    fn gentle(&self) -> Self {
+        if self.0.len() > MAX_GENTLE {
+            return self.clone();
+        }
+        let mut out = Self(Vec::with_capacity(self.0.len()));
+        let (mut begin, mut at) = ((0.0, 0.0), (0.0, 0.0));
+        for s in &self.0 {
+            let (b, c, d) = match *s {
+                Step::Cubic(a, b, c, d, x, y) => ((a, b), (c, d), (x, y)),
+                Step::Quad(a, b, x, y) => {
+                    let near = |p: Point| (p.0 + (a - p.0) / 1.5, p.1 + (b - p.1) / 1.5);
+                    (near(at), near((x, y)), (x, y))
+                }
+                Step::Move(x, y) => {
+                    (begin, at) = ((x, y), (x, y));
+                    out.0.push(*s);
+                    continue;
+                }
+                Step::Line(x, y) => {
+                    at = (x, y);
+                    out.0.push(*s);
+                    continue;
+                }
+                Step::Close => {
+                    at = begin;
+                    out.0.push(*s);
+                    continue;
+                }
+            };
+            // How far the control points turn, in pieces of 12 degrees.
+            let sides = [(at, b), (b, c), (c, d)].map(|(p, q)| (q.0 - p.0, q.1 - p.1));
+            let mut turn = 0.0;
+            let mut last: Option<Point> = None;
+            for v in sides.into_iter().filter(|v| v.0.hypot(v.1) > 1.0e-6) {
+                if let Some(u) = last {
+                    turn += (u.0 * v.1 - u.1 * v.0).atan2(u.0 * v.0 + u.1 * v.1).abs();
+                }
+                last = Some(v);
+            }
+            let n = (turn.to_degrees() / 12.0).ceil().clamp(1.0, 32.0);
+            let mut rest = [at, b, c, d];
+            for i in 0..n as usize {
+                // The first part of what is left.
+                let t = 1.0 / (n - i as f64);
+                let on = |p: Point, q: Point| (p.0 + (q.0 - p.0) * t, p.1 + (q.1 - p.1) * t);
+                let [a, b, c, d] = rest;
+                let (ab, bc, cd) = (on(a, b), on(b, c), on(c, d));
+                let (abc, bcd) = (on(ab, bc), on(bc, cd));
+                let middle = if t >= 1.0 { d } else { on(abc, bcd) };
+                out.0
+                    .push(Step::Cubic(ab.0, ab.1, abc.0, abc.1, middle.0, middle.1));
+                rest = [middle, bcd, cd, d];
+            }
+            at = d;
+        }
+        out
+    }
+
+    /// The tips of sharp corners. The rasterizer cuts every corner of less
+    /// than a right angle off, however far it may reach.
+    pub fn tips(&self, width: f64, limit: f64) -> Self {
+        type Way = (f64, f64);
+        let way = |from: Point, to: &[Point]| -> Option<Way> {
+            to.iter().find_map(|p| {
+                let (x, y) = (p.0 - from.0, p.1 - from.1);
+                let l = x.hypot(y);
+                (l > 1.0e-6).then(|| (x / l, y / l))
+            })
+        };
+        let r = width / 2.0;
+        let mut out = Self::default();
+        let mut corner = |p: Point, u: Way, v: Way| {
+            let dot = u.0 * v.0 + u.1 * v.1;
+            let half = ((1.0 + dot) / 2.0).max(0.0).sqrt();
+            // Corners of a right angle and more have their tips.
+            if dot >= 0.0 || half * limit < 1.0 || half < 1.0e-3 {
+                return;
+            }
+            let side = if u.0 * v.1 - u.1 * v.0 > 0.0 { r } else { -r };
+            let (a, b) = ((u.1 * side, -u.0 * side), (v.1 * side, -v.0 * side));
+            let by = 1.0 / (2.0 * half * half);
+            out.figure(&[
+                p,
+                (p.0 + a.0, p.1 + a.1),
+                (p.0 + (a.0 + b.0) * by, p.1 + (a.1 + b.1) * by),
+                (p.0 + b.0, p.1 + b.1),
+            ]);
+        };
+        let (mut begin, mut at) = ((0.0, 0.0), (0.0, 0.0));
+        let (mut first, mut last): (Option<Way>, Option<Way>) = (None, None);
+        for s in &self.0 {
+            let (leaves, comes, to) = match *s {
+                Step::Move(x, y) => {
+                    (begin, at) = ((x, y), (x, y));
+                    (first, last) = (None, None);
+                    continue;
+                }
+                Step::Line(x, y) => (way(at, &[(x, y)]), way(at, &[(x, y)]), (x, y)),
+                Step::Quad(a, b, x, y) => {
+                    let back = way((x, y), &[(a, b), at]);
+                    (
+                        way(at, &[(a, b), (x, y)]),
+                        back.map(|w| (-w.0, -w.1)),
+                        (x, y),
+                    )
+                }
+                Step::Cubic(a, b, c, d, x, y) => {
+                    let back = way((x, y), &[(c, d), (a, b), at]);
+                    let out = way(at, &[(a, b), (c, d), (x, y)]);
+                    (out, back.map(|w| (-w.0, -w.1)), (x, y))
+                }
+                Step::Close => (way(at, &[begin]), way(at, &[begin]), begin),
+            };
+            if let (Some(u), Some(v)) = (last, leaves) {
+                corner(at, u, v);
+            }
+            first = first.or(leaves);
+            last = comes.or(last);
+            at = to;
+            if matches!(s, Step::Close) {
+                if let (Some(u), Some(v)) = (last, first) {
+                    corner(at, u, v);
+                }
+                (first, last) = (None, None);
+            }
+        }
+        out
     }
 
     /// The same outline, moved, turned and scaled.
@@ -687,6 +852,23 @@ pub struct Pen {
     pub dash: Vec<f64>,
     pub cap: Cap,
     pub join: Join,
+    /// How far a corner may reach out, in widths of the line.
+    pub miter: f64,
+    /// Where in the dashes the line begins.
+    pub start: f64,
+}
+
+impl Default for Pen {
+    fn default() -> Self {
+        Self {
+            width: 1.0,
+            dash: Vec::new(),
+            cap: Cap::Butt,
+            join: Join::Miter,
+            miter: 4.0,
+            start: 0.0,
+        }
+    }
 }
 
 /// How much of each pixel something covers, and where.
@@ -1006,6 +1188,18 @@ impl Canvas {
         }
     }
 
+    /// Measures only: covers are worked out for it, and nothing is painted.
+    pub fn measures(width: usize, height: usize, deadline: Option<Instant>) -> Self {
+        Self {
+            data: Vec::new(),
+            deadline,
+            width,
+            height,
+            late: Cell::new(false),
+            dropped: Cell::new(false),
+        }
+    }
+
     /// Whether the time is up. From then on nothing is drawn.
     pub fn late(&self) -> bool {
         if !self.late.get() && self.deadline.is_some_and(|d| Instant::now() > d) {
@@ -1024,7 +1218,8 @@ impl Canvas {
         self.cover_by(outline, m, pen, Rule::EvenOdd)
     }
 
-    fn cover_by(
+    /// The same by one of the two rules of what is inside.
+    pub fn cover_by(
         &self,
         outline: &Outline,
         m: &Matrix,
@@ -1072,7 +1267,10 @@ impl Canvas {
         let grow = f64::from(grow);
         let (tx, ty) = ((b[0] - grow).floor(), (b[1] - grow).floor());
         let outline = outline.moved(&Matrix::shift(-tx, -ty));
-        let commands = outline.commands();
+        let commands = match pen {
+            Some(_) => outline.gentle().commands(),
+            None => outline.commands(),
+        };
         let dash: Vec<f32> = pen
             .map(|p| p.dash.iter().map(|d| (d * scale) as f32).collect())
             .unwrap_or_default();
@@ -1086,9 +1284,9 @@ impl Canvas {
             }
             Some(p) => {
                 let mut s = Stroke::new(width);
-                s.cap(p.cap).join(p.join);
+                s.cap(p.cap).join(p.join).miter_limit(p.miter as f32);
                 if dashed {
-                    s.dash(&dash, 0.0);
+                    s.dash(&dash, (p.start * scale) as f32);
                 }
                 mask.style(Style::Stroke(s));
             }
@@ -1098,13 +1296,27 @@ impl Canvas {
         if w == 0 || h == 0 || alpha.len() < w * h {
             return None;
         }
-        Some(Cover {
+        let cover = Cover {
             alpha,
             left: i64::from(place.left) + tx as i64,
             top: i64::from(place.top) + ty as i64,
             width: w,
             height: h,
-        })
+        };
+        // Where a dash ends is not followed, so tips are for whole lines.
+        let sharp = pen.filter(|p| p.join == Join::Miter && !dashed);
+        let tips = sharp.map(|p| outline.tips(f64::from(width), p.miter));
+        if let Some(tips) = tips.filter(|t| !t.0.is_empty()) {
+            let back = Matrix::shift(tx, ty);
+            let more = self.cover_by(&tips, &back, None, Rule::NonZero);
+            return Cover::joined(
+                &[Some(cover), more]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>(),
+            );
+        }
+        Some(cover)
     }
 
     /// Paints what is covered.
@@ -1268,6 +1480,7 @@ mod tests {
                 dash: Vec::new(),
                 cap: Cap::Butt,
                 join: Join::Miter,
+                ..Pen::default()
             };
             let cover = c.cover(&o, &Matrix::ONE, Some(&pen)).unwrap();
             c.paint(&cover, &Paint::Solid([0, 0, 0, 255]), &Matrix::ONE);
@@ -1345,6 +1558,7 @@ mod tests {
                 dash: vec![1.0, v],
                 cap: Cap::Butt,
                 join: Join::Miter,
+                ..Pen::default()
             };
             if let Some(cover) = c.cover(&o, &Matrix::ONE, Some(&pen)) {
                 c.paint(&cover, &Paint::Solid([0, 0, 0, 255]), &Matrix::ONE);

@@ -18,6 +18,8 @@ pub struct Pixels {
     pub data: Vec<[u8; 4]>,
     /// The size in points it has by itself.
     pub natural: (f64, f64),
+    /// What in it is not as it should be, if it was drawn from an SVG.
+    pub notes: Vec<&'static str>,
     /// The same at half the size, once it was asked for.
     half: OnceCell<Rc<Self>>,
 }
@@ -135,6 +137,48 @@ fn bmp_pixels(data: &[u8]) -> Decoded {
 }
 
 impl Pixels {
+    /// From dots whose colours are multiplied already.
+    pub fn from_dots(width: usize, height: usize, data: Vec<[u8; 4]>, natural: (f64, f64)) -> Self {
+        Self {
+            width,
+            height,
+            data,
+            natural,
+            notes: Vec::new(),
+            half: OnceCell::new(),
+        }
+    }
+
+    /// The picture as a PNG file that lets through what it does not cover.
+    pub fn png(&self) -> Result<Vec<u8>, String> {
+        let bad = |e: png::EncodingError| format!("the picture cannot be written: {e}");
+        let mut out = Vec::new();
+        let mut encoder = png::Encoder::new(&mut out, self.width as u32, self.height as u32);
+        // Without anything that shines through it takes less room.
+        let opaque = self.data.iter().all(|d| d[3] == 255);
+        encoder.set_color(if opaque {
+            png::ColorType::Rgb
+        } else {
+            png::ColorType::Rgba
+        });
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().map_err(bad)?;
+        let per = if opaque { 3 } else { 4 };
+        let mut bytes = Vec::with_capacity(self.data.len() * per);
+        for d in &self.data {
+            let a = u32::from(d[3]);
+            let full = |v: u8| {
+                let v = (u32::from(v) * 255 + a / 2).checked_div(a);
+                v.unwrap_or(0).min(255) as u8
+            };
+            let c = [full(d[0]), full(d[1]), full(d[2]), d[3]];
+            bytes.extend_from_slice(&c[..per]);
+        }
+        writer.write_image_data(&bytes).map_err(bad)?;
+        writer.finish().map_err(bad)?;
+        Ok(out)
+    }
+
     /// Reads a picture whose head was read before.
     pub fn read(data: &[u8], info: &Info) -> Result<Self, String> {
         if u64::from(info.width) * u64::from(info.height) > MAX_PIXELS {
@@ -163,6 +207,7 @@ impl Pixels {
             height,
             data,
             natural: info.size_pt(),
+            notes: Vec::new(),
             half: OnceCell::new(),
         })
     }
@@ -194,6 +239,7 @@ impl Pixels {
             height: h,
             data,
             natural: self.natural,
+            notes: self.notes.clone(),
             half: OnceCell::new(),
         }
     }

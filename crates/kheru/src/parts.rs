@@ -134,6 +134,11 @@ struct Badge {
     side: f64,
 }
 
+/// The longer side of the bitmap of an SVG, in pixels.
+const BITMAP_SIDE: usize = 1600;
+/// How long drawing one may take.
+const MAX_BITMAP_TIME: std::time::Duration = std::time::Duration::from_secs(10);
+
 impl Builder<'_> {
     // ----- pictures -----
 
@@ -316,6 +321,55 @@ impl Builder<'_> {
         Some(self.media.len() - 1)
     }
 
+    /// How long something may be done with an SVG.
+    fn bitmap_time(&self) -> std::time::Duration {
+        self.deadline.map_or(MAX_BITMAP_TIME, |d| {
+            d.saturating_duration_since(std::time::Instant::now())
+                .min(MAX_BITMAP_TIME)
+        })
+    }
+
+    /// Draws the bitmap of an SVG, once for each, and tells what in it is not
+    /// as it should be.
+    fn bitmap_of(&mut self, media: usize, path: &str) -> Option<usize> {
+        let key = format!("bitmap of {media}");
+        if let Some(i) = self.drawn_index.get(&key) {
+            return Some(*i);
+        }
+        let hint = if path.contains("/background_picture") {
+            "use a PNG or JPEG as the background if that matters"
+        } else {
+            "add \"fallback\" with a PNG or JPEG of the picture"
+        };
+        let time = self.bitmap_time();
+        let drawn = kheru_view::draw_svg(
+            &self.media[media].data,
+            BITMAP_SIDE,
+            self.limits.max_picture_side,
+            &self.limits.package,
+            time,
+        );
+        let Ok(drawn) = drawn else {
+            self.warn(
+                path,
+                "the SVG could not be drawn as a bitmap in the time there is; programs that cannot show SVG, such as PowerPoint before 2016, show nothing here",
+                Some(hint),
+            );
+            return None;
+        };
+        if !drawn.notes.is_empty() {
+            self.warn(
+                path,
+                format!(
+                    "programs that cannot show SVG, such as PowerPoint before 2016, show a bitmap that differs from it in: {}",
+                    drawn.notes.join("; ")
+                ),
+                Some(hint),
+            );
+        }
+        self.drawn(&key, path, || drawn.png)
+    }
+
     /// Finds the bitmap that stands in for an SVG where SVG cannot be shown.
     pub(crate) fn load_fallback(
         &mut self,
@@ -324,19 +378,24 @@ impl Builder<'_> {
         path: &str,
     ) -> Option<usize> {
         let info = self.media[media].info;
-        let Some(src) = fallback else {
-            if info.format == Format::Svg {
+        if info.format == Format::Svg && self.svg_seen.insert(media) {
+            let lacks = kheru_view::svg_lacks(
+                &self.media[media].data,
+                &self.limits.package,
+                self.bitmap_time(),
+            );
+            if !lacks.is_empty() {
                 self.warn(
                     path,
-                    "programs that cannot show SVG, such as PowerPoint before 2016, show nothing here",
-                    Some(if path.contains("/background_picture") {
-                        "use a PNG or JPEG as the background if that matters"
-                    } else {
-                        "add \"fallback\" with a PNG or JPEG of the picture"
-                    }),
+                    format!("PowerPoint does not show in this SVG: {}", lacks.join("; ")),
+                    Some("change it in the drawing, for example by turning text and effects into outlines, or use a PNG"),
                 );
             }
-            return None;
+        }
+        let Some(src) = fallback else {
+            return (info.format == Format::Svg)
+                .then(|| self.bitmap_of(media, path))
+                .flatten();
         };
         let at = format!("{path}/fallback");
         if info.format != Format::Svg {

@@ -586,6 +586,8 @@ pub struct SceneSlide {
     pub background: Option<Fill>,
     /// A picture behind everything.
     pub background_picture: Option<usize>,
+    /// The bitmap of it, if it is an SVG.
+    pub background_bitmap: Option<usize>,
     /// Whether the slide has the colours of its design turned around.
     pub turned: bool,
     /// Whether what the layout draws is left out.

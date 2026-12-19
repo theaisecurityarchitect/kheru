@@ -272,7 +272,8 @@ fn the_worst_place_of_a_restless_picture_counts() {
         let v = if (x / 2 + y / 2) % 2 == 0 { 255 } else { 0 };
         [v, v, v, 255]
     });
-    let drawing = br##"<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900"><rect width="1600" height="900" fill="#000"/></svg>"##;
+    // Kheru looks into a drawing as well.
+    let drawing = br##"<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900"><pattern id="p" width="10" height="10" patternUnits="userSpaceOnUse"><rect width="10" height="10" fill="#fff"/><rect width="5" height="10"/></pattern><rect width="1600" height="900" fill="url(#p)"/></svg>"##;
     for (name, data) in [("board.png", board), ("drawing.svg", drawing.to_vec())] {
         for tone in ["light", "dark"] {
             let of = |shade: f64| {
@@ -291,7 +292,7 @@ fn the_worst_place_of_a_restless_picture_counts() {
 
 #[test]
 fn a_drawing_behind_a_slide_gets_advice_that_fits() {
-    let drawing = br##"<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900"><rect width="1600" height="900" fill="#000"/></svg>"##;
+    let drawing = br##"<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900"><rect width="1600" height="900" fill="#000"/><text y="90" font-family="Papyrus">a</text></svg>"##;
     let s = json!({"title": "Short", "background_picture": {"src": "drawing.svg"}});
     let (_, warnings) = slide_with(&s, "drawing.svg", drawing.to_vec());
     let hint = warnings

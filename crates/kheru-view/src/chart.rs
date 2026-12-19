@@ -562,6 +562,7 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                 dash: Vec::new(),
                 cap: Cap::Round,
                 join: Join::Round,
+                ..Pen::default()
             },
             head: None,
             tail: None,
@@ -1898,6 +1899,7 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                             dash: Vec::new(),
                             cap: Cap::Butt,
                             join: Join::Miter,
+                            ..Pen::default()
                         },
                         head: None,
                         tail: None,

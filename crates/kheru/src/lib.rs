@@ -682,7 +682,9 @@ fn lay_out_raw(
         } else {
             behind.of(design, slide)
         };
-        let photo = slide.background_picture.map(|i| {
+        // Of a drawing the bitmap of it is looked at.
+        let photo = slide.background_bitmap.or(slide.background_picture);
+        let photo = photo.map(|i| {
             photos
                 .entry(i)
                 .or_insert_with(|| check::Photo::of(&media[i]))

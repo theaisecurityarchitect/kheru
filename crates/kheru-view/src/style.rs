@@ -482,7 +482,16 @@ impl Look {
     /// A picture as a fill, from `a:blipFill` or `p:blipFill`.
     pub fn picture_fill(&self, el: &Element, ph: Option<Rgba>) -> Option<Fill> {
         let blip = el.child(ns::A, "blip")?;
-        let id = blip.attr_ns(ns::R, "embed")?.to_owned();
+        // A drawing may have no bitmap beside it.
+        let embed = |e: &Element| {
+            let id = e.attr_ns(ns::R, "embed").filter(|id| !id.is_empty())?;
+            Some(id.to_owned())
+        };
+        let id = embed(blip).or_else(|| {
+            let more = blip.child(ns::A, "extLst")?;
+            let all = more.elements().flat_map(Element::elements);
+            all.filter(|e| e.local() == "svgBlip").find_map(embed)
+        })?;
         let sides = |e: Option<&Element>| {
             ["l", "t", "r", "b"].map(|n| {
                 e.and_then(|e| share(e, n))
@@ -728,6 +737,11 @@ impl Look {
                 dash,
                 cap,
                 join,
+                miter: all
+                    .iter()
+                    .find_map(|l| number(l.child(ns::A, "miter")?, "lim"))
+                    .map_or(8.0, |v| (v / 100_000.0).clamp(1.0, 1000.0)),
+                ..Pen::default()
             },
             head: end("headEnd"),
             tail: end("tailEnd"),

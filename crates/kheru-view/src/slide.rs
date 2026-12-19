@@ -19,6 +19,8 @@ use crate::preset::{self, Part};
 use crate::style::{Effects, EndKind, Fill, Line, Look, fill_of, length, number, share, yes};
 use crate::text::{self, Align, Anchor, Face, OBJECT, Para, Space, Span};
 
+/// The longer side of an SVG of the file when it is drawn, in pixels.
+const SVG_SIDE: usize = 2000;
 /// How deep groups may lie in each other.
 const MAX_DEPTH: usize = 32;
 /// The most steps of the outlines of all formulas of a slide.
@@ -233,6 +235,19 @@ impl<'a> Deck<'a> {
             let kind = "its kind cannot be drawn here, or it is damaged";
             let info = kheru_ooxml::image::sniff(data, u32::MAX, &self.limits.package)
                 .map_err(|_| kind)?;
+            if info.format == kheru_ooxml::image::Format::Svg {
+                let drawn = crate::svg::draw(
+                    data,
+                    SVG_SIDE,
+                    self.limits.max_side,
+                    &self.limits.package,
+                    Some(self.deadline.get()),
+                );
+                let drawn = drawn.map_err(|_| kind)?;
+                let mut pixels = drawn.pixels;
+                pixels.notes = drawn.notes;
+                return Ok(pixels);
+            }
             let count = u64::from(info.width) * u64::from(info.height);
             if info.width.max(info.height) > self.limits.max_side
                 || count > crate::pixels::MAX_PIXELS
@@ -1130,6 +1145,7 @@ impl<'d, 'a> Page<'d, 'a> {
                         dash: Vec::new(),
                         cap: zeno::Cap::Round,
                         join: zeno::Join::Round,
+                        ..Default::default()
                     };
                     covers.extend(self.canvas.cover(&part.outline, &at, Some(&pen)));
                 }
@@ -1274,6 +1290,10 @@ impl<'d, 'a> Page<'d, 'a> {
                         return;
                     }
                 };
+                for what in &pixels.notes {
+                    self.look
+                        .note(format!("not as it should be in an SVG: {what}"));
+                }
                 let (cw, ch) = (
                     (1.0 - crop[0] - crop[2]).max(1.0e-3),
                     (1.0 - crop[1] - crop[3]).max(1.0e-3),

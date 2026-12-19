@@ -676,7 +676,8 @@ pub fn draw_span(
             width,
             dash: Vec::new(),
             cap: Cap::Butt,
-            join: Join::Miter,
+            join: Join::Round,
+            ..Pen::default()
         };
         if let Some(c) = canvas.cover(&outline, m, Some(&pen)) {
             canvas.paint(&c, &Paint::Solid(color), m);

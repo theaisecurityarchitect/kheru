@@ -118,8 +118,8 @@ it is can be chosen; 0 leaves it out:
 The veil has the colour of the slide, or the one given as `background`. The
 contrast of the text with what is really behind it, picture and veil, is
 checked as on any other slide, at the darkest and the lightest places. A
-picture that Kheru cannot look into, such as an SVG or one of more than 40
-million points, counts as black and white everywhere. The logo and other
+picture that Kheru cannot look into, such as one of more than 40 million
+points, counts as black and white everywhere. The logo and other
 decoration of a template do not show on such a slide, as they would lie under
 the veil; with `"shade": 0` they stay. Footer and slide number do not show on
 such a slide unless it says `"footer": true`, and a title slide goes without
@@ -641,11 +641,15 @@ at the sides) or `stretch`. `mask` is `none`, `rounded` or `circle`;
 in a JPEG, a PNG or a film, such as where and when it was taken, is left out.
 
 An SVG stays a drawing in the file, sharp at any size. Programs that cannot
-show SVG, such as PowerPoint before 2016, need a bitmap beside it: name a PNG
-or JPEG of the same picture as `fallback`. Without one they show nothing in
-its place, and a warning says so. Kheru does not draw the bitmap itself. As
-`background_picture` an SVG has no bitmap beside it; use a PNG or JPEG if
-older programs matter.
+show SVG, such as PowerPoint before 2016, need a bitmap beside it. Kheru
+draws it, 1600 pixels along the longer side, also behind a slide
+(`background_picture`). Letters are set in Liberation Sans there, and a few
+rare things are left out; a warning says what. A PNG or JPEG of your own
+named as `fallback` takes its place.
+
+PowerPoint itself does not show everything a browser shows. Shapes with the
+filter `feDropShadow` and text along a line vanish without a word, for
+example. Kheru warns of what was seen to be missing.
 
 An SVG is read before it is taken, by the same rules as in Hieratic: only
 elements that draw, no scripts, links or animations, no address that leads
@@ -1274,7 +1278,7 @@ slide. They are for looking a deck over, not a replacement for PowerPoint:
   end where they would. Characters it lacks, such as Chinese or emoji, are
   boxes; Arabic is not joined.
 - A slide is shown as it is when every effect has played, without movement.
-- Pictures that are only an SVG, or EMF and WMF, are grey boxes; so is what
+- EMF and WMF are grey boxes; so is what
   an object of another program shows. Reflections that are turned or lean,
   the effects of a group within such a group, bevels and 3-D, bent text, artistic effects and some rare changes to
   the colours of pictures, error bars,

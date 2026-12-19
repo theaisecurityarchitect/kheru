@@ -52,7 +52,10 @@ an AI agent that has been taken over.
     One slide is held in memory at a time.
 - An SVG may only draw. Elements and addresses are let through by a list;
   scripts, links, animations and everything outside the picture are refused,
-  and so is a picture that would keep a program drawing for very long.
+  and so is a picture that would keep a program drawing for very long. Kheru
+  draws it itself only after that check, with limits for the time (10 s), the
+  depth, the sheets held at a time, the pixels of pictures within and the
+  steps of filters.
 - Data that is filled into a document gives values, never parts of a
   presentation: what it contains is not read as a placeholder, not in a new
   presentation and not in a file that is changed; in a text it is text; and

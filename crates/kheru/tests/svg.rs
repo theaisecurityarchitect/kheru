@@ -66,19 +66,33 @@ fn an_svg_goes_in_with_its_bitmap() {
 }
 
 #[test]
-fn an_svg_alone_is_shown_and_pointed_out() {
+fn an_svg_alone_gets_a_bitmap_drawn() {
     let out = make(&picture(r#""src": "plant.svg""#), &assets());
-    let slide = text(&sound(&out.pptx), "/ppt/slides/slide1.xml");
-    assert!(slide.contains("<a:blip><a:extLst>"), "{slide}");
+    assert_eq!(out.warnings, Vec::new());
+    let pkg = sound(&out.pptx);
+    let slide = text(&pkg, "/ppt/slides/slide1.xml");
+    assert!(slide.contains("<a:blip r:embed="), "{slide}");
+    let png = pkg.names().find(|n| n.ends_with(".png")).unwrap();
+    let data = &pkg.get(png).unwrap().data;
+    let info = kheru_ooxml::image::sniff(data, 2000, &kheru_ooxml::Limits::default()).unwrap();
+    assert_eq!((info.width, info.height), (1600, 1000));
+    // What the bitmap shows otherwise is told.
+    let mut files = assets();
+    files.insert(
+        "odd.svg".into(),
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><text y="8" font-family="Papyrus">a</text></svg>"#.to_vec(),
+    );
+    let out = make(&picture(r#""src": "odd.svg""#), &files);
     assert_eq!(out.warnings.len(), 1, "{:?}", out.warnings);
-    assert!(out.warnings[0].message.contains("cannot show SVG"));
+    assert!(out.warnings[0].message.contains("another font"));
     let out = make(
         r#"{"kheru": 1, "slides": [{"title": "T", "background_picture": "plant.svg", "bullets": ["a"]}]}"#,
         &assets(),
     );
     let slide = text(&sound(&out.pptx), "/ppt/slides/slide1.xml");
     assert!(slide.find("asvg:svgBlip").unwrap() < slide.find("<p:spTree>").unwrap());
-    assert_eq!(out.warnings.len(), 1);
+    assert!(slide.find("<a:blip r:embed=").unwrap() < slide.find("<p:spTree>").unwrap());
+    assert_eq!(out.warnings, Vec::new());
 }
 
 #[test]
@@ -113,7 +127,7 @@ fn an_svg_takes_the_place_of_a_picture_in_a_file_and_leaves_again() {
     let alone = make(&edit(r#"{"src": "plant.svg", "alt": "B"}"#), &files);
     let slide = text(&sound(&alone.pptx), "/ppt/slides/slide1.xml");
     assert!(slide.contains("asvg:svgBlip"), "{slide}");
-    assert_eq!(alone.warnings.len(), 1);
+    assert_eq!(alone.warnings, Vec::new());
 
     let both = make(
         &edit(r#"{"src": "plant.svg", "fallback": "square.png", "alt": "B"}"#),
@@ -179,4 +193,28 @@ fn an_svg_of_a_file_is_checked_as_well() {
         err.problems[0].message.contains("cannot be carried over"),
         "{err}"
     );
+}
+
+#[test]
+fn what_powerpoint_leaves_out_of_an_svg_is_told_once() {
+    let mut files = assets();
+    files.insert(
+        "shadow.svg".into(),
+        br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 90 90"><filter id="f"><feDropShadow/></filter><rect width="50" height="50" filter="url(#f)"/></svg>"##.to_vec(),
+    );
+    for more in ["", r#", "fallback": "square.png""#] {
+        let one = format!(
+            r#"{{"title": "T", "elements": [{{"type": "picture", "alt": "A", "src": "shadow.svg"{more}}}]}}"#
+        );
+        let out = make(
+            &format!(r#"{{"kheru": 1, "slides": [{one}, {one}]}}"#),
+            &files,
+        );
+        let told = out
+            .warnings
+            .iter()
+            .filter(|w| w.message.contains("feDropShadow"))
+            .count();
+        assert_eq!(told, 1, "{:?}", out.warnings);
+    }
 }

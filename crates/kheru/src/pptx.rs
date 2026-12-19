@@ -1358,7 +1358,7 @@ impl Writer<'_> {
         }
         w.start("p:cSld");
         if let Some(media) = slide.background_picture {
-            let (rel_id, svg_rel_id) = self.picture_rels(&part, media, None)?;
+            let (rel_id, svg_rel_id) = self.picture_rels(&part, media, slide.background_bitmap)?;
             let info = self.scene.media[media].info;
             let size = self.scene.design.size;
             let (aspect, frame) = (

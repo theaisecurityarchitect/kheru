@@ -55,6 +55,8 @@ pub struct Builder<'a> {
     /// are kept apart, as a document may name anything.
     pub(crate) clip_index: BTreeMap<String, usize>,
     pub(crate) drawn_index: BTreeMap<String, usize>,
+    /// The SVG pictures that were looked at for what PowerPoint leaves out.
+    pub(crate) svg_seen: std::collections::BTreeSet<usize>,
     /// The pictures that were looked for, in the order of the first try,
     /// so that a trial can forget what it tried.
     pub(crate) tried: Vec<(bool, String)>,
@@ -543,6 +545,7 @@ impl<'a> Builder<'a> {
             media_index: BTreeMap::new(),
             clip_index: BTreeMap::new(),
             drawn_index: BTreeMap::new(),
+            svg_seen: std::collections::BTreeSet::new(),
             tried: Vec::new(),
             media_bytes: 0,
             errors: Vec::new(),
@@ -3861,13 +3864,14 @@ impl<'a> Builder<'a> {
 
         let background =
             background.or_else(|| turned.then(|| Fill::Solid(design.background(layout))));
+        let mut background_bitmap = None;
         let background_picture = slide.background_picture.as_ref().and_then(|b| {
             let mut at = format!("{path}/background_picture");
             if !b.1 {
                 at.push_str("/src");
             }
             let media = self.load(&b.0.src, &at)?;
-            self.load_fallback(media, None, &at);
+            background_bitmap = self.load_fallback(media, None, &at);
             Some(media)
         });
         if photo {
@@ -4003,6 +4007,7 @@ impl<'a> Builder<'a> {
             comments,
             background,
             background_picture,
+            background_bitmap,
             turned,
             bare: hides,
             hidden: slide.hidden,

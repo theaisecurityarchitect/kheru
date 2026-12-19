@@ -19,6 +19,7 @@ mod pixels;
 mod preset;
 mod slide;
 mod style;
+mod svg;
 mod text;
 
 use std::time::Duration;
@@ -65,6 +66,47 @@ pub fn mean(data: &[u8], info: &kheru_ooxml::image::Info) -> Option<[u8; 3]> {
         return None;
     }
     pixels::Pixels::read(data, info).ok()?.mean()
+}
+
+/// An SVG drawn as a bitmap.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bitmap {
+    /// The bitmap as a PNG file. What the drawing does not cover is clear.
+    pub png: Vec<u8>,
+    /// What in it is missing or does not look as it should, in a few words
+    /// each.
+    pub notes: Vec<&'static str>,
+}
+
+/// What PowerPoint itself leaves out of an SVG that was checked before, or
+/// shows otherwise than a browser, in a few words each.
+pub fn svg_lacks(data: &[u8], limits: &kheru_ooxml::Limits, time: Duration) -> Vec<&'static str> {
+    let end = std::time::Instant::now().checked_add(time);
+    svg::lacks(data, limits, end).unwrap_or_default()
+}
+
+/// The longest side of a bitmap that is drawn from an SVG.
+const MAX_BITMAP: usize = 8000;
+
+/// Draws an SVG as a bitmap whose longer side has `side` pixels, at most
+/// 8000. It is checked first ([`kheru_ooxml::svg::check`]), and drawing ends
+/// when the time is over; then nothing comes of it.
+pub fn draw_svg(
+    data: &[u8],
+    side: usize,
+    max_side: u32,
+    limits: &kheru_ooxml::Limits,
+    time: Duration,
+) -> Result<Bitmap, String> {
+    let end = std::time::Instant::now().checked_add(time);
+    let drawn = svg::draw(data, side.clamp(1, MAX_BITMAP), max_side, limits, end)?;
+    if end.is_some_and(|e| std::time::Instant::now() >= e) {
+        return Err("drawing took too long".into());
+    }
+    Ok(Bitmap {
+        png: drawn.pixels.png()?,
+        notes: drawn.notes,
+    })
 }
 
 /// The most pixels of all pictures together that letters of a file are filled
@@ -203,6 +245,7 @@ pub fn outline_cover(pieces: &[Piece], units: f64, line: Option<f64>, side: usiz
         dash: Vec::new(),
         cap: Cap::Round,
         join: Join::Round,
+        ..Pen::default()
     });
     // Only its size counts: a cover is measured against a canvas.
     let canvas = Canvas::new(side, side);

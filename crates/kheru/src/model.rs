@@ -1016,8 +1016,8 @@ object! {
         /// The name of the picture among the files handed over, or a
         /// `data:` address holding a PNG, JPEG, GIF, BMP or SVG.
         pub src: String,
-        /// For an SVG: a PNG or JPEG of it for programs that cannot show
-        /// SVG, named like `src`.
+        /// For an SVG: a PNG or JPEG of your own for programs that cannot show
+        /// SVG, named like `src`; without one Kheru draws it.
         pub fallback: Option<String>,
         /// A description for people who cannot see the picture. Give "" for
         /// a picture that is only decoration.
@@ -2529,7 +2529,8 @@ object! {
     pub struct PictureParts {
         /// The name of a file handed over, or a `data:` address.
         pub src: String,
-        /// For an SVG: a PNG or JPEG of it for programs that cannot show SVG.
+        /// For an SVG: a PNG or JPEG of your own for programs that cannot show
+        /// SVG; without one Kheru draws it.
         pub fallback: Option<String>,
         /// What the picture shows, for people who cannot see it.
         pub alt: Option<String>,
