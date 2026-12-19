@@ -264,6 +264,19 @@ const SHAPE_WORDS: &[&str] = &[
     "pill",
 ];
 
+/// The field of a slide a main element comes from.
+fn field_of(block: &Block) -> &'static str {
+    match block {
+        Block::Chart(_) => "chart",
+        Block::Diagram(_) => "diagram",
+        Block::Code(_) => "code",
+        Block::Table(_) => "table",
+        Block::Numbers(_) => "numbers",
+        Block::Timeline(_) => "timeline",
+        _ => "team",
+    }
+}
+
 impl<'a> Builder<'a> {
     /// A builder for a presentation of `slide_count` slides.
     pub fn new(design: &'a Design, doc: &Document, assets: &'a Assets, limits: &'a Limits) -> Self {
@@ -478,7 +491,7 @@ impl<'a> Builder<'a> {
 
     // ----- text -----
 
-    fn apply(&mut self, chars: &mut CharStyle, style: &TextStyle, path: &str) {
+    pub(crate) fn apply(&mut self, chars: &mut CharStyle, style: &TextStyle, path: &str) {
         if let Some(f) = &style.font {
             let name = f.trim();
             if name.is_empty() || name.len() > 64 || name.chars().any(char::is_control) {
@@ -534,7 +547,7 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn apply_para(&self, para: &mut ParaStyle, style: &TextStyle) {
+    pub(crate) fn apply_para(&self, para: &mut ParaStyle, style: &TextStyle) {
         if let Some(a) = style.align {
             para.align = a;
         }
@@ -670,7 +683,7 @@ impl<'a> Builder<'a> {
                         "highlight" => inner.highlight = Some(Color::rgb(0xFD, 0xE6, 0x8A)),
                         "sub" => inner.baseline = -25_000,
                         "super" => inner.baseline = 30_000,
-                        "code" => inner.font = FontRef::Named("Courier New".into()),
+                        "code" => inner.font = FontRef::Named(self.design.code_font.clone()),
                         _ => {}
                     }
                     self.apply(&mut inner, &s.style, path);
@@ -1379,6 +1392,14 @@ impl<'a> Builder<'a> {
                     grows: false,
                 }
             }
+            Block::Code(e) => {
+                let (pref, min) = self.code_height(e, width);
+                Want {
+                    min,
+                    pref,
+                    grows: false,
+                }
+            }
             Block::Chart(_) => Want {
                 min: 120.0 * s,
                 pref: 260.0 * s,
@@ -1562,6 +1583,7 @@ impl<'a> Builder<'a> {
             Block::Table(e) => self.table(e, frame, ink, path, ph, out),
             Block::Chart(e) => self.chart(e, frame, ink, path, ph, out),
             Block::Diagram(e) => self.diagram(e, frame, ink, path, out),
+            Block::Code(e) => self.code(e, frame, ink, path, out),
             Block::Numbers(e) => {
                 self.numbers(&e.items, e.cards, frame, ink, &format!("{path}/items"), out)
             }
@@ -1792,7 +1814,7 @@ impl<'a> Builder<'a> {
         let used: f64 = heights.iter().sum::<f64>() + gaps;
         // Text starts at the top, as text does everywhere else.
         let lone_element = segments.len() == 1
-            && matches!(segments[0], Segment::Element(b, _) if !matches!(b, Block::Text(_)));
+            && matches!(segments[0], Segment::Element(b, _) if !matches!(b, Block::Text(_) | Block::Code(_)));
         let mut y = region.y
             + if lone_element {
                 ((region.h - used) / 2.0).max(0.0)
@@ -1921,7 +1943,7 @@ impl<'a> Builder<'a> {
             Layout::Quote
         } else if slide.chart.is_some() {
             Layout::Chart
-        } else if slide.diagram.is_some() {
+        } else if slide.diagram.is_some() || slide.code.is_some() {
             Layout::Text
         } else if slide.table.is_some() {
             Layout::Table
@@ -2255,6 +2277,7 @@ impl<'a> Builder<'a> {
         for (name, present) in [
             ("chart", slide.chart.is_some()),
             ("diagram", slide.diagram.is_some()),
+            ("code", slide.code.is_some()),
             ("table", slide.table.is_some()),
             ("numbers", !slide.numbers.is_empty()),
             ("timeline", !slide.timeline.is_empty()),
@@ -2333,6 +2356,9 @@ impl<'a> Builder<'a> {
         }
         if let Some(d) = &slide.diagram {
             main.push(Block::Diagram(Box::new(d.0.clone())));
+        }
+        if let Some(c) = &slide.code {
+            main.push(Block::Code(Box::new(c.0.clone())));
         }
         if let Some(t) = &slide.table {
             main.push(Block::Table(Box::new(t.clone())));
@@ -2688,7 +2714,10 @@ impl<'a> Builder<'a> {
                 let host = bodies.first().copied();
                 let has_text = body.iter().any(Block::is_text);
                 let wide = main.len() == 1
-                    && matches!(main[0], Block::Chart(_) | Block::Diagram(_))
+                    && matches!(
+                        main[0],
+                        Block::Chart(_) | Block::Diagram(_) | Block::Code(_)
+                    )
                     && has_text
                     && body.iter().all(Block::is_text);
                 if wide {
@@ -2708,29 +2737,11 @@ impl<'a> Builder<'a> {
                         &main[0],
                         cols[1],
                         ink,
-                        &format!(
-                            "{path}/{}",
-                            if matches!(main[0], Block::Chart(_)) {
-                                "chart"
-                            } else {
-                                "diagram"
-                            }
-                        ),
+                        &format!("{path}/{}", field_of(&main[0])),
                         None,
                         &mut shapes,
                     );
                 } else {
-                    let names: Vec<&str> = main
-                        .iter()
-                        .map(|b| match b {
-                            Block::Chart(_) => "chart",
-                            Block::Diagram(_) => "diagram",
-                            Block::Table(_) => "table",
-                            Block::Numbers(_) => "numbers",
-                            Block::Timeline(_) => "timeline",
-                            _ => "team",
-                        })
-                        .collect();
                     if main.is_empty() {
                         let content = Content(body.clone());
                         self.flow(
@@ -2750,7 +2761,7 @@ impl<'a> Builder<'a> {
                             host,
                             ink,
                             &style,
-                            &format!("{path}/{}", names[0]),
+                            &format!("{path}/{}", field_of(&main[0])),
                             &mut shapes,
                         );
                     } else {
@@ -2891,14 +2902,7 @@ impl<'a> Builder<'a> {
             ));
         }
         for (k, block) in main.iter().enumerate() {
-            let name = match block {
-                Block::Chart(_) => "chart",
-                Block::Diagram(_) => "diagram",
-                Block::Table(_) => "table",
-                Block::Numbers(_) => "numbers",
-                Block::Timeline(_) => "timeline",
-                _ => "team",
-            };
+            let name = field_of(block);
             renames.push((
                 format!("{path}/content/{}", body.len() + k),
                 format!("{path}/{name}"),

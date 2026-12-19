@@ -466,30 +466,51 @@ pub trait Object: Default {
 /// Reads an object from a JSON map. Keys in `skip` belong to the caller.
 pub fn decode_map<T: Object>(map: &Map<String, Value>, cx: &mut Cx, skip: &[&str]) -> T {
     let mut out = T::default();
-    for (k, v) in map {
-        if skip.contains(&k.as_str()) {
+    for (given, v) in map {
+        if skip.contains(&given.as_str()) {
             continue;
         }
+        // "line-numbers" is the same as "line_numbers".
+        let k = &if given.contains('-') {
+            let norm = given.replace('-', "_");
+            if map.contains_key(&norm) {
+                cx.key(given, |cx| {
+                    cx.error(
+                        format!("\"{given}\" is there twice, also as \"{norm}\""),
+                        None,
+                    );
+                });
+                continue;
+            }
+            norm
+        } else {
+            given.clone()
+        };
         let known = if v.is_null() {
             let mut keys = Vec::new();
             T::keys(&mut keys);
             keys.contains(&k.as_str())
         } else {
-            cx.key(k, |cx| out.set(k, v, cx))
+            cx.key(given, |cx| out.set(k, v, cx))
         };
         if !known {
             let mut keys = Vec::new();
             T::keys(&mut keys);
-            cx.key(k, |cx| {
+            cx.key(given, |cx| {
                 cx.error(
-                    format!("\"{k}\" is not a property of {}", article(T::NAME)),
+                    format!("\"{given}\" is not a property of {}", article(T::NAME)),
                     suggest(k, &keys),
                 );
             });
         }
     }
     for r in T::REQUIRED {
-        if map.get(*r).is_none_or(Value::is_null) {
+        let dashed = r.replace('_', "-");
+        if map
+            .get(*r)
+            .or_else(|| map.get(&dashed))
+            .is_none_or(Value::is_null)
+        {
             cx.error(format!("\"{r}\" is missing"), None);
         }
     }

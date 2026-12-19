@@ -10,6 +10,10 @@ use kheru_ooxml::units::Emu;
 use crate::metrics::{SANS, Table};
 use crate::model::{Align, Fit, VAlign};
 
+/// The font of program code, unless the theme names one. It comes with
+/// Office on every system.
+pub const CODE_FONT: &str = "Consolas";
+
 /// Which font a run uses.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FontRef {
@@ -102,6 +106,9 @@ pub struct ParaStyle {
     pub after: f64,
     /// The line spacing as a factor of single spacing.
     pub leading: f64,
+    /// Whether that spacing is written in points, so that every program
+    /// puts the lines in the same places, whatever its font measures say.
+    pub exact: bool,
     /// Right-to-left.
     pub rtl: bool,
 }
@@ -568,6 +575,15 @@ pub fn measure(text: &Text, width: f64, fonts: &Fonts) -> Measured {
     }
 }
 
+/// The height of a paragraph by itself, without the space around it.
+pub fn paragraph_height(para: &Para, width: f64, fonts: &Fonts) -> f64 {
+    let one = Text {
+        paras: vec![para.clone()],
+        ..Text::empty()
+    };
+    measure(&one, width, fonts).height
+}
+
 /// The width of text set on one line.
 pub fn natural_width(text: &Text, fonts: &Fonts) -> f64 {
     let mut probe = text.clone();
@@ -682,7 +698,15 @@ pub fn para_props(style: &ParaStyle, level: u8, base: &ParaStyle) -> dml::ParaPr
             Marker::Number(scheme, start) => dml::Bullet::Number(scheme, *start),
         });
         if matches!(style.marker, Marker::Number(..)) {
-            p.bullet_font = Some("+mj-lt".into());
+            // Plain numbers count lines of code.
+            p.bullet_font = Some(
+                if matches!(style.marker, Marker::Number("arabicPlain", _)) {
+                    CODE_FONT
+                } else {
+                    "+mj-lt"
+                }
+                .into(),
+            );
         } else if matches!(style.marker, Marker::Char(_)) {
             p.bullet_font = Some("Arial".into());
         }
@@ -701,6 +725,7 @@ pub fn level_props(level: &LevelStyle) -> dml::ParaProps {
         before: f64::INFINITY,
         after: f64::INFINITY,
         leading: f64::INFINITY,
+        exact: false,
         rtl: false,
     };
     let mut p = para_props(&level.para, 0, &none);
@@ -819,7 +844,14 @@ pub fn to_body(
                     e
                 });
             dml::Paragraph {
-                props: para_props(&p.style, p.level, &p.base.para),
+                props: {
+                    let mut props = para_props(&p.style, p.level, &p.base.para);
+                    if p.style.exact {
+                        let size = p.runs.iter().map(|r| r.style.size).fold(0.0, f64::max);
+                        props.line_spacing = Some(spacing(line_height(size) * p.style.leading));
+                    }
+                    props
+                },
                 runs,
                 end,
             }
@@ -863,6 +895,7 @@ mod tests {
                 before: 0.0,
                 after: 0.0,
                 leading: 1.0,
+                exact: false,
                 rtl: false,
             },
         }

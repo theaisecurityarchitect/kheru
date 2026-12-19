@@ -1293,7 +1293,7 @@ impl Builder<'_> {
 
     /// The colour of cards on a layout: a second background, or a veil of
     /// the text colour where the background is coloured.
-    fn card_fill(&self, ink: Color) -> Color {
+    pub(crate) fn card_fill(&self, ink: Color) -> Color {
         if ink == Color::scheme(SchemeColor::Tx1) {
             Color::scheme(SchemeColor::Bg2)
         } else {

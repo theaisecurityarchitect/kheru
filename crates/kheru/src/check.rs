@@ -172,24 +172,40 @@ pub fn slide(design: &Design, slide: &SceneSlide, out: &mut Vec<Problem>) {
             continue;
         };
         let mut worst: Option<(f64, f64)> = None;
-        for run in t.text.paras.iter().flat_map(|p| &p.runs) {
-            if run.text.trim().is_empty() {
-                continue;
+        // The lines of program code lie on marks of their own.
+        let by_line = t.text.paras.iter().any(|p| p.style.exact);
+        let fonts = design.fonts();
+        let mut top = f.y + t.text.insets[1];
+        for para in &t.text.paras {
+            let mut back = back;
+            if by_line {
+                let wide = (f.w - t.text.insets[0] - t.text.insets[2]).max(1.0);
+                let h = crate::text::paragraph_height(para, wide, &fonts);
+                let at = Rect::new(f.x, top, f.w, h);
+                top += h;
+                if let Some(b) = backdrop(design, slide, &shapes[..i], t.fill.as_ref(), at) {
+                    back = b;
+                }
             }
-            let s = &run.style;
-            let back = match &s.highlight {
-                Some(h) => design.rgb_over(h, back),
-                None => back,
-            };
-            let ratio = contrast(design.rgb_over(&s.color, back), back);
-            let large = s.size >= 18.0 || (s.bold && s.size >= 14.0);
-            let need = if large {
-                MIN_CONTRAST_LARGE
-            } else {
-                MIN_CONTRAST
-            };
-            if ratio < need - 0.05 && worst.is_none_or(|(r, _)| ratio < r) {
-                worst = Some((ratio, need));
+            for run in &para.runs {
+                if run.text.trim().is_empty() {
+                    continue;
+                }
+                let s = &run.style;
+                let back = match &s.highlight {
+                    Some(h) => design.rgb_over(h, back),
+                    None => back,
+                };
+                let ratio = contrast(design.rgb_over(&s.color, back), back);
+                let large = s.size >= 18.0 || (s.bold && s.size >= 14.0);
+                let need = if large {
+                    MIN_CONTRAST_LARGE
+                } else {
+                    MIN_CONTRAST
+                };
+                if ratio < need - 0.05 && worst.is_none_or(|(r, _)| ratio < r) {
+                    worst = Some((ratio, need));
+                }
             }
         }
         if let Some((ratio, need)) = worst {

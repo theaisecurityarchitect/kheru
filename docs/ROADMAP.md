@@ -35,7 +35,9 @@ brackets say how far an open item is.
 - [x] Charts that can be edited, with their data embedded: all common kinds
 - [x] Diagrams from Iteru as editable shapes
       (every kind of diagram Iteru draws, in the colours and the font of the theme; text inside its shape, lines attached to both nodes where a connector takes nearly the same way. Looked at in PowerPoint with Iteru's own examples of all kinds. Not yet: attached lines for class and entity relationship diagrams, whose ends PowerPoint does not have; changing a diagram in a file by its source, which the file does not keep)
-- [ ] Formulas, icons, code with highlighting
+- [x] Code with highlighting, line numbers and marked lines
+      (19 families of languages, with the reader of Medu; numbers are counted by PowerPoint, so a copy does not hold them. Looked at in PowerPoint in light and dark themes)
+- [ ] Formulas, icons
 - [ ] Sound and video handed over by the caller
 
 ## 4. Presenting

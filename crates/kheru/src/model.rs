@@ -8,6 +8,7 @@
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
+use crate::code::{CodeEl, CodeShort};
 use crate::curve::{CurvePath, RelPoint};
 use crate::decode::{Cx, Decode, Defs, Object, decode_map, object, object_body, suggest, words};
 use crate::diagram::{DiagramShort, DiagramSource};
@@ -1291,6 +1292,7 @@ pub const ELEMENT_KINDS: &[&str] = &[
     "table",
     "chart",
     "diagram",
+    "code",
     "shape",
     "line",
     "curve",
@@ -1326,6 +1328,8 @@ pub enum Block {
     Chart(Box<ChartEl>),
     /// A diagram.
     Diagram(Box<DiagramEl>),
+    /// Program code.
+    Code(Box<CodeEl>),
     /// A shape.
     Shape(Box<ShapeEl>),
     /// A line.
@@ -1382,6 +1386,7 @@ impl Block {
             Self::Table(e) => &e.place,
             Self::Chart(e) => &e.place,
             Self::Diagram(e) => &e.place,
+            Self::Code(e) => &e.place,
             Self::Shape(e) => &e.place,
             Self::Curve(e) => &e.place,
             Self::Polygon(e) => &e.place,
@@ -1407,7 +1412,8 @@ impl Block {
         let mut allowed: Vec<&str> = ELEMENT_KINDS.to_vec();
         allowed.extend(INLINE_KINDS);
         let tag = tag_of(m, cx, &allowed)?;
-        if INLINE_KINDS.contains(&tag) {
+        // Code stands in a line among other text, and alone as a block.
+        if INLINE_KINDS.contains(&tag) && !ELEMENT_KINDS.contains(&tag) {
             // A lone run of text is a paragraph of its own.
             let mut out = Vec::new();
             decode_inline_into(&Value::Object(m.clone()), cx, &mut out);
@@ -1428,6 +1434,7 @@ impl Block {
                 "table" => Self::Table(Box::new(decode_map(m, cx, t))),
                 "chart" => Self::Chart(Box::new(decode_map(m, cx, t))),
                 "diagram" => Self::Diagram(Box::new(decode_map(m, cx, t))),
+                "code" => Self::Code(Box::new(decode_map(m, cx, t))),
                 "shape" => Self::Shape(Box::new(decode_map(m, cx, t))),
                 "line" => Self::Line(Box::new(decode_map(m, cx, t))),
                 "curve" => Self::Curve(Box::new(decode_map(m, cx, t))),
@@ -1477,14 +1484,34 @@ impl Content {
     }
 }
 
+/// Whether an element of code is meant as a block: it has several lines, or
+/// settings that a piece of a line does not have.
+fn is_code_block(v: &Value) -> bool {
+    let mut keys = vec!["type", "text"];
+    TextStyle::keys(&mut keys);
+    let Value::Object(m) = v else {
+        return false;
+    };
+    m.keys().any(|k| !keys.contains(&k.as_str()))
+        || m.get("text")
+            .and_then(Value::as_str)
+            .is_some_and(|t| t.contains('\n'))
+}
+
 /// Whether an array holds pieces of one line: plain text together with at
 /// least one marked piece, and nothing that is an element.
 fn is_one_line(items: &[Value]) -> bool {
+    let is_code = |v: &Value| v.get("type").and_then(Value::as_str) == Some("code");
     let marked = |v: &Value| {
         v.get("type")
             .and_then(Value::as_str)
-            .is_some_and(|t| INLINE_KINDS.contains(&t) && !ELEMENT_KINDS.contains(&t))
+            .is_some_and(|t| INLINE_KINDS.contains(&t))
+            && !(is_code(v) && is_code_block(v))
     };
+    // Pieces of code alone are blocks.
+    if items.iter().all(is_code) {
+        return false;
+    }
     items
         .iter()
         .all(|v| v.is_string() || v.is_number() || marked(v))
@@ -1543,6 +1570,7 @@ impl Decode for Content {
                 tagged_schema::<TableEl>(defs, "table", &[]),
                 tagged_schema::<ChartEl>(defs, "chart", &[]),
                 tagged_schema::<DiagramEl>(defs, "diagram", &[]),
+                tagged_schema::<CodeEl>(defs, "code", &[]),
                 tagged_schema::<ShapeEl>(defs, "shape", &[]),
                 tagged_schema::<LineEl>(defs, "line", &[]),
                 tagged_schema::<CurveEl>(defs, "curve", &[]),
@@ -1641,6 +1669,9 @@ object! {
         /// A diagram that fills the slide: its Mermaid text, or an object
         /// with `source` and `alt`.
         pub diagram: Option<DiagramShort>,
+        /// Program code that fills the slide: its text, or an object with
+        /// `text`, `language` and the other settings of a `code` element.
+        pub code: Option<CodeShort>,
         /// The table of a table slide.
         pub table: Option<TableEl>,
         /// The figures of a numbers slide.
@@ -1747,6 +1778,8 @@ object! {
         pub heading: Option<String>,
         /// The font of everything else.
         pub body: Option<String>,
+        /// The font of program code, with letters of one width.
+        pub code: Option<String>,
     }
 }
 

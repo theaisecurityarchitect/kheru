@@ -69,7 +69,7 @@ that.
 | `content` | The body: text and elements, one below the other. |
 | `bullets` | A shortcut for a bulleted list as the body. |
 | `left`, `right` | The columns of a `two_columns` or `comparison` slide; `left_title`, `right_title` are the headings of a comparison. |
-| `picture`, `chart`, `table`, `quote` | The one thing a slide of that kind shows. |
+| `picture`, `chart`, `table`, `quote`, `diagram`, `code` | The one thing the slide shows. |
 | `numbers`, `timeline`, `team` | The items of such a slide. |
 | `takeaway` | One line under the content that sums the slide up. |
 | `elements` | Elements placed by hand, on top of what the layout holds. |
@@ -169,6 +169,7 @@ one paragraph made of pieces.
 | `picture` | See [Pictures](#pictures). |
 | `table` | See [Tables](#tables). |
 | `diagram` | A diagram in the Mermaid notation, drawn with shapes: `source`, `alt`, see [Diagrams](#diagrams). |
+| `code` | Program code in the colours of its language, see [Code](#code). Among other text it stands in the line. |
 | `chart` | See [Charts](#charts). |
 | `shape` | A shape, optionally with text: `shape`, `content`, `fill`, `stroke`, `radius`, `shadow`, `alt`. Shapes: `rect`, `rounded`, `ellipse`, `triangle`, `diamond`, `arrow_right`, `arrow_left`, `arrow_up`, `arrow_down`, `chevron`, `pentagon`, `tag` (a pentagon that points to the right), `star`, `hexagon`, `cloud`, `callout`, `heart`, `plus`, `pill`, or a preset name of DrawingML such as `flowChartDecision`. |
 | `line` | A line or arrow: `from` and `to`, each a point `[x, y]` or the name of an element; `route`, `stroke`, `start` and `end` (`arrow`, `triangle`, `circle`, `diamond`), `alt`. See [Drawings](#drawings). |
@@ -526,6 +527,38 @@ fills the slide, beside the text if there is some; as an element,
   everywhere.
 
 For figures, prefer a [chart](#charts): its data can be edited.
+
+## Code
+
+```json
+{"title": "Counting words",
+ "code": {"language": "rust", "line_numbers": true, "marked_lines": [2],
+          "text": "for word in text.split_whitespace() {\n    *words.entry(word).or_insert(0) += 1;\n}"}}
+```
+
+`code` is program code, or any text in which every space and every line
+counts. As the `code` of a slide it is a string or an object; as an element,
+`{"type": "code", "text": ...}`, it goes wherever an element goes. Alone, with
+several lines or with the settings below it is a box; a short piece among
+other text stands in the line. Known for its colours are Rust, Python,
+JavaScript and TypeScript, JSON, Java, Kotlin, C and C++, C#, Go, Swift, PHP,
+CSS, Ruby, shell scripts, YAML, TOML, SQL, XML and HTML.
+
+| Setting | Meaning |
+|---|---|
+| `language` | The language, for the colours. Without it the code has one colour. |
+| `line_numbers`, `first_line` | Numbers before the lines, and that of the first. They are not part of the text: who copies the code does not copy them. |
+| `marked_lines`, `marked_fill` | Numbers of lines that get a background, and its colour. |
+| `tab` | The columns a tab reaches to, 2 by default. |
+| `fill`, `stroke`, `radius`, `inset`, `shadow` | The box. `"fill": "none"` for code without one. |
+
+The code is as large as its room allows, up to 16 points; a long line is
+broken before the code gets smaller than 12, and below 10 a warning says that
+it does not fit. `size` sets the size instead. The colours are made lighter or
+darker where they could not be read on the background. The font is Consolas,
+which comes with Office, or the one named by `code` in the `fonts` of the
+theme. Hyphens may stand for underscores in all settings: `line-numbers` is
+`line_numbers`.
 
 ## Data
 

@@ -199,6 +199,7 @@ fn start_level() -> LevelStyle {
             before: 0.0,
             after: 0.0,
             leading: 1.0,
+            exact: false,
             rtl: false,
         },
     }
@@ -816,6 +817,7 @@ pub fn read(
             size,
         ),
         other: master.other[0].clone(),
+        code_font: crate::text::CODE_FONT.to_owned(),
         footers: master
             .placeholders
             .iter()

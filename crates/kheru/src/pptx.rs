@@ -848,9 +848,12 @@ impl Writer<'_> {
             w.end();
             // What the group holds keeps its place on the slide: the
             // group's own measure is the slide's.
-            let frame = transform(shape.frame, 0.0);
+            let frame = transform(shape.frame, shape.rotate);
             w.start("p:grpSpPr");
             w.start("a:xfrm");
+            if frame.rot != 0 {
+                w.attr("rot", frame.rot);
+            }
             for (off, ext) in [("a:off", "a:ext"), ("a:chOff", "a:chExt")] {
                 w.start(off).attr("x", frame.x.0).attr("y", frame.y.0).end();
                 w.start(ext)

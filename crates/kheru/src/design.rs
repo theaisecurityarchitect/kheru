@@ -17,7 +17,7 @@ use crate::decode::{Problem, suggest};
 use crate::model::{Align, Layout, SlideSize, ThemeParts, VAlign};
 use crate::scene::{Ph, PhKind, Rect, Shape, ShapeKind, TextShape};
 use crate::text::{
-    CharStyle, FontRef, Fonts, LevelStyle, Marker, Para, ParaStyle, Run, RunKind, Text,
+    CODE_FONT, CharStyle, FontRef, Fonts, LevelStyle, Marker, Para, ParaStyle, Run, RunKind, Text,
 };
 
 /// The names of the built-in themes.
@@ -143,6 +143,8 @@ pub struct Design {
     pub body: PhDef,
     /// The style of text outside placeholders.
     pub other: LevelStyle,
+    /// The font of program code.
+    pub code_font: String,
     /// Date, footer text and slide number.
     pub footers: Vec<PhDef>,
     /// The layouts.
@@ -269,6 +271,7 @@ fn plain_para(align: Align) -> ParaStyle {
         before: 0.0,
         after: 0.0,
         leading: 1.0,
+        exact: false,
         rtl: false,
     }
 }
@@ -575,6 +578,7 @@ impl Design {
         };
         let heading = font(&spec.fonts.heading, b.heading, "heading", problems);
         let body = font(&spec.fonts.body, b.body, "body", problems);
+        let code_font = font(&spec.fonts.code, CODE_FONT, "code", problems);
         let theme = Theme {
             name: format!("Kheru {name}"),
             colors,
@@ -973,6 +977,7 @@ impl Design {
             title,
             body: body_ph,
             other: other_level(scale),
+            code_font,
             footers,
             layouts,
             tokens: Tokens {
