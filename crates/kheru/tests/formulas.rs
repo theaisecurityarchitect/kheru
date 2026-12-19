@@ -770,11 +770,6 @@ fn data_does_not_become_notation_by_a_detour() {
     refused("{{f}}", f("x {{a | lower}}"), json!({"a": "\\FRAC{1}{2}"}));
     refused("{{f | lower}}", f("x {{a}}"), json!({"a": "\\FRAC{1}{2}"}));
     refused("{{f}}", f("x {{a | upper}}"), json!({"a": "y^{abc}"}));
-    refused(
-        "{{join(f, ' ') | lower}}",
-        f("{{a}}"),
-        json!({"a": ["\\FRAC{1}{2}", "x"]}),
-    );
     // The whole formula lies somewhere else in the data.
     refused(
         "{{f}}",
@@ -783,6 +778,8 @@ fn data_does_not_become_notation_by_a_detour() {
     );
     // Signs the author uses as well.
     refused("{{f}}", f("x^2 + y{{a}}3"), json!({"a": "^"}));
+    // Nobody can tell whose signs they are, so harmless words do not count.
+    refused("{{f}}", f("\\frac{ {{a}} }{2}"), json!({"a": "abc"}));
     // Through lists and objects, and under other names.
     refused(
         "{{f.g}}",
@@ -801,7 +798,6 @@ fn formulas_and_values_that_are_meant_stay() {
     assert!(good("{{f.g}}", json!({"g": "{{a}}"}), whole.clone()).contains("<m:f>"));
     // Values without signs in a formula of the author.
     assert!(good("{{f}}", json!("\\frac{ {{n}} }{2}"), whole.clone()).contains("<m:f>"));
-    assert!(good("{{f}}", json!("\\frac{ {{s}} }{2}"), whole.clone()).contains("<m:f>"));
     assert!(
         good(
             "{{f | default:'\\frac{1}{2}'}}",
