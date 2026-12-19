@@ -844,3 +844,57 @@ fn much_data_does_not_make_a_good_formula_bad() {
         "slides": slides}));
     assert!(slide.contains("<m:sSup>"), "{slide}");
 }
+
+#[test]
+fn a_formula_may_have_a_number() {
+    let doc = |more: Value, content: bool| {
+        let mut e = json!({"type": "equation", "tex": "a = b", "numbering": "(7)"});
+        e.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let mut slide = json!({"title": "T", "elements": [e]});
+        if content {
+            slide = json!({"title": "T", "content": slide["elements"].clone()});
+        }
+        json!({"kheru": 1, "slides": [slide]})
+    };
+    // The places of the two, from the left, and how wide they are.
+    let places = |slide: &str| -> Vec<(i64, i64)> {
+        let group = &slide[slide.find("<p:grpSp>").unwrap()..];
+        let group = &group[..group.find("</p:grpSp>").unwrap()];
+        let shapes = group.split("<a:xfrm").skip(2);
+        let found = shapes.map(|s| {
+            let of = |key: &str| -> i64 {
+                let at = s.find(key).unwrap() + key.len();
+                s[at..at + s[at..].find('"').unwrap()].parse().unwrap()
+            };
+            (of("<a:off x=\""), of("<a:ext cx=\""))
+        });
+        found.collect()
+    };
+    for content in [false, true] {
+        let place = json!({"x": 100, "y": 200, "width": 600, "height": 80, "name": "F"});
+        let more = if content { json!({}) } else { place };
+        let (out, slide) = make(&doc(more, content));
+        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+        assert!(slide.contains("<a:t>(7)</a:t>") && slide.contains(r#"algn="r""#));
+        let p = places(&slide);
+        let (formula, number) = (p[0], p[p.len() - 1]);
+        assert!(formula.0 + formula.1 <= number.0, "{p:?}");
+        if !content {
+            // In the middle of the whole, the number at its end.
+            assert!((formula.0 * 2 + formula.1 - 2 * (100 + 300) * 12700).abs() < 3);
+            assert!((number.0 + number.1 - 700 * 12700).abs() < 3);
+            assert!(slide.contains(r#"name="F""#));
+        }
+    }
+    // A long one takes the room up to the number.
+    let long = ["a"; 60].join("+");
+    let (_, slide) = make(&doc(json!({"tex": long}), true));
+    let p = places(&slide);
+    assert!(p[0].0 < p[p.len() - 1].0 / 4, "{p:?}");
+    let (_, slide) = make(&doc(json!({"numbering": "none"}), true));
+    assert!(!slide.contains("<p:grpSp>"));
+    let found = problems(&doc(json!({"numbering": "9".repeat(80)}), true));
+    assert!(found[0].path.ends_with("/numbering"), "{found:?}");
+}

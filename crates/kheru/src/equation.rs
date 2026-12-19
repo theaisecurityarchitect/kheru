@@ -12,12 +12,14 @@ use crate::layout::Builder;
 use crate::math::{self, Formula};
 use crate::model::{Align, Fit, Place, TextStyle, VAlign};
 use crate::scene::{Rect, Shape, ShapeKind, TextShape};
-use crate::text::{Marker, Para, Run, RunKind, Text, measure};
+use crate::text::{CharStyle, Marker, Para, Run, RunKind, Text, measure, natural_width};
 
 /// The size a formula has at most among other content.
 const LARGEST: f64 = 28.0;
 /// The size it has at most where it has much room to itself.
 const ALONE: f64 = 40.0;
+/// The size of its number.
+const NUMBER: f64 = 18.0;
 /// What is said of a formula such as "{}".
 const BLANK: &str = "the formula shows nothing";
 /// The size it is made smaller to.
@@ -45,6 +47,9 @@ object! {
         /// The formula in words, for those who cannot see it. By default it
         /// is written in plain characters.
         pub alt: Option<String>,
+        /// The number that stands at the right end of the line, such as
+        /// "(1)". "none" is the same as no number.
+        pub numbering: Option<String>,
     }
     flatten(place: Place, style: TextStyle)
     required(tex)
@@ -166,6 +171,46 @@ impl Builder<'_> {
         }
     }
 
+    /// The number of a formula as a text, and how wide it is.
+    fn equation_number(&self, e: &Read<EquationEl>) -> Option<(Text, f64)> {
+        let number = e.0.numbering.as_deref()?.trim();
+        if number.is_empty() || number == "none" {
+            return None;
+        }
+        let size = e.0.style.size.map_or(f64::INFINITY, |s| s.0.max(1.0));
+        let mut text = self.equation_text(e, size.min(NUMBER * self.scale()));
+        let para = &mut text.paras[0];
+        para.style.align = Align::Right;
+        para.runs[0].kind = RunKind::Text;
+        number.clone_into(&mut para.runs[0].text);
+        let wide = natural_width(&text, &self.fonts) * 1.05 + 2.0;
+        Some((text, wide))
+    }
+
+    /// The part of a frame a formula has beside its number. It stays in the
+    /// middle of the whole if it is short enough.
+    fn equation_room(&self, e: &Read<EquationEl>, frame: Rect) -> Rect {
+        let Some((_, wide)) = self.equation_number(e) else {
+            return frame;
+        };
+        let side = (wide + 12.0 * self.scale()).min(frame.w / 2.0);
+        let beside = Rect {
+            w: frame.w - side,
+            ..frame
+        };
+        let size = self.equation_size(e, beside.w, Some(frame.h));
+        let long = e.1.pieces.iter().sum::<f64>() * size * 1.08;
+        let middle = e.0.style.align.is_none_or(|a| a == Align::Center);
+        if middle && long <= frame.w - 2.0 * side {
+            return Rect {
+                x: frame.x + side,
+                w: frame.w - 2.0 * side,
+                ..frame
+            };
+        }
+        beside
+    }
+
     fn equation_text(&self, e: &Read<EquationEl>, size: f64) -> Text {
         let level = self.design.other.clone();
         let mut chars = level.chars.clone();
@@ -218,6 +263,7 @@ impl Builder<'_> {
     /// The height a formula takes in a column: as it would like, and at
     /// least.
     pub(crate) fn equation_height(&self, e: &Read<EquationEl>, width: f64) -> (f64, f64) {
+        let width = self.equation_room(e, Rect::new(0.0, 0.0, width, 1.0e4)).w;
         let size = self.equation_size(e, width, None);
         let high = |size| measure(&self.equation_text(e, size), width, &self.fonts).height;
         let least = if e.0.style.size.is_some() {
@@ -233,14 +279,24 @@ impl Builder<'_> {
     pub(crate) fn equation(
         &mut self,
         e: &Read<EquationEl>,
-        frame: Rect,
+        whole: Rect,
         ink: Color,
         path: &str,
         out: &mut Vec<Shape>,
     ) {
-        if !self.count_added(1, e.1.parts(), path) {
+        let number = self.equation_number(e);
+        if !self.count_added(if number.is_some() { 3 } else { 1 }, e.1.parts(), path) {
             return;
         }
+        if number.as_ref().is_some_and(|n| n.1 > whole.w / 3.0) {
+            self.error(
+                &format!("{path}/numbering"),
+                "the number of a formula takes at most a third of its width",
+                Some("a short one, such as \"(1)\""),
+            );
+            return;
+        }
+        let frame = self.equation_room(e, whole);
         self.formula_losses(&e.1, path);
         let size = self.equation_size(e, frame.w, Some(frame.h));
         let mut text = self.equation_text(e, size);
@@ -269,10 +325,8 @@ impl Builder<'_> {
                 Some("give it more room, or divide it over several lines with \\\\"),
             );
         }
-        let mut shape = Shape::new(
-            "Formula",
-            frame,
-            ShapeKind::Text(Box::new(TextShape {
+        let boxed = |name: &str, frame: Rect, text: Text| {
+            let kind = ShapeKind::Text(Box::new(TextShape {
                 text,
                 ph: None,
                 inherit_frame: false,
@@ -280,11 +334,31 @@ impl Builder<'_> {
                 fill: None,
                 line: None,
                 effects: None,
-            })),
-        );
+            }));
+            let mut shape = Shape::new(name, frame, kind);
+            shape.path = path.to_owned();
+            shape
+        };
+        let style = text.paras[0].runs[0].style.clone();
+        let mut shape = boxed("Formula", frame, text);
         let alt = said(e.0.alt.as_deref(), &e.1);
         shape.alt = self.described(Some(alt), path);
-        shape.path = path.to_owned();
+        if let Some((mut text, wide)) = number {
+            let run = &mut text.paras[0].runs[0];
+            run.style = CharStyle {
+                size: run.style.size,
+                ..style
+            };
+            let at = Rect {
+                x: whole.x + whole.w - wide,
+                w: wide,
+                ..whole
+            };
+            // One thing, so that it moves and appears together.
+            let parts = vec![shape, boxed("Number", at, text)];
+            shape = Shape::new("Formula with number", whole, ShapeKind::Group(parts));
+            shape.path = path.to_owned();
+        }
         Self::finish_place(&mut shape, &e.0.place);
         out.push(shape);
     }

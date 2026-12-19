@@ -850,6 +850,9 @@ stands after `\\` or has a space behind it. `&` aligns several lines at a sign.
   as `size`, `color` and `align`. Without a size it is as large as its room
   allows: up to 40 points where it has much room to itself, as the `equation`
   of a slide, and 28 in `content`.
+- `numbering` such as `"(1)"` puts a number at the right end of the line. The
+  formula stays in the middle if it is short enough. The numbers are not
+  counted: each is written as it is given.
 - `alt` of an `equation` says in words what it means, for those who cannot see
   it. `alt` of a `math` is shown where only plain text is possible: in speaker
   notes and in programs that do not know formulas on slides. Without one a
