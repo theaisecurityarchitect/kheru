@@ -938,7 +938,7 @@ fn the_calculated_bars_of_a_waterfall_are_not_taken_for_data() {
         json!([{"slide": 1, "charts": {"W": {"series": [{"values": [6, -2]}], "alt": "y"}}}]);
     let problems = run(file.clone(), &doc(changes)).expect_err("it should fail");
     assert!(
-        problems[0].message.contains("nobody sees")
+        problems[0].message.contains("worked out from other numbers")
             && problems[0].path.ends_with("/charts/W/series"),
         "{problems:?}"
     );

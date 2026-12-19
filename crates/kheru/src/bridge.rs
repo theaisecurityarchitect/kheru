@@ -27,7 +27,7 @@ const HINTS: usize = 5;
 /// A format for numbers that have none: as many places as the values need,
 /// but no more than three, unless they are so small that nothing would be
 /// left of them.
-fn usual_format(values: &[f64]) -> String {
+pub(crate) fn usual_format(values: &[f64]) -> String {
     let most = values.iter().fold(0.0f64, |m, v| m.max(v.abs()));
     let limit = if most > 0.0 {
         // Three digits of the largest value.
@@ -132,7 +132,7 @@ impl Step {
     }
 }
 
-fn made(formula: String, value: f64, format: &str) -> CellValue {
+pub(crate) fn made(formula: String, value: f64, format: &str) -> CellValue {
     CellValue::Made {
         formula: (!formula.is_empty()).then_some(formula),
         value,
@@ -235,7 +235,7 @@ impl Builder<'_> {
     }
 
     /// A format somebody asked for, if it is one.
-    fn format_asked(&mut self, format: Option<&String>, at: &str) -> Option<String> {
+    pub(crate) fn format_asked(&mut self, format: Option<&String>, at: &str) -> Option<String> {
         let f = format?;
         if crate::parts::is_number_format(f) {
             return Some(f.clone());
@@ -835,7 +835,7 @@ impl Builder<'_> {
     }
 }
 
-fn name_of(given: &str, usual: &str) -> String {
+pub(crate) fn name_of(given: &str, usual: &str) -> String {
     if given.trim().is_empty() {
         usual.to_owned()
     } else {

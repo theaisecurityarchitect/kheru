@@ -39,6 +39,7 @@ mod parts;
 pub mod pptx;
 mod rework;
 pub mod scene;
+mod spread;
 pub mod template;
 pub mod text;
 mod timeline;

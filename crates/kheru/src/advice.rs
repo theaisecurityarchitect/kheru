@@ -327,7 +327,7 @@ fn chart_advice(chart: &ChartEl, at: &str, out: &mut Vec<Problem>) {
                 );
             }
         }
-        ChartKind::Waterfall | ChartKind::Funnel => {}
+        ChartKind::Waterfall | ChartKind::Funnel | ChartKind::Histogram | ChartKind::BoxPlot => {}
         _ => {
             if chart.series.len() > SERIES && plain {
                 out.push(

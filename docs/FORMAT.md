@@ -741,7 +741,7 @@ all further columns. Tables stay tables in PowerPoint.
 ```
 
 Kinds: `column`, `bar`, `line`, `area`, `pie`, `doughnut`, `scatter`,
-`bubble`, `radar`, `waterfall`, `funnel`. The data travels in the file as a
+`bubble`, `radar`, `waterfall`, `funnel`, `histogram`, `box_plot`. The data travels in the file as a
 workbook, so "Edit data" in PowerPoint works.
 
 | Field | Meaning |
@@ -756,6 +756,7 @@ workbook, so "Edit data" in PowerPoint works.
 | `format` | A number format for values, such as `#,##0`, `0.0` or `0%`. |
 | `title`, `colors`, `smooth`, `markers`, `gap`, `hole`, `filled`, `alt` | A title inside the chart; colours of the series; curved lines; markers on points; the gap between groups of bars; the hole of a doughnut; a filled radar, which shows no markers; a description. |
 | `totals` | In a waterfall: the names of the categories that are totals. |
+| `bins`, `bin_width` | In a histogram: how many ranges there are, 1 to 100, or how wide each is. Not both. |
 
 Where the bars of a single series say their values, the axis of values and
 its lines are left out, unless something other than its `format` is said about
@@ -782,6 +783,41 @@ made of stacked bars, some of which nobody sees, not of the kinds PowerPoint
 were given and formulas for the rest; change a number there, and the bars and
 labels follow. In a funnel the highest value should stay the highest, as the
 axis ends there. `animate` brings them category by category.
+
+```json
+{"type": "chart", "kind": "histogram", "bin_width": 5,
+ "series": [{"name": "Colleagues", "values": [23, 31, 34, 35, 38, 41, 42, 42, 47, 58]}],
+ "x_axis": {"title": "Age"}}
+```
+
+A `histogram` sorts the values of one series into ranges and shows how many
+fall into each. Give the values as they were measured, in any order; `null` is
+passed over. Without `bins` and `bin_width` it chooses ranges that suit them,
+with round numbers as their ends. Whole numbers fall into ranges such as
+`20–24`; with other numbers a value at an end belongs to the range that begins
+there, and the last range keeps both of its ends. `highlight` and `colors` of
+the series take the ranges in their order or by the names they get. The `format`
+of `x_axis` is for the ends of the ranges. The workbook holds the values and
+counts them; the ranges themselves stay as they are.
+
+```json
+{"type": "chart", "kind": "box_plot", "categories": ["Line A", "Line B"],
+ "series": [{"name": "Weight", "samples": [[101.2, 99.8, 100.4, 102.0, 100.9, 107.5],
+                                           [98.1, 99.0, 97.6, 98.8, 98.3, 98.4]]}],
+ "y_axis": {"title": "Grams"}}
+```
+
+A `box_plot` shows how the values of each category spread. `samples` holds one
+list of measured values per category and takes the place of `values`. The box is
+the middle half of them, its two tones meet at the median, and the whiskers
+reach to the last values within one and a half times the height of the box;
+what lies beyond is a point of its own, up to twelve per category. Quarters are
+counted as `QUARTILE.EXC` of Excel does. A box without height is drawn as a
+point, and fewer than five values give a warning. `colors` are those of the
+lower and the upper part. The axis starts near the values, not at zero, unless
+zero is near. Groups to be compared are categories; there is one series and
+there are no labels. The workbook holds the quarters and the ends, not every
+value: change a quarter there, and the box follows.
 
 ## Diagrams
 
@@ -1191,8 +1227,9 @@ written anew: formulas and notes somebody put into the old one go.
 - On an axis of dates, `categories` are dates such as `"2026-12-18"`.
 - Charts that show a pivot table, and those that mix points placed by x and
   y with other kinds, cannot be changed; nor can the newer kinds of PowerPoint
-  (its own waterfall, treemap and the like). The waterfalls and funnels of
-  Kheru are to be made anew, as their bars are calculated.
+  (its own waterfall, treemap and the like). The waterfalls,
+  funnels, histograms and box plots of Kheru are to be made anew, as their bars
+  are calculated.
 
 In a table, `header`, `rows` and `footer` are lists of rows; a cell is a
 text, a list of paragraphs, or `null` to leave the cell as it is. `rows`

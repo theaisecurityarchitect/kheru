@@ -158,6 +158,25 @@ pub struct Series {
     /// The column of [`Chart::source`] the texts of `point_labels` stand in,
     /// so that they follow when a number in the workbook is changed.
     pub label_column: Option<usize>,
+    /// Whether a line is left out and only its points are drawn.
+    pub points_only: bool,
+    /// Lines with a cap that reach up or down from the points. Not in plots
+    /// by x and y, nor in round ones.
+    pub error_bars: Option<ErrorBars>,
+}
+
+/// Lines that reach from the points of a series up or down, each with a
+/// length of its own.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ErrorBars {
+    /// Whether they reach up; otherwise down.
+    pub up: bool,
+    /// How far, by position.
+    pub lengths: Vec<Option<f64>>,
+    /// The column of [`Chart::source`] the lengths stand in.
+    pub column: usize,
+    /// Their colour.
+    pub color: Color,
 }
 
 /// The label of a single point.
@@ -686,8 +705,8 @@ fn write_series(
             w.val("c:invertIfNegative", 0);
         }
         PlotKind::Line { markers, .. } => {
-            line_props(w, s, &color, style, true);
-            write_marker(w, markers, &color, style);
+            line_props(w, s, &color, style, !s.points_only);
+            write_marker(w, markers || s.points_only, &color, style);
         }
         PlotKind::Scatter { lines, markers, .. } => {
             line_props(w, s, &color, style, lines);
@@ -777,6 +796,25 @@ fn write_series(
         }
         w.val("c:dispRSqr", 0);
         w.val("c:dispEq", 0);
+        w.end();
+    }
+    if let Some(bars) = s.error_bars.as_ref().filter(|_| {
+        matches!(
+            kind,
+            PlotKind::Bar { .. } | PlotKind::Line { .. } | PlotKind::Area { .. }
+        )
+    }) {
+        let at = range(bars.column + 1, points);
+        w.start("c:errBars");
+        w.val("c:errDir", "y");
+        w.val("c:errBarType", if bars.up { "plus" } else { "minus" });
+        w.val("c:errValType", "cust");
+        w.val("c:noEndCap", 0);
+        let tag = if bars.up { "c:plus" } else { "c:minus" };
+        write_num_ref(w, tag, &at, &bars.lengths, points);
+        w.start("c:spPr");
+        Line::solid(bars.color, Emu(15_875)).write(w, "a:ln");
+        w.end();
         w.end();
     }
 

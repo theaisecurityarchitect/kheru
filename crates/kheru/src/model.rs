@@ -1294,6 +1294,10 @@ words! {
         Waterfall = "waterfall",
         /// Stages that become fewer from one to the next.
         Funnel = "funnel",
+        /// How often values fall into each of some ranges.
+        Histogram = "histogram",
+        /// How the values of each category spread: a box for the middle half.
+        BoxPlot = "box_plot",
     }
 }
 
@@ -1368,8 +1372,12 @@ object! {
         /// The name, shown in the legend.
         pub name: String,
         /// The values, one per category; null leaves a gap. In scatter and
-        /// bubble charts these are the y values.
+        /// bubble charts these are the y values; in a histogram all that was
+        /// measured, in any order. Every kind but a box plot needs them.
         pub values: Vec<Option<f64>>,
+        /// What was measured in each category of a box plot: one list of
+        /// numbers per category.
+        pub samples: Vec<Vec<Option<f64>>>,
         /// The x values of a scatter or bubble chart.
         pub x: Vec<Option<f64>>,
         /// The sizes of the bubbles of a bubble chart.
@@ -1390,7 +1398,6 @@ object! {
         /// A trend line: "linear", "exponential", "logarithmic" or "moving_average".
         pub trendline: Option<Trend>,
     }
-    required(values)
 }
 
 words! {
@@ -1428,8 +1435,9 @@ object! {
     pub struct ChartEl {
         /// The kind: "column" (vertical bars), "bar" (horizontal bars),
         /// "line", "area", "pie", "doughnut", "scatter", "bubble", "radar",
-        /// "waterfall" (what adds to a total and what takes away from it) or
-        /// "funnel" (stages that become fewer).
+        /// "waterfall" (what adds to a total and what takes away from it),
+        /// "funnel" (stages that become fewer), "histogram" (how often values
+        /// fall into each range) or "box_plot" (how values spread).
         pub kind: ChartKind,
         /// A title inside the chart. Usually the slide title says it better.
         pub title: Option<String>,
@@ -1440,6 +1448,11 @@ object! {
         /// The categories of a waterfall that are totals and stand on the
         /// axis. Their value may be null: it is worked out.
         pub totals: Vec<String>,
+        /// Into how many ranges a histogram sorts its values, 1 to 100. By
+        /// default as many as suit them.
+        pub bins: Option<u16>,
+        /// How wide each range of a histogram is, instead of "bins".
+        pub bin_width: Option<f64>,
         /// How series share the space.
         pub stacking: Stacking,
         /// What the chart is about: the names of series or of categories.

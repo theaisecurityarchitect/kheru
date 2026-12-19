@@ -1221,13 +1221,16 @@ impl Builder<'_> {
         };
         let markers = e.markers.unwrap_or(points <= 12);
         match kind {
-            ChartKind::Column | ChartKind::Bar | ChartKind::Waterfall | ChartKind::Funnel => {
-                PlotKind::Bar {
-                    horizontal: kind == ChartKind::Bar,
-                    grouping,
-                    gap_width: e.gap.unwrap_or(60).min(500),
-                }
-            }
+            ChartKind::Column
+            | ChartKind::Bar
+            | ChartKind::Waterfall
+            | ChartKind::Funnel
+            | ChartKind::Histogram
+            | ChartKind::BoxPlot => PlotKind::Bar {
+                horizontal: kind == ChartKind::Bar,
+                grouping,
+                gap_width: e.gap.unwrap_or(60).min(500),
+            },
             ChartKind::Line => PlotKind::Line {
                 grouping,
                 smooth: e.smooth,
@@ -1266,13 +1269,34 @@ impl Builder<'_> {
         }
         let xy = matches!(e.kind, ChartKind::Scatter | ChartKind::Bubble);
         let round = matches!(e.kind, ChartKind::Pie | ChartKind::Doughnut);
-        let points = e.series.iter().map(|s| s.values.len()).max().unwrap_or(0);
+        let boxes = e.kind == ChartKind::BoxPlot;
+        let long = |s: &crate::model::SeriesSpec| {
+            if boxes {
+                s.samples.len()
+            } else {
+                s.values.len()
+            }
+        };
+        let points = e.series.iter().map(long).max().unwrap_or(0);
         if points == 0 {
-            self.error(&format!("{path}/series"), "the series have no values", None);
+            let (problem, hint) = if boxes {
+                (
+                    "the series have no samples",
+                    Some("\"samples\" holds one list of numbers per category"),
+                )
+            } else {
+                ("the series have no values", None)
+            };
+            self.error(&format!("{path}/series"), problem, hint);
             return;
         }
         // Every series is written out to the length of the longest one.
-        let all = points.saturating_mul(e.series.len());
+        let all = if boxes {
+            let of = |s: &crate::model::SeriesSpec| s.samples.iter().map(|l| l.len().max(1)).sum();
+            e.series.iter().map(of).fold(0usize, usize::saturating_add)
+        } else {
+            points.saturating_mul(e.series.len())
+        };
         if all > self.limits.max_chart_points || e.series.len() > self.limits.max_chart_series {
             self.error(
                 path,
@@ -1307,6 +1331,46 @@ impl Builder<'_> {
             );
             return;
         }
+        for (i, s) in e.series.iter().enumerate() {
+            if !boxes && s.values.is_empty() {
+                self.error(
+                    &format!("{path}/series/{i}"),
+                    "the series has no values",
+                    None,
+                );
+            }
+            let unused = if boxes {
+                (
+                    "values",
+                    !s.values.is_empty(),
+                    "a box plot takes \"samples\"",
+                )
+            } else {
+                (
+                    "samples",
+                    !s.samples.is_empty(),
+                    "only a box plot takes \"samples\"",
+                )
+            };
+            if unused.1 {
+                self.warn(&format!("{path}/series/{i}/{}", unused.0), unused.2, None);
+            }
+        }
+        if e.kind == ChartKind::Histogram {
+            return self.histogram(e, (frame, ink), path, ph, out);
+        }
+        for (key, given) in [
+            ("bins", e.bins.is_some()),
+            ("bin_width", e.bin_width.is_some()),
+        ] {
+            if given {
+                self.warn(
+                    &format!("{path}/{key}"),
+                    format!("\"{key}\" is only used by a histogram"),
+                    None,
+                );
+            }
+        }
         let mut categories = e.categories.clone();
         if !xy {
             if categories.len() > points {
@@ -1327,6 +1391,9 @@ impl Builder<'_> {
 
         if matches!(e.kind, ChartKind::Waterfall | ChartKind::Funnel) {
             return self.bridge(e, categories, (frame, ink), path, ph, out);
+        }
+        if boxes {
+            return self.boxes(e, categories, (frame, ink), path, ph, out);
         }
         if !e.totals.is_empty() {
             self.warn(

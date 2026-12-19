@@ -54,6 +54,14 @@ struct Series<'e> {
     /// What is said about labels: for all points, and for single ones.
     labelled: Option<&'e Element>,
     marks: HashMap<usize, &'e Element>,
+    bars: Vec<ErrorBars<'e>>,
+}
+
+/// Lines that reach from the points of a series.
+struct ErrorBars<'e> {
+    el: &'e Element,
+    /// How far down and up from each point.
+    reach: Vec<(f64, f64)>,
 }
 
 struct Group<'e> {
@@ -183,6 +191,9 @@ fn read_series<'e>(
             .unwrap_or_default(),
     });
     let xs = numbers(&labels);
+    let values = numbers(&values);
+    let bars = el.children_named(ns::C, "errBars");
+    let bars = bars.filter_map(|b| error_bars(b, &values, room)).collect();
     let order = num(el, "idx").unwrap_or(0.0).clamp(0.0, 1.0e6) as usize;
     Series {
         el,
@@ -198,13 +209,49 @@ fn read_series<'e>(
             })
             .collect(),
         xs,
-        values: numbers(&values),
+        values,
         sizes: numbers(&points(c(el, "bubbleSize"), room).0),
         code: code.unwrap_or_default(),
         own: by_index(Some(el), "dPt"),
         marks: by_index(labelled, "dLbl"),
         labelled,
+        bars,
     }
+}
+
+/// The error bars of a series. Nothing for those that come from statistics
+/// PowerPoint works out.
+fn error_bars<'e>(
+    el: &'e Element,
+    values: &[Option<f64>],
+    room: &mut usize,
+) -> Option<ErrorBars<'e>> {
+    let fixed = num(el, "val").unwrap_or(0.0);
+    let mut own = |name: &str| numbers(&points(c(el, name), room).0);
+    let (plus, minus) = (own("plus"), own("minus"));
+    let kind = val(el, "errValType").unwrap_or("fixedVal");
+    if !matches!(kind, "cust" | "fixedVal" | "percentage") {
+        return None;
+    }
+    let which = val(el, "errBarType").unwrap_or("both");
+    let long = |i: usize, v: f64, own: &[Option<f64>], other: &str| {
+        if which == other {
+            return 0.0;
+        }
+        match kind {
+            "cust" => own.get(i).copied().flatten().unwrap_or(0.0),
+            "percentage" => v.abs() * fixed / 100.0,
+            _ => fixed,
+        }
+    };
+    let reach = values.iter().enumerate().map(|(i, v)| {
+        let v = v.unwrap_or(0.0);
+        (long(i, v, &minus, "plus"), long(i, v, &plus, "minus"))
+    });
+    Some(ErrorBars {
+        el,
+        reach: reach.collect(),
+    })
 }
 
 /// A step that gives round numbers: 1, 2 or 5 times a power of ten.
@@ -1150,6 +1197,12 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                 for v in s.values.iter().flatten() {
                     widen(yi, *v);
                 }
+                for (v, (down, up)) in s.bars.iter().flat_map(|b| s.values.iter().zip(&b.reach)) {
+                    if let Some(v) = v {
+                        widen(yi, v - down);
+                        widen(yi, v + up);
+                    }
+                }
                 if points_(g) {
                     for v in s.xs.iter().flatten() {
                         widen(xi, *v);
@@ -1612,8 +1665,20 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                 if let Some(t) = c(s.el, "trendline") {
                     self.trend(t, s, &tops, plot_area);
                 }
-                if c(s.el, "errBars").is_some() {
-                    self.page.look.note("error bars of a chart are not drawn");
+                if s.bars.len() < s.el.children_named(ns::C, "errBars").count() {
+                    self.page
+                        .look
+                        .note("error bars by the spread of the values are not drawn");
+                }
+                for bars in &s.bars {
+                    if flat || points_(g) || stacked {
+                        self.page
+                            .look
+                            .note("error bars are only drawn on points and bars that stand");
+                        continue;
+                    }
+                    let up = |v: f64| py + ph * (1.0 - axis.at(v).clamp(0.0, 1.0));
+                    self.error_bars(bars, s, &tops, &up);
                 }
                 if g.kind == Kind::Bar {
                     continue;
@@ -1828,6 +1893,42 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
         ]);
         if let Some(l) = self.line_for(c(t, "spPr"), Some(self.accent(s.index)), 1.5) {
             self.page.chart_line(&o, &self.m, &l);
+        }
+    }
+
+    /// Lines with caps that reach up and down from the points.
+    fn error_bars(
+        &mut self,
+        bars: &ErrorBars,
+        s: &Series,
+        tops: &[Option<(f64, f64)>],
+        up: &dyn Fn(f64) -> f64,
+    ) {
+        let Some(line) = self.line_for(c(bars.el, "spPr"), Some([89, 89, 89, 255]), 0.75) else {
+            return;
+        };
+        let bare = on(bars.el, "noEndCap") == Some(true);
+        let cap = if bare { 0.0 } else { 3.0 };
+        let mut o = Outline::default();
+        for ((p, v), (down, above)) in tops.iter().zip(&s.values).zip(&bars.reach) {
+            let (Some((x, _)), Some(v)) = (p, v) else {
+                continue;
+            };
+            for long in [-down, *above] {
+                if long == 0.0 {
+                    continue;
+                }
+                let end = up(v + long);
+                o.0.extend([
+                    Step::Move(*x, up(*v)),
+                    Step::Line(*x, end),
+                    Step::Move(x - cap, end),
+                    Step::Line(x + cap, end),
+                ]);
+            }
+        }
+        if !o.0.is_empty() {
+            self.page.chart_line(&o, &self.m, &line);
         }
     }
 

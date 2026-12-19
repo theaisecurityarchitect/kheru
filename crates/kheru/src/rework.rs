@@ -667,7 +667,7 @@ pub fn chart(root: &mut Element, data: &ChartData, most: &Most) -> Result<Rework
     let props = |at: &str| {
         wrong(
             at,
-            "its bars stand on others that nobody sees, as in a waterfall or a funnel; \
+            "its bars are worked out from other numbers, as in a waterfall or a histogram; \
              such data cannot be changed here",
             Some("change the numbers in PowerPoint, or put a new chart in its place"),
         )
