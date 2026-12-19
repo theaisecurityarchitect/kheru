@@ -7,6 +7,7 @@
 //! is needed to place content and to measure text.
 
 use kheru_ooxml::color::{Color, SchemeColor, contrast, luminance};
+use kheru_ooxml::drawing::Shadow;
 use kheru_ooxml::opc::{Package, ROOT};
 use kheru_ooxml::theme::Theme;
 use kheru_ooxml::xml::{Element, Node};
@@ -827,10 +828,13 @@ pub fn read(
             gap: 24.0,
             radius: 8.0,
             scale: 1.0,
+            card_shadow: false,
         },
         panel: Color::scheme(SchemeColor::Accent(1)),
         on_panel: Color::rgb(255, 255, 255),
         color_map,
+        // The effects of the template are its own and are not read.
+        shadow: Some(Shadow::soft()),
         theme,
     };
     let back = design.rgb(&master_bg);
@@ -851,6 +855,7 @@ pub fn read(
         gap: 24.0 * scale,
         radius: 8.0 * scale,
         scale,
+        card_shadow: false,
     };
 
     for id in layout_ids {

@@ -1,0 +1,23 @@
+{
+  "kheru": 1,
+  "lang": "en-US",
+  "theme": {"base": "kheru", "effects": {"shadow": {"paint": {"base": "text", "opacity": 0.28}, "blur": 14, "distance": 5, "angle": 60}, "cards": true}},
+  "info": {"title": "Shadows, glows and soft edges"},
+  "footer": {"number": true},
+  "slides": [
+    {"title": "The theme decides how cards stand out", "numbers": [
+      {"value": "94 %", "label": "Delivered on time", "trend": "up", "detail": "+3 points", "state": "good"},
+      {"value": "12", "label": "Open orders"},
+      {"value": "4.2 days", "label": "Time to delivery"}
+    ]},
+    {"layout": "title_only", "title": "Every element can have effects of its own", "elements": [
+      {"type": "shape", "shape": "rounded", "x": 60, "y": 130, "width": 190, "height": 110, "fill": "surface", "color": "text", "content": "Shadow of the theme", "shadow": true},
+      {"type": "shape", "shape": "rounded", "x": 280, "y": 130, "width": 190, "height": 110, "fill": "surface", "color": "text", "content": "A shadow of its own", "shadow": {"paint": {"base": "accent1", "opacity": 0.6}, "blur": 2, "distance": 8, "angle": 45}},
+      {"type": "shape", "shape": "rounded", "x": 500, "y": 130, "width": 190, "height": 110, "fill": "surface", "color": "text", "content": "A shadow inside", "shadow": {"inner": true, "blur": 10, "distance": 4, "paint": {"base": "black", "opacity": 0.5}}},
+      {"type": "shape", "shape": "rounded", "x": 720, "y": 130, "width": 190, "height": 110, "fill": "surface", "color": "text", "content": "A glow", "glow": {"paint": {"base": "accent2", "opacity": 0.5}, "radius": 12}},
+      {"type": "picture", "src": "hills.png", "alt": "Hills", "x": 60, "y": 290, "width": 260, "height": 160, "fit": "cover", "shadow": true},
+      {"type": "picture", "src": "hills.png", "alt": "Hills with soft edges", "x": 360, "y": 290, "width": 260, "height": 160, "fit": "cover", "soft_edge": 18},
+      {"type": "polygon", "points": [[0, 100], [50, 0], [100, 100]], "x": 700, "y": 290, "width": 180, "height": 160, "fill": "accent1", "alt": "A glowing triangle", "glow": "accent4"}
+    ]}
+  ]
+}

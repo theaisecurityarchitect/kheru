@@ -14,7 +14,7 @@ use crate::model::{
     VAlign, View,
 };
 use crate::scene::{Rect, Shape, ShapeKind, TextShape};
-use crate::values::{FillSpec, Length, StrokeSpec};
+use crate::values::{FillSpec, Finish, Length, StrokeSpec};
 
 /// The most levels of groups inside groups.
 const MAX_GROUP_DEPTH: usize = 8;
@@ -38,7 +38,7 @@ pub(crate) struct Look<'e> {
     pub stroke: Option<&'e StrokeSpec>,
     pub inset: Option<Length>,
     pub valign: Option<VAlign>,
-    pub shadow: bool,
+    pub finish: &'e Finish,
     pub alt: Option<&'e str>,
     pub place: &'e Place,
     pub style: &'e TextStyle,
@@ -678,6 +678,7 @@ impl Builder<'_> {
             }
             None => Line::none(),
         };
+        let effects = self.finish(look.finish, frame, path);
         let mut shape = Shape::new(
             look.name,
             frame,
@@ -688,7 +689,7 @@ impl Builder<'_> {
                 geometry,
                 fill: Some(fill),
                 line: Some(line),
-                shadow: look.shadow,
+                effects,
             })),
         );
         shape.path = path.to_owned();
@@ -871,7 +872,7 @@ impl Builder<'_> {
                     stroke: e.stroke.as_ref(),
                     inset: e.inset,
                     valign: e.valign,
-                    shadow: e.shadow,
+                    finish: &e.finish,
                     alt: e.alt.as_deref(),
                     place: &e.place,
                     style: &e.style,
@@ -890,7 +891,7 @@ impl Builder<'_> {
                     stroke: e.stroke.as_ref(),
                     inset: e.inset,
                     valign: e.valign,
-                    shadow: e.shadow,
+                    finish: &e.finish,
                     alt: e.alt.as_deref(),
                     place: &e.place,
                     style: &e.style,

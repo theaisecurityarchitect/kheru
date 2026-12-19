@@ -1,6 +1,7 @@
 //! Themes: the colours, fonts and line and fill styles a document refers to.
 
 use crate::color::{Color, ColorBase, Rgb, SchemeColor};
+use crate::drawing::{Effects, Shadow};
 use crate::error::{Error, Limits, Result};
 use crate::ns;
 use crate::xml::{self, Element, XmlWriter};
@@ -88,6 +89,9 @@ pub struct Theme {
     pub colors: ColorScheme,
     /// The fonts.
     pub fonts: FontScheme,
+    /// The shadow in the third effect style. `None` in a theme that was read:
+    /// its effects are its own.
+    pub shadow: Option<Shadow>,
 }
 
 fn write_rgb(w: &mut XmlWriter, name: &str, [r, g, b]: Rgb) {
@@ -105,7 +109,8 @@ fn write_fonts(w: &mut XmlWriter, name: &str, f: &FontSet) {
 }
 
 /// The line, fill and effect styles every theme written here carries: three
-/// plain steps each, all taking the colour of whatever uses them.
+/// plain steps each, all taking the colour of whatever uses them. The third
+/// effect style, at `{effect}`, is the shadow of the theme.
 const FORMAT_SCHEME: &str = concat!(
     r#"<a:fmtScheme name="Kheru">"#,
     r#"<a:fillStyleLst>"#,
@@ -121,7 +126,7 @@ const FORMAT_SCHEME: &str = concat!(
     r#"<a:effectStyleLst>"#,
     r#"<a:effectStyle><a:effectLst/></a:effectStyle>"#,
     r#"<a:effectStyle><a:effectLst/></a:effectStyle>"#,
-    r#"<a:effectStyle><a:effectLst><a:outerShdw blurRad="57150" dist="19050" dir="5400000" algn="ctr" rotWithShape="0"><a:srgbClr val="000000"><a:alpha val="35000"/></a:srgbClr></a:outerShdw></a:effectLst></a:effectStyle>"#,
+    "{effect}",
     r#"</a:effectStyleLst>"#,
     r#"<a:bgFillStyleLst>"#,
     r#"<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>"#,
@@ -162,7 +167,15 @@ impl Theme {
         write_fonts(&mut w, "a:majorFont", &self.fonts.major);
         write_fonts(&mut w, "a:minorFont", &self.fonts.minor);
         w.end();
-        w.raw(FORMAT_SCHEME);
+        let mut effect = XmlWriter::new();
+        effect.start("a:effectStyle");
+        Effects {
+            shadow: self.shadow,
+            ..Effects::default()
+        }
+        .write(&mut effect);
+        effect.end();
+        w.raw(&FORMAT_SCHEME.replace("{effect}", &effect.finish()));
         w.end();
         w.start("a:objectDefaults").end();
         w.start("a:extraClrSchemeLst").end();
@@ -240,6 +253,7 @@ impl Theme {
                 major: set("majorFont"),
                 minor: set("minorFont"),
             },
+            shadow: None,
         })
     }
 }
@@ -277,6 +291,7 @@ mod tests {
                     complex: "Arial".into(),
                 },
             },
+            shadow: Some(Shadow::soft()),
         }
     }
 
@@ -284,7 +299,16 @@ mod tests {
     fn a_theme_is_written_and_read_back() {
         let t = sample();
         let xml = t.to_xml();
-        assert_eq!(Theme::parse(xml.as_bytes(), &Limits::default()).unwrap(), t);
+        assert!(xml.contains(r#"<a:outerShdw blurRad="152400""#), "{xml}");
+        // Effects are written but not read.
+        let read = Theme::parse(xml.as_bytes(), &Limits::default()).unwrap();
+        assert_eq!(
+            read,
+            Theme {
+                shadow: None,
+                ..t.clone()
+            }
+        );
         assert_eq!(t.colors.get(SchemeColor::Accent(3)), [7, 8, 9]);
         assert_eq!(t.colors.get(SchemeColor::Bg1), [255, 255, 255]);
     }

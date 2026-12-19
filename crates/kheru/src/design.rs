@@ -8,7 +8,7 @@
 
 use kheru_ooxml::chart::ChartStyle;
 use kheru_ooxml::color::{Color, Rgb, SchemeColor, contrast};
-use kheru_ooxml::drawing::{Fill, Geometry, Line};
+use kheru_ooxml::drawing::{Fill, Geometry, Line, Shadow};
 use kheru_ooxml::text::RunProps;
 use kheru_ooxml::theme::{ColorScheme, FontScheme, FontSet, Theme};
 use kheru_ooxml::units::Emu;
@@ -122,6 +122,8 @@ pub struct Tokens {
     pub radius: f64,
     /// A factor for font sizes, 1 on a slide 7.5 inches high.
     pub scale: f64,
+    /// Whether cards cast the shadow of the theme.
+    pub card_shadow: bool,
 }
 
 /// A design.
@@ -154,6 +156,8 @@ pub struct Design {
     /// Which theme colours the master uses for text and backgrounds, where
     /// that differs from the usual: pairs of a slot and what it stands for.
     pub color_map: Vec<(SchemeColor, SchemeColor)>,
+    /// The shadow an element gets that asks for one, if any.
+    pub shadow: Option<Shadow>,
 }
 
 fn hex(v: u32) -> Rgb {
@@ -579,6 +583,10 @@ impl Design {
                 major: FontSet::latin(&heading),
                 minor: FontSet::latin(&body),
             },
+            shadow: match &spec.effects.shadow {
+                Some(s) => crate::values::shadow_of(s, Some(Shadow::soft())),
+                None => Some(Shadow::soft()),
+            },
         };
 
         // Sizes are designed for a slide of 960 by 540 points and scaled.
@@ -826,7 +834,7 @@ impl Design {
                     geometry: Geometry::rect(),
                     fill: None,
                     line: None,
-                    shadow: false,
+                    effects: None,
                 })),
             );
             s.decorative = true;
@@ -959,6 +967,7 @@ impl Design {
         Self {
             name,
             size,
+            shadow: theme.shadow,
             theme,
             dark: b.dark,
             title,
@@ -971,6 +980,7 @@ impl Design {
                 gap: 24.0 * sx,
                 radius: 8.0 * scale,
                 scale,
+                card_shadow: spec.effects.cards,
             },
             panel: accent,
             on_panel,

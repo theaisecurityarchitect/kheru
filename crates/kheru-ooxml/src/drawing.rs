@@ -676,6 +676,21 @@ pub struct Shadow {
     pub distance: Emu,
     /// The direction it is moved in, in 60 000ths of a degree; 5 400 000 is down.
     pub direction: i32,
+    /// Whether it falls into the shape instead of behind it.
+    pub inner: bool,
+}
+
+impl Shadow {
+    /// The shadow used where nothing else is said: soft, close, downwards.
+    pub fn soft() -> Self {
+        Self {
+            color: Color::rgb(0, 0, 0).with_alpha(0.18),
+            blur: Emu::from_pt(12.0),
+            distance: Emu::from_pt(3.0),
+            direction: 5_400_000,
+            inner: false,
+        }
+    }
 }
 
 /// Effects of a shape.
@@ -699,12 +714,17 @@ impl Effects {
             w.end();
         }
         if let Some(s) = &self.shadow {
-            w.start("a:outerShdw")
-                .attr("blurRad", s.blur.0.clamp(0, Emu::MAX))
-                .attr("dist", s.distance.0.clamp(0, Emu::MAX))
-                .attr("dir", s.direction.rem_euclid(21_600_000))
-                .attr("algn", "ctr")
-                .attr("rotWithShape", 0);
+            w.start(if s.inner {
+                "a:innerShdw"
+            } else {
+                "a:outerShdw"
+            })
+            .attr("blurRad", s.blur.0.clamp(0, Emu::MAX))
+            .attr("dist", s.distance.0.clamp(0, Emu::MAX))
+            .attr("dir", s.direction.rem_euclid(21_600_000));
+            if !s.inner {
+                w.attr("algn", "ctr").attr("rotWithShape", 0);
+            }
             s.color.write(w);
             w.end();
         }

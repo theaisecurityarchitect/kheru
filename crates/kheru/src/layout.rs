@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use kheru_ooxml::color::{Color, SchemeColor};
-use kheru_ooxml::drawing::{Fill, Geometry, Gradient, GradientKind, Line};
+use kheru_ooxml::drawing::{Effects, Fill, Geometry, Gradient, GradientKind, Line};
 use kheru_ooxml::units::{Emu, angle};
 
 use crate::decode::Problem;
@@ -20,7 +20,7 @@ use crate::text::{
     CharStyle, FontRef, Fonts, LevelStyle, LinkTarget, Marker, Para, ParaStyle, Run, RunKind, Text,
     measure,
 };
-use crate::values::{FillSpec, StrokeSpec};
+use crate::values::{FillSpec, Finish, GlowSpec, StrokeSpec, shadow_of};
 use crate::{Assets, Limits};
 
 /// The smallest factor text is shrunk by to make it fit.
@@ -1087,7 +1087,7 @@ impl<'a> Builder<'a> {
                 geometry: Geometry::rect(),
                 fill: None,
                 line: None,
-                shadow: false,
+                effects: None,
             })),
         );
         s.path = path.to_owned();
@@ -1238,6 +1238,7 @@ impl<'a> Builder<'a> {
             Some(r) if r.0 > 0.0 => rounded(frame, r.0),
             _ => Geometry::rect(),
         };
+        let effects = self.finish(&e.finish, frame, path);
         let mut shape = Shape::new(
             "Text",
             frame,
@@ -1251,7 +1252,7 @@ impl<'a> Builder<'a> {
                     .stroke
                     .as_ref()
                     .map(|s| line_of(s, ink.with_alpha(0.4), 1.0)),
-                shadow: e.shadow,
+                effects,
             })),
         );
         shape.path = path.to_owned();
@@ -1261,6 +1262,52 @@ impl<'a> Builder<'a> {
         }
         Self::finish_place(&mut shape, &e.place);
         shape
+    }
+
+    /// The effects of an element, from what it asks for and the theme.
+    pub(crate) fn finish(&mut self, finish: &Finish, frame: Rect, path: &str) -> Option<Effects> {
+        let theme = self.design.shadow;
+        let shadow = finish.shadow.as_ref().and_then(|s| shadow_of(s, theme));
+        let glow = finish.glow.as_ref().map(|GlowSpec(g)| {
+            let color = g
+                .paint
+                .map_or(Color::scheme(SchemeColor::Accent(1)).with_alpha(0.4), |p| {
+                    p.0
+                });
+            (Emu::from_pt(g.radius.map_or(8.0, |r| r.0)), color)
+        });
+        let soft_edge = finish.soft_edge.and_then(|l| {
+            let at = format!("{path}/soft_edge");
+            if !(0.0..=100.0).contains(&l.0) {
+                self.error(&at, "0 to 100 points".to_owned(), None);
+                return None;
+            }
+            if l.0 * 2.0 > frame.w.min(frame.h) {
+                self.warn(
+                    &at,
+                    "the soft edges meet in the middle, so little is left to be seen",
+                    Some("make it less than half of the shorter side"),
+                );
+            }
+            (l.0 > 0.0).then(|| Emu::from_pt(l.0))
+        });
+        let effects = Effects {
+            shadow,
+            glow,
+            soft_edge,
+        };
+        (effects != Effects::default()).then_some(effects)
+    }
+
+    /// The effects of cards, which the theme decides.
+    pub(crate) fn card_effects(&self) -> Option<Effects> {
+        if !self.design.tokens.card_shadow {
+            return None;
+        }
+        self.design.shadow.map(|shadow| Effects {
+            shadow: Some(shadow),
+            ..Effects::default()
+        })
     }
 
     fn shape_el(&mut self, e: &ShapeEl, frame: Rect, ink: Color, path: &str) -> Shape {
@@ -1295,7 +1342,7 @@ impl<'a> Builder<'a> {
                 stroke: e.stroke.as_ref(),
                 inset: e.inset,
                 valign: e.valign,
-                shadow: e.shadow,
+                finish: &e.finish,
                 alt: e.alt.as_deref(),
                 place: &e.place,
                 style: &e.style,

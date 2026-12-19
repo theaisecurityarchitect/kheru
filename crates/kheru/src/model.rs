@@ -11,7 +11,9 @@ use std::collections::BTreeMap;
 use crate::curve::{CurvePath, RelPoint};
 use crate::decode::{Cx, Decode, Defs, Object, decode_map, object, object_body, suggest, words};
 use crate::motion::{Animate, EffectSpec, Transition};
-use crate::values::{Dim, Factor, FillSpec, Length, OneOrMany, Paint, StrokeSpec, Weight};
+use crate::values::{
+    Dim, Factor, FillSpec, Finish, Length, OneOrMany, Paint, ShadowSpec, StrokeSpec, Weight,
+};
 
 words! {
     /// Horizontal alignment.
@@ -468,10 +470,8 @@ object! {
         pub fit: Option<Fit>,
         /// The number of columns the text flows through.
         pub columns: Option<u8>,
-        /// Whether the box casts a soft shadow.
-        pub shadow: bool,
     }
-    flatten(place: Place, style: TextStyle)
+    flatten(place: Place, finish: Finish, style: TextStyle)
 }
 
 object! {
@@ -493,12 +493,10 @@ object! {
         pub inset: Option<Length>,
         /// The vertical position of the text.
         pub valign: Option<VAlign>,
-        /// Whether the shape casts a soft shadow.
-        pub shadow: bool,
         /// A description for people who cannot see the shape.
         pub alt: Option<String>,
     }
-    flatten(place: Place, style: TextStyle)
+    flatten(place: Place, finish: Finish, style: TextStyle)
 }
 
 words! {
@@ -667,12 +665,10 @@ object! {
         pub inset: Option<Length>,
         /// The vertical position of the text.
         pub valign: Option<VAlign>,
-        /// Whether the outline casts a soft shadow.
-        pub shadow: bool,
         /// A description for people who cannot see the drawing.
         pub alt: Option<String>,
     }
-    flatten(place: Place, style: TextStyle)
+    flatten(place: Place, finish: Finish, style: TextStyle)
     required(path)
 }
 
@@ -740,12 +736,10 @@ object! {
         pub inset: Option<Length>,
         /// The vertical position of the text.
         pub valign: Option<VAlign>,
-        /// Whether the polygon casts a soft shadow.
-        pub shadow: bool,
         /// A description for people who cannot see the polygon.
         pub alt: Option<String>,
     }
-    flatten(place: Place, style: TextStyle)
+    flatten(place: Place, finish: Finish, style: TextStyle)
 }
 
 object! {
@@ -798,12 +792,10 @@ object! {
         pub opacity: Option<f64>,
         /// A border.
         pub stroke: Option<StrokeSpec>,
-        /// Whether the picture casts a soft shadow.
-        pub shadow: bool,
         /// A caption below the picture.
         pub caption: Inline,
     }
-    flatten(place: Place)
+    flatten(place: Place, finish: Finish)
     required(src)
 }
 
@@ -1740,6 +1732,18 @@ object! {
         pub colors: ThemeColors,
         /// Fonts that differ from the base.
         pub fonts: ThemeFonts,
+        /// The shadow of the theme, and what casts it.
+        pub effects: ThemeEffects,
+    }
+}
+
+object! {
+    /// The effects of a theme.
+    pub struct ThemeEffects {
+        /// How the shadow looks that `"shadow": true` gives an element.
+        pub shadow: Option<ShadowSpec>,
+        /// Whether the cards of numbers, figures and similar parts cast it.
+        pub cards: bool,
     }
 }
 
@@ -1760,7 +1764,7 @@ impl Decode for ThemeSpec {
     fn schema(defs: &mut Defs) -> Value {
         let parts = ThemeParts::schema(defs);
         json!({
-            "description": "A theme: the name of a built-in one, or an object with base, colors and fonts.",
+            "description": "A theme: the name of a built-in one, or an object with base, colors, fonts and effects.",
             "anyOf": [{ "enum": crate::design::THEMES }, parts]
         })
     }

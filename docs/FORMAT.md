@@ -28,7 +28,7 @@ documents, are spelled the same: `type`, `text`, `content`, `items`, `size`,
 | `kheru` | The version of the format: 1. Required. |
 | `slides` | The slides. Required, unless a file is changed with `edit`. |
 | `lang` | The language of the text, such as `en-US` or `de-DE`. PowerPoint checks the spelling by it. |
-| `theme` | A built-in theme: `kheru`, `midnight`, `paper`, `slate`, `forest`, `ember`; or an object with `base`, `colors` and `fonts` to change one. |
+| `theme` | A built-in theme: `kheru`, `midnight`, `paper`, `slate`, `forest`, `ember`; or an object with `base`, `colors`, `fonts` and `effects` to change one. |
 | `size` | `16:9` (the default, 960 by 540 points), `4:3`, `16:10`, `a4`, `letter`, or an object with `width` and `height`. |
 | `info` | `title`, `subject`, `author`, `keywords`, `date`: stored in the file. Without `date` no date is stored, so that the same input gives the same file. |
 | `footer` | `text`, `date` (shown as given) and `number` (slide numbers) at the bottom of the slides. |
@@ -48,6 +48,9 @@ A theme changed in places:
 The colours of a theme are `background`, `text`, `background2`, `text2`,
 `accent1` to `accent6` and `link`. Fonts are named, not shipped: the file
 asks for the font, and the computer that shows it has to have it.
+`effects` holds the `shadow` that `"shadow": true` gives an element, see
+[Shadows, glows and soft edges](#shadows-glows-and-soft-edges), and `cards`:
+whether the cards of numbers cast it.
 
 ## Slides
 
@@ -394,6 +397,24 @@ A fill is a colour, `"none"`, or a gradient: `{"kind": "linear", "angle":
 A stroke is a colour, a width, `"none"`, or `{"paint": "text",
 "thickness": 2, "dash": "dashed"}` (`solid`, `dotted`, `dashed`,
 `dash_dotted`, `long_dashed`).
+
+### Shadows, glows and soft edges
+
+Boxes of text, shapes, curves, polygons and pictures take:
+
+| Field | Meaning |
+|---|---|
+| `shadow` | `true` for the shadow of the theme, `false` for none, or an object: `paint`, `blur` (up to 100 points), `distance` (up to 200), `angle` (0 to the right, 90 down), `inner` (the shadow falls into the element). What is left out is as in the theme. |
+| `glow` | A colour, or `{"paint": "accent2", "radius": 12}` with up to 100 points. |
+| `soft_edge` | Edges that fade out over this distance, up to 100 points. |
+
+```json
+{"type": "shape", "content": "New", "shadow": {"paint": {"base": "black", "opacity": 0.3}, "blur": 8, "distance": 4, "angle": 45}}
+```
+
+An element with the shadow of the theme refers to it, so it follows when the
+theme is changed in PowerPoint. With a template, whose effects are its own,
+`true` gives a soft shadow downwards instead.
 
 ## Pictures
 

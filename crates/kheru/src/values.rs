@@ -1,6 +1,8 @@
 //! How lengths, colours, fills and lines are written in JSON.
 
 use kheru_ooxml::color::{Color, SchemeColor};
+use kheru_ooxml::drawing::Shadow;
+use kheru_ooxml::units::Emu;
 use serde_json::{Value, json};
 
 use crate::decode::{Cx, Decode, Defs, decode_map, object, suggest, words};
@@ -492,6 +494,149 @@ impl Decode for StrokeSpec {
                 "anyOf": [paint, { "const": "none" }, length, parts]
             })
         })
+    }
+}
+
+/// The longest blur, glow or soft edge, in points.
+const MAX_SOFT: f64 = 100.0;
+
+fn within(v: Option<Length>, key: &str, max: f64, cx: &mut Cx) -> bool {
+    let ok = v.is_none_or(|l| (0.0..=max).contains(&l.0));
+    if !ok {
+        cx.key(key, |cx| cx.error(format!("0 to {max} points"), None));
+    }
+    ok
+}
+
+object! {
+    /// How a shadow looks.
+    pub struct ShadowParts {
+        /// The colour, best with some opacity. Black, barely seen, by default.
+        pub paint: Option<Paint>,
+        /// How soft the edge of the shadow is, up to 100 points.
+        pub blur: Option<Length>,
+        /// How far the shadow is moved, up to 200 points.
+        pub distance: Option<Length>,
+        /// Where it is moved to, in degrees: 0 to the right, 90 down.
+        pub angle: Option<f64>,
+        /// Whether the shadow falls into the element instead of behind it.
+        pub inner: bool,
+    }
+}
+
+/// A shadow.
+///
+/// In JSON: `true` for the one of the theme, `false` for none, or an object
+/// `{"paint": {"base": "black", "opacity": 0.3}, "blur": 8, "distance": 4, "angle": 45}`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ShadowSpec {
+    /// No shadow.
+    None,
+    /// The shadow of the theme.
+    Theme,
+    /// A shadow of its own; what is not set is as in the theme.
+    Own(ShadowParts),
+}
+
+impl Decode for ShadowSpec {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        match v {
+            Value::Bool(true) => Some(Self::Theme),
+            Value::Bool(false) => Some(Self::None),
+            Value::String(s) if s.trim().eq_ignore_ascii_case("none") => Some(Self::None),
+            Value::Object(m) => {
+                let p: ShadowParts = decode_map(m, cx, &[]);
+                let mut ok = within(p.blur, "blur", MAX_SOFT, cx);
+                ok &= within(p.distance, "distance", 200.0, cx);
+                if p.angle.is_some_and(|a| !(-360.0..=360.0).contains(&a)) {
+                    cx.key("angle", |cx| {
+                        cx.error("an angle goes from -360 to 360 degrees", None)
+                    });
+                    ok = false;
+                }
+                ok.then_some(Self::Own(p))
+            }
+            other => {
+                cx.expected("true, false or a shadow", other);
+                None
+            }
+        }
+    }
+    fn schema(defs: &mut Defs) -> Value {
+        let parts = ShadowParts::schema(defs);
+        defs.named("Shadow", |_| {
+            json!({
+                "description": "A shadow: true for the one of the theme, false or \"none\" for none, or an object with paint, blur, distance, angle and inner.",
+                "anyOf": [{ "type": "boolean" }, { "const": "none" }, parts]
+            })
+        })
+    }
+}
+
+/// The shadow meant by `spec`, where `theme` is the one of the theme.
+pub(crate) fn shadow_of(spec: &ShadowSpec, theme: Option<Shadow>) -> Option<Shadow> {
+    match spec {
+        ShadowSpec::None => None,
+        ShadowSpec::Theme => theme,
+        ShadowSpec::Own(p) => Some(theme.unwrap_or_else(Shadow::soft)).map(|theme| Shadow {
+            color: p.paint.map_or(theme.color, |c| c.0),
+            blur: p.blur.map_or(theme.blur, |l| Emu::from_pt(l.0)),
+            distance: p.distance.map_or(theme.distance, |l| Emu::from_pt(l.0)),
+            direction: p.angle.map_or(theme.direction, |a| {
+                (a.rem_euclid(360.0) * 60_000.0).round() as i32
+            }),
+            inner: p.inner,
+        }),
+    }
+}
+
+object! {
+    /// How a glow looks.
+    pub struct GlowParts {
+        /// The colour. The theme's first accent colour by default.
+        pub paint: Option<Paint>,
+        /// How far it reaches, up to 100 points. 8 by default.
+        pub radius: Option<Length>,
+    }
+}
+
+/// A glow around an element.
+///
+/// In JSON: a colour, or an object `{"paint": "accent2", "radius": 12}`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GlowSpec(pub GlowParts);
+
+impl Decode for GlowSpec {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        let parts = match v {
+            Value::Object(m) if !m.contains_key("base") => decode_map(m, cx, &[]),
+            other => GlowParts {
+                paint: Some(Paint::decode(other, cx)?),
+                ..GlowParts::default()
+            },
+        };
+        within(parts.radius, "radius", MAX_SOFT, cx).then_some(Self(parts))
+    }
+    fn schema(defs: &mut Defs) -> Value {
+        let (paint, parts) = (Paint::schema(defs), GlowParts::schema(defs));
+        defs.named("Glow", |_| {
+            json!({
+                "description": "A glow: a colour, or an object with paint and radius.",
+                "anyOf": [paint, parts]
+            })
+        })
+    }
+}
+
+object! {
+    /// How an element stands out from what is behind it.
+    pub struct Finish {
+        /// A shadow: `true` for the one of the theme, or one of its own.
+        pub shadow: Option<ShadowSpec>,
+        /// A glow around the element.
+        pub glow: Option<GlowSpec>,
+        /// Edges that fade out over this distance, up to 100 points.
+        pub soft_edge: Option<Length>,
     }
 }
 

@@ -56,12 +56,17 @@ fn the_examples_render_without_warnings() {
 }
 
 #[test]
-fn the_gallery_renders_without_warnings() {
+fn the_examples_with_pictures_render_without_warnings() {
     let mut assets = Assets::new();
     assets.insert(
         "hills.png".into(),
         include_bytes!("../../../examples/hills.png").to_vec(),
     );
+    let effects = include_str!("../../../examples/effects.json");
+    let out =
+        render(effects.as_bytes(), &assets, &Limits::default()).unwrap_or_else(|f| panic!("{f}"));
+    assert_eq!(out.warnings, Vec::new());
+    sound(&out.pptx);
     let json = include_str!("../../../examples/gallery.json");
     let out =
         render(json.as_bytes(), &assets, &Limits::default()).unwrap_or_else(|f| panic!("{f}"));

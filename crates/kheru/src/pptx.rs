@@ -2,9 +2,7 @@
 
 use kheru_ooxml::color::{Color, SchemeColor};
 use kheru_ooxml::docprops::{CoreProps, app_xml};
-use kheru_ooxml::drawing::{
-    Effects, Fill, Geometry, Line, PictureFill, Shadow, ShapeProps, Transform,
-};
+use kheru_ooxml::drawing::{Effects, Fill, Geometry, Line, PictureFill, ShapeProps, Transform};
 use kheru_ooxml::opc::{Package, ROOT};
 use kheru_ooxml::table as dml_table;
 use kheru_ooxml::text as dml;
@@ -352,16 +350,18 @@ fn transform(frame: Rect, rotate: f64) -> Transform {
     }
 }
 
-fn shadow() -> Effects {
-    Effects {
-        shadow: Some(Shadow {
-            color: Color::rgb(0, 0, 0).with_alpha(0.18),
-            blur: Emu::from_pt(12.0),
-            distance: Emu::from_pt(3.0),
-            direction: 5_400_000,
-        }),
-        ..Effects::default()
+/// A style that takes nothing from the theme but its shadow.
+fn write_theme_effect(w: &mut XmlWriter) {
+    w.start("p:style");
+    for (name, idx) in [
+        ("a:lnRef", "0"),
+        ("a:fillRef", "0"),
+        ("a:effectRef", "3"),
+        ("a:fontRef", "none"),
+    ] {
+        w.start(name).attr("idx", idx).end();
     }
+    w.end();
 }
 
 fn open_root(tag: &str) -> XmlWriter {
@@ -539,6 +539,20 @@ impl Writer<'_> {
         w.end();
     }
 
+    /// Whether the effects are just the shadow of the theme this file carries.
+    /// Then the shape refers to it and follows when the theme is changed.
+    fn themed(&self, effects: Option<&Effects>) -> bool {
+        match (effects, self.scene.design.theme.shadow) {
+            (Some(e), Some(theme)) => {
+                *e == Effects {
+                    shadow: Some(theme),
+                    ..Effects::default()
+                }
+            }
+            _ => false,
+        }
+    }
+
     fn text_shape(&mut self, w: &mut XmlWriter, shape: &Shape, t: &TextShape, id: u32, part: &str) {
         let plain_box = t.ph.is_none()
             && t.fill.is_none()
@@ -561,6 +575,7 @@ impl Writer<'_> {
         }
         w.end();
         w.end();
+        let themed = self.themed(t.effects.as_ref());
         let props = if t.ph.is_some() && t.inherit_frame {
             ShapeProps {
                 fill: t.fill.clone(),
@@ -573,10 +588,13 @@ impl Writer<'_> {
                 geometry: Some(t.geometry.clone()),
                 fill: t.fill.clone().or(t.ph.is_none().then_some(Fill::None)),
                 line: t.line.clone(),
-                effects: t.shadow.then(shadow),
+                effects: t.effects.clone().filter(|_| !themed),
             }
         };
         props.write(w, "p:spPr");
+        if themed {
+            write_theme_effect(w);
+        }
         let body = self.body(&t.text, part);
         body.write(w, "p:txBody");
         w.end();
@@ -619,14 +637,18 @@ impl Writer<'_> {
             Mask::Rounded => crate::layout::rounded(shape.frame, self.scene.design.tokens.radius),
             Mask::Circle => Geometry::Preset("ellipse", Vec::new()),
         };
+        let themed = self.themed(p.effects.as_ref());
         ShapeProps {
             transform: Some(transform(shape.frame, shape.rotate)),
             geometry: Some(geometry),
             fill: None,
             line: p.line.clone(),
-            effects: p.shadow.then(shadow),
+            effects: p.effects.clone().filter(|_| !themed),
         }
         .write(w, "p:spPr");
+        if themed {
+            write_theme_effect(w);
+        }
         w.end();
         Ok(())
     }

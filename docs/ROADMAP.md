@@ -16,8 +16,8 @@ brackets say how far an open item is.
 - [x] Crate `kheru-ooxml`, shared with Hieratic: ZIP container, relationships, content types, themes, drawings, charts
 
 ## 2. Design
-- [ ] Themes with colours, fonts and effects; masters and layouts as real PowerPoint layouts
-      (done: six themes, a master and twelve layouts with placeholders. Open: effects)
+- [x] Themes with colours, fonts and effects; masters and layouts as real PowerPoint layouts
+      (six themes, a master and twelve layouts with placeholders; the shadow of the theme, which cards and elements refer to; shadows, also inner ones, glows and soft edges on elements, looked at in PowerPoint with `examples/effects.json`. Not yet: reflections, bevels and other 3-D effects; effects on lines, groups, tables and charts)
 - [x] A layout for every common purpose: title, section, text, two columns, picture, comparison, quote, numbers, timeline, table, chart, team, closing
 - [x] Placement by layout, by grid or exact
       (tested in `tests/placement.rs`, described in `docs/FORMAT.md`)

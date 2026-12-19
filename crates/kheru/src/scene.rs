@@ -6,7 +6,7 @@
 
 use kheru_ooxml::chart::Chart;
 use kheru_ooxml::color::Color;
-use kheru_ooxml::drawing::{Fill, Geometry, Line};
+use kheru_ooxml::drawing::{Effects, Fill, Geometry, Line};
 use kheru_ooxml::image::Info;
 
 use crate::model::Mask;
@@ -165,8 +165,8 @@ pub struct TextShape {
     pub fill: Option<Fill>,
     /// The line around it.
     pub line: Option<Line>,
-    /// Whether it casts a shadow.
-    pub shadow: bool,
+    /// Shadow, glow and soft edges.
+    pub effects: Option<Effects>,
 }
 
 /// A picture.
@@ -182,8 +182,8 @@ pub struct PictureShape {
     pub opacity: f64,
     /// A border.
     pub line: Option<Line>,
-    /// Whether it casts a shadow.
-    pub shadow: bool,
+    /// Shadow, glow and soft edges.
+    pub effects: Option<Effects>,
     /// The placeholder the picture fills, if any.
     pub ph: Option<Ph>,
 }
@@ -335,7 +335,7 @@ impl Shape {
                 geometry,
                 fill: Some(Fill::Solid(color)),
                 line: Some(Line::none()),
-                shadow: false,
+                effects: None,
             })),
         );
         s.decorative = true;

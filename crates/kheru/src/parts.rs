@@ -328,7 +328,7 @@ impl Builder<'_> {
                     .stroke
                     .as_ref()
                     .map(|st| line_of(st, Color::scheme(SchemeColor::Tx1).with_alpha(0.3), 1.0)),
-                shadow: e.shadow,
+                effects: self.finish(&e.finish, frame, path),
                 ph,
             }),
         );
@@ -1288,7 +1288,7 @@ impl Builder<'_> {
                 geometry: rounded(frame, self.design.tokens.radius),
                 fill: Some(Fill::Solid(fill)),
                 line: Some(Line::none()),
-                shadow: false,
+                effects: self.card_effects(),
             })),
         );
         shape.path = path.to_owned();
@@ -1537,7 +1537,7 @@ impl Builder<'_> {
                         geometry: Geometry::rect(),
                         fill: None,
                         line: None,
-                        shadow: false,
+                        effects: None,
                     })),
                 );
                 shape.path = p;
@@ -1627,7 +1627,7 @@ impl Builder<'_> {
                     geometry: Geometry::Preset("roundRect", vec![("adj", 50_000)]),
                     fill: Some(Fill::Solid(state_color(item.state, false, false))),
                     line: Some(Line::none()),
-                    shadow: false,
+                    effects: None,
                 })),
             );
             badge.path.clone_from(&p);
@@ -1938,7 +1938,7 @@ impl Builder<'_> {
                                 geometry: Geometry::Preset("ellipse", Vec::new()),
                                 fill: Some(Fill::Solid(accent.with_alpha(0.14))),
                                 line: Some(Line::none()),
-                                shadow: false,
+                                effects: None,
                             })),
                         );
                         circle.decorative = true;
