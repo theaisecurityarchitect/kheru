@@ -14,6 +14,7 @@ pub mod drawing;
 pub mod error;
 pub mod handles;
 pub mod image;
+pub mod notes;
 pub mod ns;
 pub mod opc;
 pub mod rooms;

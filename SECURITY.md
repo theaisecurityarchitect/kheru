@@ -8,6 +8,14 @@ an AI agent that has been taken over.
   caller handed it over.
 - Sounds and films are not decoded. Their headers are read with every length
   checked, and films that point to other files are refused.
+- Notes of cameras and programs are taken out of photos (JPEG, PNG) and films
+  (MP4, QuickTime) that are handed over: where and when they were taken, with
+  what, by whom, previews, and what follows the picture. What is seen does not
+  change. Not looked for: notes in GIF, BMP, SVG and MP3 files, tracks of a
+  film that hold data, and pictures that a template or a file to change
+  already has.
+- Messages are shown on one line, without signs that steer a terminal or turn
+  the direction of writing around.
 - Size, nesting, the number of slides, elements, paragraphs, pictures and
   chart values, image dimensions and time are limited; so is the size of the
   file that is written. Reaching a limit is an error, not a crash. The time

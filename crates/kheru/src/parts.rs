@@ -291,9 +291,10 @@ impl Builder<'_> {
 
     /// Keeps a picture unless there is the same one already.
     pub(crate) fn keep_once(&mut self, data: &[u8], path: &str) -> Option<usize> {
+        let data = kheru_ooxml::notes::plain_picture(data.to_vec());
         match self.media.iter().position(|m| m.data == data) {
             Some(i) => Some(i),
-            None => self.keep(data.to_vec(), path),
+            None => self.keep(data, path),
         }
     }
 
@@ -307,6 +308,8 @@ impl Builder<'_> {
                 return None;
             }
         };
+        // Where and when a photo was taken is nobody else's business.
+        let data = kheru_ooxml::notes::plain_picture(data);
         // Only pictures that are used count towards the sum.
         self.media_bytes += data.len() as u64;
         self.media.push(Media { data, info });

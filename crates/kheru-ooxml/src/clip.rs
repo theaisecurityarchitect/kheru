@@ -45,6 +45,11 @@ impl Kind {
         }
     }
 
+    /// Whether the file is an MP4 or a QuickTime file.
+    pub fn is_boxed(self) -> bool {
+        matches!(self, Self::Mov | Self::Mp4 | Self::M4a)
+    }
+
     /// Whether there is something to see.
     pub fn is_video(self) -> bool {
         matches!(self, Self::Mp4 | Self::Mov)

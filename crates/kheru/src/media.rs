@@ -146,7 +146,7 @@ impl Builder<'_> {
         } else {
             "data:audio/mpeg"
         };
-        let data = self.bytes(src, path, most, "a sound or video file", address)?;
+        let mut data = self.bytes(src, path, most, "a sound or video file", address)?;
         self.make_room(data.len(), path)?;
         let info = match clip::sniff(&data) {
             Ok(info) => info,
@@ -158,6 +158,9 @@ impl Builder<'_> {
                 return None;
             }
         };
+        if info.kind.is_boxed() {
+            kheru_ooxml::notes::clear_film(&mut data);
+        }
         self.media_bytes += data.len() as u64;
         self.clips.push(Clip { data, info });
         let index = self.clips.len() - 1;

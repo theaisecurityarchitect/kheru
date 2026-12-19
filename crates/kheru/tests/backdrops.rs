@@ -430,3 +430,27 @@ fn a_few_stars_do_not_make_a_night_bright() {
     assert_eq!(warnings, Vec::new());
     assert_eq!(color_of(&xml, "Words"), None);
 }
+
+#[test]
+fn where_a_photo_was_taken_stays_at_home() {
+    let ridge = include_bytes!("../../../examples/ridge.jpg");
+    let mut noted = ridge[..2].to_vec();
+    noted.extend_from_slice(b"\xFF\xE1\x00\x15Exif\0\0GPS 48.1 11.5");
+    noted.extend_from_slice(&ridge[2..]);
+    noted.extend_from_slice(b"a short film");
+    let mut assets = assets();
+    assets.insert("phone.jpg".into(), noted);
+    let doc = json!({"slides": [{"title": "T", "background_picture": "phone.jpg"}]});
+    let out = try_with(&doc, &assets).unwrap_or_else(|p| panic!("{p:?}"));
+    let pkg = sound(&out.pptx);
+    let name = pkg.names().find(|n| n.ends_with(".jpeg")).unwrap();
+    let photo = &pkg.get(name).unwrap().data;
+    let has = |w: &[u8]| photo.windows(w.len()).any(|x| x == w);
+    assert!(!has(b"GPS 48.1") && !has(b"a short film"));
+    // What is seen is the same.
+    let colors = |data: &[u8]| {
+        let info = kheru_ooxml::image::sniff(data, 20_000, &kheru_ooxml::Limits::default());
+        kheru_view::colors(data, &info.unwrap(), 16, 9).unwrap()
+    };
+    assert_eq!(colors(photo), colors(ridge));
+}

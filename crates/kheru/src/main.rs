@@ -417,13 +417,19 @@ fn load_assets(
     assets
 }
 
+/// Signs that turn the direction of writing around, so that a line reads
+/// other than it is, and those that end a line without being control signs.
+fn steers(c: char) -> bool {
+    matches!(c, '\u{200E}' | '\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
 /// A problem as one line that is safe to show: text from the JSON may
 /// carry line ends and characters that steer a terminal.
 fn one_line(text: &str) -> String {
     let mut out: String = text
         .chars()
         .take(600)
-        .map(|c| if c.is_control() { ' ' } else { c })
+        .map(|c| if c.is_control() || steers(c) { ' ' } else { c })
         .collect();
     if text.chars().nth(600).is_some() {
         out.push_str("...");

@@ -143,8 +143,7 @@ warning if it is hard to read.
 A photo straight from a telephone is often stored on its side, with a note
 how to turn it. PowerPoint does not heed that note, so Kheru turns such a
 JPEG, here and wherever else a picture stands, and writes it again as finely
-as it was; what the camera noted besides, such as the place, is left out. A
-photo of more than 64 million points, or one that cannot be read, stays as it
+as it was. A photo of more than 64 million points, or one that cannot be read, stays as it
 is with a warning.
 
 `examples/photos.json` shows all of this.
@@ -638,7 +637,8 @@ GIF, BMP and SVG are taken; the kind is told from the content. `alt`
 describes the picture for people who cannot see it; `""` marks a picture that is only decoration. `fit` is
 `contain` (all of the picture, the default), `cover` (fills the frame, cut
 at the sides) or `stretch`. `mask` is `none`, `rounded` or `circle`;
-`opacity` goes from 0 to 1; `stroke` draws a border.
+`opacity` goes from 0 to 1; `stroke` draws a border. What cameras note besides
+in a JPEG, a PNG or a film, such as where and when it was taken, is left out.
 
 An SVG stays a drawing in the file, sharp at any size. Programs that cannot
 show SVG, such as PowerPoint before 2016, need a bitmap beside it: name a PNG
