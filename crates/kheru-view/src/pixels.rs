@@ -51,7 +51,8 @@ fn png_pixels(data: &[u8]) -> Decoded {
     Ok((frame.width as usize, frame.height as usize, pixels))
 }
 
-fn jpeg_pixels(data: &[u8]) -> Decoded {
+/// The colours of a JPEG one after the other, its width and its height.
+pub fn jpeg_rgb(data: &[u8]) -> Result<(Vec<u8>, usize, usize), String> {
     use zune_jpeg::JpegDecoder;
     use zune_jpeg::zune_core::colorspace::ColorSpace;
     use zune_jpeg::zune_core::options::DecoderOptions;
@@ -62,6 +63,11 @@ fn jpeg_pixels(data: &[u8]) -> Decoded {
     let mut decoder = JpegDecoder::new_with_options(Cursor::new(data), options);
     let pixels = decoder.decode().map_err(|e| e.to_string())?;
     let (w, h) = decoder.dimensions().ok_or("it has no size")?;
+    Ok((pixels, w, h))
+}
+
+fn jpeg_pixels(data: &[u8]) -> Decoded {
+    let (pixels, w, h) = jpeg_rgb(data)?;
     Ok((w, h, opaque(&pixels)))
 }
 

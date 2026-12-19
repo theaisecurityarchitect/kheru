@@ -146,17 +146,36 @@ impl Builder<'_> {
         self.tried.push((false, src.to_owned()));
         let most = self.limits.max_picture_bytes;
         let data = self.bytes(src, path, most, "a picture", "data:image/png")?;
-        let lies_wrong = kheru_ooxml::image::lies_wrong(&data);
+        let (data, lies_wrong) = self.upright(data);
         let index = self.keep(data, path)?;
         if lies_wrong {
             self.warn(
                 path,
-                "the photo is stored turned or mirrored and only notes how to show it, which PowerPoint does not heed",
+                "the photo is stored turned or mirrored and only notes how to show it, which PowerPoint does not heed; it is too large or too unusual to be turned here",
                 Some("save the photo the right way up, for example with a program for pictures"),
             );
         }
         self.media_index.insert(src.to_owned(), index);
         Some(index)
+    }
+
+    /// Turns a photo that is stored on its side, and says whether it still
+    /// lies wrong: if it cannot be read, or there is no time left.
+    fn upright(&self, data: Vec<u8>) -> (Vec<u8>, bool) {
+        if !kheru_ooxml::image::lies_wrong(&data) {
+            return (data, false);
+        }
+        let late = self
+            .deadline
+            .is_some_and(|d| std::time::Instant::now() >= d);
+        let turned = sniff(&data, self.limits.max_picture_side, &self.limits.package)
+            .ok()
+            .filter(|_| !late)
+            .and_then(|info| kheru_view::upright(&data, &info));
+        match turned {
+            Some(data) => (data, false),
+            None => (data, true),
+        }
     }
 
     /// Draws a picture unless it was drawn before.

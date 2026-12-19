@@ -12,6 +12,7 @@ mod canvas;
 mod chart;
 mod custom;
 mod figures;
+mod jpeg;
 mod math;
 mod number;
 mod pixels;
@@ -25,6 +26,7 @@ use std::time::Duration;
 use kheru_ooxml::Package;
 
 pub use behind::{Behind, Layouts, Mark, MarkKind};
+pub use jpeg::upright;
 
 /// The most pixels of a picture whose colours are looked at.
 const MAX_LOOKED_AT: u64 = 40_000_000;

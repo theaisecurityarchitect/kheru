@@ -203,20 +203,57 @@ fn the_panel_of_a_title_slide_does_not_hide_the_picture() {
     assert!(!of(json!({"layout": "title", "title": "T"})));
 }
 
-#[test]
-fn a_photo_that_lies_on_its_side_is_noticed() {
-    let mut assets = assets();
+/// A photo with the note that it is to be turned by a quarter.
+fn on_its_side() -> Vec<u8> {
     let ridge = include_bytes!("../../../examples/ridge.jpg");
     let mut turned = ridge[..2].to_vec();
     turned.extend_from_slice(
         b"\xFF\xE1\x00\x22Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0",
     );
     turned.extend_from_slice(&ridge[2..]);
-    assets.insert("phone.jpg".into(), turned);
+    turned
+}
+
+#[test]
+fn a_photo_that_lies_on_its_side_is_turned() {
+    let mut assets = assets();
+    assets.insert("phone.jpg".into(), on_its_side());
+    let doc = json!({"slides": [
+        {"title": "T", "background_picture": "phone.jpg", "tone": "dark"},
+        {"title": "U", "elements": [{"type": "picture", "src": "phone.jpg", "alt": "A ridge",
+            "fit": "contain", "x": 100, "y": 100, "width": 300, "height": 300}]}]});
+    let out = try_with(&doc, &assets).unwrap_or_else(|p| panic!("{p:?}"));
+    assert_eq!(out.warnings, Vec::new());
+    let pkg = sound(&out.pptx);
+    let photos: Vec<&str> = pkg.names().filter(|n| n.ends_with(".jpeg")).collect();
+    assert_eq!(photos.len(), 1);
+    let photo = &pkg.get(photos[0]).unwrap().data;
+    assert!(!kheru_ooxml::image::lies_wrong(photo));
+    let size = |data: &[u8]| {
+        let info = kheru_ooxml::image::sniff(data, 20_000, &kheru_ooxml::Limits::default());
+        info.map(|i| (i.width, i.height)).unwrap()
+    };
+    let (w, h) = size(&on_its_side());
+    assert_eq!(size(photo), (h, w));
+    assert_eq!(try_with(&doc, &assets).unwrap().pptx, out.pptx);
+}
+
+#[test]
+fn a_photo_that_cannot_be_turned_is_told() {
+    let mut broken = on_its_side();
+    // Its size is known, but there is nothing to be seen.
+    let size = broken
+        .windows(2)
+        .position(|w| matches!(w, [0xFF, 0xC0 | 0xC2]));
+    broken.truncate(size.unwrap() + 19);
+    let mut assets = assets();
+    assets.insert("phone.jpg".into(), broken);
     let doc = json!({"slides": [{"title": "T", "background_picture": "phone.jpg"}]});
     let out = try_with(&doc, &assets).unwrap_or_else(|p| panic!("{p:?}"));
-    assert_eq!(out.warnings.len(), 1, "{:?}", out.warnings);
-    assert_eq!(out.warnings[0].path, "/slides/0/background_picture");
+    let told = |w: &Problem| {
+        w.path == "/slides/0/background_picture" && w.message.contains("stored turned")
+    };
+    assert!(out.warnings.iter().any(told), "{:?}", out.warnings);
 }
 
 /// The first slide with the pictures of `assets`, and the warnings.

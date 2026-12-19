@@ -135,7 +135,11 @@ any more. Photographs mostly look better behind a dark slide. Layouts
 with a colour of their own, such as sections, stay as they are.
 
 A photo straight from a telephone is often stored on its side, with a note
-how to turn it. PowerPoint does not heed that note, so there is a warning.
+how to turn it. PowerPoint does not heed that note, so Kheru turns such a
+JPEG, here and wherever else a picture stands, and writes it again as finely
+as it was; what the camera noted besides, such as the place, is left out. A
+photo of more than 64 million points, or one that cannot be read, stays as it
+is with a warning.
 
 `examples/photos.json` shows all of this.
 

@@ -173,8 +173,9 @@ pub fn lies_wrong(data: &[u8]) -> bool {
     orientation(data).is_some_and(|o| (2..=8).contains(&o))
 }
 
-/// The orientation in the Exif part of a JPEG, which is a small TIFF.
-fn orientation(b: &[u8]) -> Option<u16> {
+/// How a JPEG is to be turned or mirrored when it is shown, as Exif counts:
+/// 1 is as it is stored. The Exif part is a small TIFF.
+pub fn orientation(b: &[u8]) -> Option<u16> {
     if !b.starts_with(&[0xFF, 0xD8]) {
         return None;
     }
