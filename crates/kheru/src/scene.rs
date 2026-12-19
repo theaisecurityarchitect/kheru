@@ -4,6 +4,8 @@
 //! checks read it, and the writers turn it into a PPTX or a picture. It
 //! knows nothing of JSON and nothing of XML.
 
+use std::cell::Cell;
+
 use kheru_ooxml::chart::Chart;
 use kheru_ooxml::color::Color;
 use kheru_ooxml::drawing::{Effects, Fill, Geometry, Line, Path, PathCommand};
@@ -265,8 +267,25 @@ pub fn flat<'a>(shapes: &'a [Shape], out: &mut Vec<&'a Shape>) {
     }
 }
 
+/// How much work may still be done to find out what lies below a point of
+/// the slide. Outlines are looked at as exactly as that allows.
+pub(crate) struct Work(Cell<usize>);
+
+impl Work {
+    /// Enough for every slide a person can read.
+    pub(crate) fn new() -> Self {
+        Self(Cell::new(10_000_000))
+    }
+
+    fn spend(&self, steps: usize) -> bool {
+        let left = self.0.get();
+        self.0.set(left.saturating_sub(steps));
+        left >= steps
+    }
+}
+
 /// Whether a point lies inside a path that fills `frame`.
-fn inside(path: &Path, frame: &Rect, x: f64, y: f64) -> bool {
+fn inside(path: &Path, frame: &Rect, x: f64, y: f64, work: &Work) -> bool {
     // The point in the units of the path; a path without a width or a
     // height covers nothing.
     if path.w <= 0 || path.h <= 0 || frame.w <= 0.0 || frame.h <= 0.0 {
@@ -283,6 +302,10 @@ fn inside(path: &Path, frame: &Rect, x: f64, y: f64) -> bool {
     };
     let (mut start, mut last) = ((0.0, 0.0), (0.0, 0.0));
     for c in &path.commands {
+        // What goes on too long is told by its box alone.
+        if !work.spend(1) {
+            return true;
+        }
         match *c {
             PathCommand::MoveTo(x, y) => {
                 cross(last, start);
@@ -294,12 +317,12 @@ fn inside(path: &Path, frame: &Rect, x: f64, y: f64) -> bool {
             }
             PathCommand::QuadTo(a, b, x, y) => {
                 let (c, end) = (at(a, b), at(x, y));
-                curve(last, c, c, end, &mut cross);
+                curve(last, c, c, end, (px, py), work, &mut cross);
                 last = end;
             }
             PathCommand::CubicTo(a, b, c, d, x, y) => {
                 let end = at(x, y);
-                curve(last, at(a, b), at(c, d), end, &mut cross);
+                curve(last, at(a, b), at(c, d), end, (px, py), work, &mut cross);
                 last = end;
             }
             // Only the box of an arc is known here.
@@ -314,15 +337,25 @@ fn inside(path: &Path, frame: &Rect, x: f64, y: f64) -> bool {
     odd
 }
 
-/// A curve as a few straight steps.
+/// A curve as a few straight steps, or as one where the ray to the right of
+/// the point cannot meet it more than that.
 fn curve(
     a: (f64, f64),
     b: (f64, f64),
     c: (f64, f64),
     d: (f64, f64),
+    (px, py): (f64, f64),
+    work: &Work,
     step: &mut impl FnMut((f64, f64), (f64, f64)),
 ) {
     const STEPS: u32 = 8;
+    let all = [a, b, c, d];
+    if all.iter().all(|p| p.1 > py) || all.iter().all(|p| p.1 <= py) || all.iter().all(|p| p.0 < px)
+    {
+        step(a, d);
+        return;
+    }
+    work.spend(STEPS as usize);
     let mut last = a;
     for i in 1..=STEPS {
         let t = f64::from(i) / f64::from(STEPS);
@@ -380,7 +413,7 @@ impl Shape {
     /// Whether the area of the shape holds a point of the slide: by its
     /// outline where that is an ellipse, a diamond or one of its own, by
     /// its frame for other presets.
-    pub(crate) fn covers(&self, x: f64, y: f64) -> bool {
+    pub(crate) fn covers(&self, x: f64, y: f64, work: &Work) -> bool {
         let f = &self.frame;
         let (cx, cy) = (f.x + f.w / 2.0, f.y + f.h / 2.0);
         let (sin, cos) = (-self.rotate).to_radians().sin_cos();
@@ -403,7 +436,7 @@ impl Shape {
             Geometry::Preset(..) => true,
             Geometry::Custom(paths, _) => paths
                 .iter()
-                .any(|p| p.fill && inside(p, f, cx + dx, cy + dy)),
+                .any(|p| p.fill && inside(p, f, cx + dx, cy + dy, work)),
         }
     }
 
@@ -541,14 +574,21 @@ mod tests {
     fn a_shape_covers_its_outline_and_not_its_box() {
         let corner = (103.0, 103.0);
         let rect = shape(Geometry::rect(), 0.0);
-        assert!(rect.covers(corner.0, corner.1) && !rect.covers(99.0, 120.0));
+        assert!(
+            rect.covers(corner.0, corner.1, &Work::new())
+                && !rect.covers(99.0, 120.0, &Work::new())
+        );
         for name in ["ellipse", "diamond"] {
             let s = shape(Geometry::Preset(name, Vec::new()), 0.0);
-            assert!(s.covers(140.0, 120.0) && !s.covers(corner.0, corner.1));
+            assert!(
+                s.covers(140.0, 120.0, &Work::new()) && !s.covers(corner.0, corner.1, &Work::new())
+            );
         }
         // Turned by a quarter it stands upright around the same middle.
         let turned = shape(Geometry::rect(), 90.0);
-        assert!(turned.covers(140.0, 155.0) && !turned.covers(105.0, 120.0));
+        assert!(
+            turned.covers(140.0, 155.0, &Work::new()) && !turned.covers(105.0, 120.0, &Work::new())
+        );
         // The half below the line from the top left to the bottom right,
         // left open: an area is closed all the same.
         let commands = vec![
@@ -564,8 +604,8 @@ mod tests {
             commands: commands.clone(),
         };
         let own = shape(Geometry::Custom(vec![path(true)], MID_SITES), 0.0);
-        assert!(own.covers(110.0, 135.0) && !own.covers(170.0, 105.0));
+        assert!(own.covers(110.0, 135.0, &Work::new()) && !own.covers(170.0, 105.0, &Work::new()));
         let open = shape(Geometry::Custom(vec![path(false)], MID_SITES), 0.0);
-        assert!(!open.covers(110.0, 135.0));
+        assert!(!open.covers(110.0, 135.0, &Work::new()));
     }
 }

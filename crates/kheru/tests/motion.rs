@@ -694,6 +694,24 @@ fn a_slide_is_built_up_in_the_order_of_its_elements() {
             ("D", "click")
         ])
     );
+    // With nothing left to build but the line, it joins what was played.
+    let own = |name: &str, x: i32| {
+        format!(
+            r#"{{"type": "shape", "name": "{name}", "content": "x", "x": {x}, "y": 200, "width": 100, "height": 60, "animate": "zoom"}}"#
+        )
+    };
+    let (slides, _) = make(
+        &slide(&format!(
+            r#"{}, {}, {{"type": "line", "name": "L", "from": "A", "to": "B"}}"#,
+            own("A", 60),
+            own("B", 300)
+        ))
+        .replace(r#""title": "T","#, r#""title": "T", "build": "fade","#),
+    );
+    assert_eq!(
+        plays(&slides[0]),
+        played(&[("A", "click"), ("B", "click"), ("L", "with")])
+    );
     // One element, one click, and nothing to complain about.
     for body in [
         r#""bullets": ["One"]"#,

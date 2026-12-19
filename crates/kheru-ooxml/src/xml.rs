@@ -5,6 +5,7 @@
 //! The reader refuses document type declarations (and with them entity
 //! expansion), keeps namespaces, and stops at the limits it is given.
 
+use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Write as _};
 use std::sync::Arc;
 
@@ -413,8 +414,14 @@ struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     fn err<T>(&self, message: impl Into<String>) -> Result<T> {
+        // Names come from the input and can be very long.
+        let mut message: String = message.into();
+        if message.chars().count() > 200 {
+            message = message.chars().take(200).collect();
+            message.push('…');
+        }
         Err(Error::Xml {
-            message: message.into(),
+            message,
             offset: self.pos,
         })
     }
@@ -537,6 +544,15 @@ fn push_text(parent: &mut Element, text: String) {
     }
 }
 
+/// Forgets the namespaces declared since there were `len` of them.
+fn close<'a>(scopes: &mut Vec<&'a str>, bound: &mut HashMap<&'a str, Vec<Arc<str>>>, len: usize) {
+    for prefix in scopes.drain(len..) {
+        if let Some(b) = bound.get_mut(prefix) {
+            b.pop();
+        }
+    }
+}
+
 /// Parses an XML part into its root element.
 ///
 /// Only UTF-8 is accepted. A document type declaration is an error: none of
@@ -567,7 +583,10 @@ pub fn parse(bytes: &[u8], limits: &Limits) -> Result<Element> {
     };
     // Namespace declarations in scope: prefix and namespace. Elements on the
     // stack remember how long this list was before them.
-    let mut scopes: Vec<(&str, Arc<str>)> = Vec::new();
+    // What each prefix stands for is kept by prefix, the innermost last, so
+    // that looking one up takes no longer the more there are.
+    let mut scopes: Vec<&str> = Vec::new();
+    let mut bound: HashMap<&str, Vec<Arc<str>>> = HashMap::new();
     let mut stack: Vec<(Element, usize)> = Vec::new();
     let mut root: Option<Element> = None;
 
@@ -608,7 +627,7 @@ pub fn parse(bytes: &[u8], limits: &Limits) -> Result<Element> {
                 if el.name != name {
                     return r.err(format!("</{name}> closes <{}>", el.name));
                 }
-                scopes.truncate(scope_len);
+                close(&mut scopes, &mut bound, scope_len);
                 match stack.last_mut() {
                     Some((parent, _)) => parent.children.push(Node::Element(el)),
                     None => root = Some(el),
@@ -628,6 +647,7 @@ pub fn parse(bytes: &[u8], limits: &Limits) -> Result<Element> {
                 let name = r.name()?;
                 let scope_len = scopes.len();
                 let mut raw_attrs: Vec<(&str, String)> = Vec::new();
+                let mut many: HashSet<&str> = HashSet::new();
                 let self_closing = loop {
                     let before = r.pos;
                     r.skip_ws();
@@ -670,7 +690,16 @@ pub fn parse(bytes: &[u8], limits: &Limits) -> Result<Element> {
                     }
                     let value = r.unescape(raw, true)?;
                     r.pos += len + 1;
-                    if raw_attrs.iter().any(|(n, _)| *n == attr_name) {
+                    // A few are compared one by one, many by a set.
+                    if raw_attrs.len() == 16 {
+                        many.extend(raw_attrs.iter().map(|(n, _)| *n));
+                    }
+                    let twice = if raw_attrs.len() < 16 {
+                        raw_attrs.iter().any(|(n, _)| *n == attr_name)
+                    } else {
+                        !many.insert(attr_name)
+                    };
+                    if twice {
                         return r.err(format!("the attribute \"{attr_name}\" appears twice"));
                     }
                     if raw_attrs.len() >= limits.max_xml_attrs {
@@ -683,23 +712,21 @@ pub fn parse(bytes: &[u8], limits: &Limits) -> Result<Element> {
                 };
                 for (n, v) in &raw_attrs {
                     if *n == "xmlns" {
-                        scopes.push(("", Arc::from(v.as_str())));
+                        scopes.push("");
+                        bound.entry("").or_default().push(Arc::from(v.as_str()));
                     } else if let Some(prefix) = n.strip_prefix("xmlns:") {
                         if v.is_empty() {
                             return r.err(format!("the prefix \"{prefix}\" is bound to nothing"));
                         }
-                        scopes.push((prefix, Arc::from(v.as_str())));
+                        scopes.push(prefix);
+                        bound.entry(prefix).or_default().push(Arc::from(v.as_str()));
                     }
                 }
                 let lookup = |prefix: &str| -> Option<Arc<str>> {
                     if prefix == "xml" {
                         return Some(xml_ns.clone());
                     }
-                    scopes
-                        .iter()
-                        .rev()
-                        .find(|(p, _)| *p == prefix)
-                        .map(|(_, ns)| ns.clone())
+                    bound.get(prefix).and_then(|b| b.last()).cloned()
                 };
                 let ns = match name.split_once(':') {
                     Some((prefix, _)) => match lookup(prefix) {
@@ -732,7 +759,7 @@ pub fn parse(bytes: &[u8], limits: &Limits) -> Result<Element> {
                     children: Vec::new(),
                 };
                 if self_closing {
-                    scopes.truncate(scope_len);
+                    close(&mut scopes, &mut bound, scope_len);
                     match stack.last_mut() {
                         Some((parent, _)) => parent.children.push(Node::Element(el)),
                         None => root = Some(el),
@@ -846,5 +873,35 @@ mod tests {
             parse(b"<abcdef/>", &limits),
             Err(Error::Limit { .. })
         ));
+    }
+
+    #[test]
+    fn many_prefixes_are_looked_up_soon() {
+        let mut src = String::from("<r");
+        for i in 0..200 {
+            src.push_str(&format!(r#" xmlns:p{i}="urn:{i}""#));
+        }
+        src.push('>');
+        src.push_str(&r#"<p0:a p0:b="1"/>"#.repeat(50_000));
+        // What is declared inside holds inside only.
+        src.push_str(r#"<p1:a xmlns:p1="urn:x"/><p1:a/></r>"#);
+        let started = std::time::Instant::now();
+        let root = parse(src.as_bytes(), &Limits::default()).unwrap();
+        assert!(started.elapsed().as_secs() < 10);
+        let last: Vec<&str> = root.elements().skip(50_000).map(|e| &*e.ns).collect();
+        assert_eq!(last, ["urn:x", "urn:1"]);
+        let mut twice = String::from("<r");
+        for i in 0..40 {
+            twice.push_str(&format!(r#" a{i}="""#));
+        }
+        let once = format!("{twice}/>");
+        assert!(parse(once.as_bytes(), &Limits::default()).is_ok());
+        for again in ["a3", "a39"] {
+            let twice = format!(r#"{twice} {again}=""/>"#);
+            assert!(
+                parse(twice.as_bytes(), &Limits::default()).is_err(),
+                "{again}"
+            );
+        }
     }
 }

@@ -43,7 +43,8 @@ impl Default for FillLimits {
 
 /// Whether a text is one placeholder and nothing else.
 fn is_lone(s: &str) -> bool {
-    s.strip_prefix("{{")
+    s.trim()
+        .strip_prefix("{{")
         .and_then(|r| r.strip_suffix("}}"))
         .is_some_and(|inner| !inner.contains("{{") && !inner.contains("}}"))
 }

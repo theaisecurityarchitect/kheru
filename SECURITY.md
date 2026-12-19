@@ -21,6 +21,9 @@ an AI agent that has been taken over.
   - A file that loads a picture or anything else from an address outside
     itself is refused, also where the address is entered as if it were a
     link.
+  - An SVG in such a file is checked as closely as one that is handed over.
+    If it holds more than a drawing it is left out, and the bitmap beside it
+    is shown; without one the file is refused.
   - Macros, signatures, changes to the ribbon and panes of add-ins are left
     out, and that is reported.
   - A file that does not hold together (a part that is missing, a list of
@@ -34,6 +37,9 @@ an AI agent that has been taken over.
   - What the changes may add is counted for one request: the text that
     replacing adds, the places at which text is replaced, and the
     formatting copied for new text. One slide is held in memory at a time.
+- An SVG may only draw. Elements and addresses are let through by a list;
+  scripts, links, animations and everything outside the picture are refused,
+  and so is a picture that would keep a program drawing for very long.
 - Data that is filled into a document gives values, never parts of a
   presentation: what it contains is not read as a placeholder, not in a new
   presentation and not in a file that is changed; in a text it is text; and

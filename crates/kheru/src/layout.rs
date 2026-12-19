@@ -80,6 +80,10 @@ pub struct Builder<'a> {
     pub(crate) chart_points: usize,
     /// The pieces of all outlines so far.
     pub(crate) outline_pieces: usize,
+    /// The shapes diagrams have on the slide being laid out.
+    pub(crate) drawn_shapes: usize,
+    /// The nodes of all diagrams so far.
+    pub(crate) diagram_nodes: u32,
     /// Diagrams that are drawn, by their source and the colour of text.
     pub(crate) diagrams: BTreeMap<(String, [u8; 3]), std::sync::Arc<iteru::Scene>>,
     /// On the slide being laid out: the names that stand for an element of
@@ -317,6 +321,8 @@ impl<'a> Builder<'a> {
             run_count: 0,
             chart_points: 0,
             outline_pieces: 0,
+            drawn_shapes: 0,
+            diagram_nodes: 0,
             diagrams: BTreeMap::new(),
             composed: Vec::new(),
             dropped: 0,
@@ -562,7 +568,7 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn link_target(&mut self, to: &str, path: &str) -> Option<LinkTarget> {
+    pub(crate) fn link_target(&mut self, to: &str, path: &str) -> Option<LinkTarget> {
         let t = to.trim();
         if let Some(slide) = t.strip_prefix('#') {
             return match slide.to_lowercase().as_str() {
@@ -1284,7 +1290,8 @@ impl<'a> Builder<'a> {
     pub(crate) fn finish(&mut self, finish: &Finish, frame: Rect, path: &str) -> Option<Effects> {
         let theme = self.design.shadow;
         let shadow = finish.shadow.as_ref().and_then(|s| shadow_of(s, theme));
-        let glow = finish.glow.as_ref().map(|GlowSpec(g)| {
+        let shines = |g: &&GlowSpec| g.0.radius.is_none_or(|r| r.0 > 0.0);
+        let glow = finish.glow.as_ref().filter(shines).map(|GlowSpec(g)| {
             let color = g
                 .paint
                 .map_or(Color::scheme(SchemeColor::Accent(1)).with_alpha(0.4), |p| {
@@ -1523,6 +1530,21 @@ impl<'a> Builder<'a> {
             Block::Group(e) => Some(&e.animate),
             other => other.place().map(|p| &p.animate),
         };
+        if let Some(turn) = block.place().and_then(|p| p.rotate).filter(|r| *r != 0.0) {
+            match block {
+                Block::Table(_) | Block::Chart(_) => self.warn(
+                    &format!("{path}/rotate"),
+                    "PowerPoint cannot turn tables and charts; the element stands upright",
+                    None,
+                ),
+                Block::Diagram(_) | Block::Code(_) => {
+                    for shape in &mut out[before..] {
+                        shape.rotate = turn;
+                    }
+                }
+                _ => {}
+            }
+        }
         let Some(animate) = animate.filter(|a| !a.list.is_empty()) else {
             return;
         };
@@ -2163,6 +2185,7 @@ impl<'a> Builder<'a> {
             .take()
             .unwrap_or_else(|| format!("/slides/{index}"));
         self.current = index;
+        self.drawn_shapes = 0;
         let mut kind = Self::infer(slide, index);
         let design = self.design;
         let mut layout = design.layout(kind);
@@ -2247,13 +2270,13 @@ impl<'a> Builder<'a> {
         unused(
             "left_title",
             !slide.left_title.is_empty(),
-            &[Layout::Comparison],
+            &[Layout::Comparison, Layout::TwoColumns],
             self,
         );
         unused(
             "right_title",
             !slide.right_title.is_empty(),
-            &[Layout::Comparison],
+            &[Layout::Comparison, Layout::TwoColumns],
             self,
         );
         unused(
@@ -2895,6 +2918,15 @@ impl<'a> Builder<'a> {
         // Shortcuts of the slide are laid out as if they stood in "content".
         // Problems and shapes are told by the name the author used.
         let mut renames: Vec<(String, String)> = Vec::new();
+        // A shortcut that is a text alone has no fields to point to.
+        let alone = [
+            (
+                slide.diagram.as_ref().is_some_and(|d| d.1),
+                "diagram",
+                "source",
+            ),
+            (slide.code.as_ref().is_some_and(|c| c.1), "code", "text"),
+        ];
         if !slide.bullets.is_empty() {
             renames.push((
                 format!("{path}/content/{}", slide.content.0.len()),
@@ -2916,6 +2948,11 @@ impl<'a> Builder<'a> {
                 {
                     *p = format!("{to}{rest}");
                     break;
+                }
+            }
+            for (_, name, field) in alone.iter().filter(|a| a.0) {
+                if *p == format!("{path}/{name}/{field}") {
+                    *p = format!("{path}/{name}");
                 }
             }
         };

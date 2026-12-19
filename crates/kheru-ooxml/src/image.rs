@@ -171,7 +171,34 @@ fn jpeg(b: &[u8]) -> Option<Info> {
 ///
 /// Returns an error if the bytes are none of the supported formats, if the
 /// header is damaged, or if a side is zero or longer than `max_side` pixels.
+///
+/// An SVG has no pixels: what counts are its proportions, which are told by
+/// sides of at least 1000.
 pub fn sniff(data: &[u8], max_side: u32, limits: &Limits) -> Result<Info> {
+    let start = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
+    if !start.trim_ascii_start().starts_with(b"<") {
+        return bitmap(data, max_side);
+    }
+    let (w, h) = svg::check(data, max_side, limits)?;
+    let least = w.min(h);
+    if !(1.0e-5..=1.0e5).contains(&(w / h)) || !(1.0e-6..=1.0e9).contains(&least) {
+        return Err(Error::Invalid(
+            "the SVG is far longer than wide or the other way round, or has no size to speak of"
+                .into(),
+        ));
+    }
+    let more = (1000.0 / least).max(1.0);
+    let more = more.min(f64::from(i32::MAX) / w.max(h));
+    Ok(Info {
+        format: Format::Svg,
+        width: (w * more).round().max(1.0) as u32,
+        height: (h * more).round().max(1.0) as u32,
+        dpi: Some((96.0 * more, 96.0 * more)),
+    })
+}
+
+/// Like [`sniff`], for pictures made of pixels alone.
+pub(crate) fn bitmap(data: &[u8], max_side: u32) -> Result<Info> {
     let info = if data.starts_with(b"\x89PNG\r\n\x1a\n") {
         png(data)
     } else if data.starts_with(&[0xFF, 0xD8, 0xFF]) {
@@ -194,23 +221,9 @@ pub fn sniff(data: &[u8], max_side: u32, limits: &Limits) -> Result<Info> {
             dpi: None,
         })
     } else {
-        let head = &data[..data.len().min(1024)];
-        let looks_like_xml = head.iter().find(|c| !c.is_ascii_whitespace()) == Some(&b'<')
-            || head.starts_with(&[0xEF, 0xBB, 0xBF]);
-        if looks_like_xml {
-            let (w, h) = svg::check(data, limits)?;
-            let px = |v: f64| v.round().clamp(1.0, f64::from(u32::MAX)) as u32;
-            Some(Info {
-                format: Format::Svg,
-                width: px(w),
-                height: px(h),
-                dpi: None,
-            })
-        } else {
-            return Err(Error::Invalid(
-                "the picture is not PNG, JPEG, GIF, BMP or SVG".into(),
-            ));
-        }
+        return Err(Error::Invalid(
+            "the picture is not PNG, JPEG, GIF, BMP or SVG".into(),
+        ));
     };
     let Some(info) = info else {
         return Err(Error::Invalid(
@@ -227,6 +240,32 @@ pub fn sniff(data: &[u8], max_side: u32, limits: &Limits) -> Result<Info> {
         });
     }
     Ok(info)
+}
+
+/// Decodes base64, ignoring white space. Returns `None` for anything else
+/// that is not base64.
+pub fn base64(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(s.len() / 4 * 3);
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for b in s.bytes() {
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' | b' ' | b'\n' | b'\r' | b'\t' => continue,
+            _ => return None,
+        };
+        acc = (acc << 6) | u32::from(v);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
 }
 
 /// Writes a PNG of one colour, for tests and placeholders.
@@ -260,6 +299,14 @@ pub fn solid_png(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn base64_decodes_and_refuses() {
+        assert_eq!(base64("aGVsbG8=").unwrap(), b"hello");
+        assert_eq!(base64("aGVs\nbG8").unwrap(), b"hello");
+        assert_eq!(base64("").unwrap(), b"");
+        assert!(base64("a!b").is_none());
+    }
 
     const MAX: u32 = 20_000;
 
@@ -309,7 +356,7 @@ mod tests {
         let info = sniff(svg, MAX, &Limits::default()).unwrap();
         assert_eq!(
             (info.format, info.width, info.height),
-            (Format::Svg, 192, 96)
+            (Format::Svg, 2000, 1000)
         );
     }
 
@@ -336,6 +383,21 @@ mod tests {
             for i in 0..data.len() {
                 let _ = sniff(&data[..i], MAX, &l);
             }
+        }
+    }
+
+    #[test]
+    fn an_svg_keeps_its_proportions() {
+        for (size, ratio) in [
+            ("0 0 1 0.4", 2.5),
+            ("0 0 0.02 0.01", 2.0),
+            ("0 0 40000 3", 13_333.333),
+        ] {
+            let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{size}"/>"#);
+            // However large: it has no pixels.
+            let info = sniff(svg.as_bytes(), 100, &Limits::default()).unwrap();
+            let found = f64::from(info.width) / f64::from(info.height);
+            assert!((found / ratio - 1.0).abs() < 1e-3, "{size}: {found}");
         }
     }
 }

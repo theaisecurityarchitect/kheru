@@ -986,8 +986,11 @@ impl Builder<'_> {
         let mut renumbered: std::collections::BTreeMap<u32, u32> = Default::default();
         let mut last: Option<usize> = None;
         let mut first = true;
+        // Whether anything came before, also by an effect of its own.
+        let mut played = false;
         for (_, _, i) in order {
             if !shapes[i].effects.is_empty() {
+                played = true;
                 for e in &mut shapes[i].effects {
                     let next = &mut self.effect_seq;
                     e.seq = *renumbered.entry(e.seq).or_insert_with(|| {
@@ -997,10 +1000,10 @@ impl Builder<'_> {
                 }
                 continue;
             }
-            let joins = !first
-                && (by == By::Whole
-                    || is_quiet_line(&shapes[i])
-                    || last.is_some_and(|l| together(&shapes[l], &shapes[i])));
+            let joins = played && is_quiet_line(&shapes[i])
+                || !first
+                    && (by == By::Whole || last.is_some_and(|l| together(&shapes[l], &shapes[i])));
+            played = true;
             let mut e = effect.clone();
             self.effect_seq += 1;
             e.seq = self.effect_seq;

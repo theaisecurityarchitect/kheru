@@ -520,7 +520,7 @@ object! {
         /// Where it is moved to, in degrees: 0 to the right, 90 down.
         pub angle: Option<f64>,
         /// Whether the shadow falls into the element instead of behind it.
-        pub inner: bool,
+        pub inner: Option<bool>,
     }
 }
 
@@ -585,7 +585,7 @@ pub(crate) fn shadow_of(spec: &ShadowSpec, theme: Option<Shadow>) -> Option<Shad
             direction: p.angle.map_or(theme.direction, |a| {
                 (a.rem_euclid(360.0) * 60_000.0).round() as i32
             }),
-            inner: p.inner,
+            inner: p.inner.unwrap_or(theme.inner),
         }),
     }
 }
@@ -600,6 +600,16 @@ object! {
     }
 }
 
+impl GlowParts {
+    /// No glow.
+    fn none() -> Self {
+        Self {
+            radius: Some(Length(0.0)),
+            ..Self::default()
+        }
+    }
+}
+
 /// A glow around an element.
 ///
 /// In JSON: a colour, or an object `{"paint": "accent2", "radius": 12}`.
@@ -609,6 +619,10 @@ pub struct GlowSpec(pub GlowParts);
 impl Decode for GlowSpec {
     fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
         let parts = match v {
+            Value::Bool(false) => return Some(Self(GlowParts::none())),
+            Value::String(s) if s.trim().eq_ignore_ascii_case("none") => {
+                return Some(Self(GlowParts::none()));
+            }
             Value::Object(m) if !m.contains_key("base") => decode_map(m, cx, &[]),
             other => GlowParts {
                 paint: Some(Paint::decode(other, cx)?),
@@ -621,8 +635,8 @@ impl Decode for GlowSpec {
         let (paint, parts) = (Paint::schema(defs), GlowParts::schema(defs));
         defs.named("Glow", |_| {
             json!({
-                "description": "A glow: a colour, or an object with paint and radius.",
-                "anyOf": [paint, parts]
+                "description": "A glow: a colour, an object with paint and radius, or false or \"none\" for none.",
+                "anyOf": [paint, parts, { "enum": [false, "none"] }]
             })
         })
     }

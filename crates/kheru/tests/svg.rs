@@ -130,3 +130,53 @@ fn an_svg_takes_the_place_of_a_picture_in_a_file_and_leaves_again() {
     assert!(!slide.contains("svgBlip"), "{slide}");
     assert!(!pkg.names().any(|n| n.ends_with(".svg")));
 }
+
+/// What is wrong with an SVG that a file brings along matters as much as
+/// with one that is handed over.
+#[test]
+fn an_svg_of_a_file_is_checked_as_well() {
+    let first = make(
+        &picture(r#""src": "plant.svg", "fallback": "plant.png""#),
+        &assets(),
+    )
+    .pptx;
+    let mut pkg = sound(&first);
+    let svg = pkg
+        .names()
+        .find(|n| n.ends_with(".svg"))
+        .unwrap()
+        .to_owned();
+    let bad = assets()["bad.svg"].clone();
+    pkg.put(&svg, "image/svg+xml", bad.clone()).unwrap();
+    let mut files = assets();
+    files.insert("deck.pptx".into(), pkg.write().unwrap());
+    let edit = r#"{"kheru": 1, "edit": "deck.pptx", "changes": [{"slide": 1, "title": "New"}]}"#;
+    let out = make(edit, &files);
+    let after = sound(&out.pptx);
+    assert!(!after.contains(&svg));
+    let slide = text(&after, "/ppt/slides/slide1.xml");
+    assert!(
+        !slide.contains("svgBlip") && slide.contains("<a:blip r:embed="),
+        "{slide}"
+    );
+    assert!(
+        out.warnings.iter().any(|w| w.message.contains("SVG")),
+        "{:?}",
+        out.warnings
+    );
+
+    // With no bitmap beside it there is nothing to show instead. Nor does
+    // another name help.
+    let png = sound(&first)
+        .names()
+        .find(|n| n.ends_with(".png"))
+        .unwrap()
+        .to_owned();
+    pkg.put(&png, "image/png", bad).unwrap();
+    files.insert("deck.pptx".into(), pkg.write().unwrap());
+    let err = render(edit.as_bytes(), &files, &Limits::default()).unwrap_err();
+    assert!(
+        err.problems[0].message.contains("cannot be carried over"),
+        "{err}"
+    );
+}

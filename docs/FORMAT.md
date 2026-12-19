@@ -407,7 +407,7 @@ Boxes of text, shapes, curves, polygons and pictures take:
 | Field | Meaning |
 |---|---|
 | `shadow` | `true` for the shadow of the theme, `false` for none, or an object: `paint`, `blur` (up to 100 points), `distance` (up to 200), `angle` (0 to the right, 90 down), `inner` (the shadow falls into the element). What is left out is as in the theme. |
-| `glow` | A colour, or `{"paint": "accent2", "radius": 12}` with up to 100 points. |
+| `glow` | A colour, or `{"paint": "accent2", "radius": 12}` with up to 100 points; `false` or `"none"` for none. |
 | `soft_edge` | Edges that fade out over this distance, up to 100 points. |
 
 ```json
@@ -426,8 +426,8 @@ theme is changed in PowerPoint. With a template, whose effects are its own,
 ```
 
 `src` is the name of a file handed over, or a `data:` address. PNG, JPEG,
-GIF, BMP and SVG are taken; the kind is told from the content. `alt` describes the picture for people
-who cannot see it; `""` marks a picture that is only decoration. `fit` is
+GIF, BMP and SVG are taken; the kind is told from the content. `alt`
+describes the picture for people who cannot see it; `""` marks a picture that is only decoration. `fit` is
 `contain` (all of the picture, the default), `cover` (fills the frame, cut
 at the sides) or `stretch`. `mask` is `none`, `rounded` or `circle`;
 `opacity` goes from 0 to 1; `stroke` draws a border.
@@ -435,13 +435,16 @@ at the sides) or `stretch`. `mask` is `none`, `rounded` or `circle`;
 An SVG stays a drawing in the file, sharp at any size. Programs that cannot
 show SVG, such as PowerPoint before 2016, need a bitmap beside it: name a PNG
 or JPEG of the same picture as `fallback`. Without one they show nothing in
-its place, and a warning says so. Kheru does not draw the bitmap itself.
+its place, and a warning says so. Kheru does not draw the bitmap itself. As
+`background_picture` an SVG has no bitmap beside it; use a PNG or JPEG if
+older programs matter.
 
 An SVG is read before it is taken, by the same rules as in Hieratic: only
 elements that draw, no scripts, links or animations, no address that leads
 out of the picture (an `image` inside may carry a PNG, JPEG or GIF as a
 `data:` address), no document type, no `@` rules in style sheets, no filters
-over huge areas and no parts that use each other without end. It has to say
+that ask for too much work and no parts that use each other without end or
+come to millions of shapes. It has to say
 how large it is, with a `viewBox` or with `width` and `height`.
 
 ## Tables
@@ -513,7 +516,8 @@ fills the slide, beside the text if there is some; as an element,
   relationship and class diagrams.
 - Colours and font are those of the theme. Colours the diagram names itself
   (`style`, `classDef`, `themeVariables`) win, and so does a `theme` it
-  names.
+  names. User journeys, C4 diagrams, mind maps, treemaps and sankey diagrams
+  have a few fixed colours that stay when the theme is changed in PowerPoint.
 - Text without a colour of its own is dark on light areas and light on dark
   ones. A colour the diagram names is kept; a warning says if it reads badly.
 - A diagram is made as large as its room allows, with text no larger than 16
@@ -524,7 +528,8 @@ fills the slide, beside the text if there is some; as an element,
 - Braces have a meaning of their own in this notation (`A{{Prepare}}`), so a
   `source` written as text is not searched for placeholders, unless it is one
   placeholder alone: `"{{my_diagram}}"`. In the object form placeholders work
-  everywhere.
+  everywhere. A source that is handed to a component with `with` is part of
+  that object and so is searched as well: hand it over as one placeholder.
 
 For figures, prefer a [chart](#charts): its data can be edited.
 

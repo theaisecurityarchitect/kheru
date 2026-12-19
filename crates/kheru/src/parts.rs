@@ -4,7 +4,7 @@
 use kheru_ooxml::chart::{self as c, Chart, Plot, PlotKind};
 use kheru_ooxml::color::{Color, SchemeColor};
 use kheru_ooxml::drawing::{Fill, Geometry, Line};
-use kheru_ooxml::image::{Format, sniff};
+use kheru_ooxml::image::{Format, base64, sniff};
 use kheru_ooxml::units::Emu;
 
 use crate::layout::{Builder, MIN_SCALE, fill_of, line_of, rounded};
@@ -19,32 +19,6 @@ use crate::scene::{
 use crate::text::{Para, Text, measure, natural_width};
 
 pub(crate) const FAILED: usize = usize::MAX;
-
-/// Decodes base64, ignoring white space. Returns `None` for anything else
-/// that is not base64.
-fn base64(s: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(s.len() / 4 * 3);
-    let (mut acc, mut bits) = (0u32, 0u32);
-    for b in s.bytes() {
-        let v = match b {
-            b'A'..=b'Z' => b - b'A',
-            b'a'..=b'z' => b - b'a' + 26,
-            b'0'..=b'9' => b - b'0' + 52,
-            b'+' | b'-' => 62,
-            b'/' | b'_' => 63,
-            b'=' | b' ' | b'\n' | b'\r' | b'\t' => continue,
-            _ => return None,
-        };
-        acc = (acc << 6) | u32::from(v);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((acc >> bits) as u8);
-            acc &= (1 << bits) - 1;
-        }
-    }
-    Some(out)
-}
 
 /// The colour that stands for a state, as a fill or as text.
 fn state_color(state: State, dark: bool, as_text: bool) -> Color {
@@ -238,7 +212,11 @@ impl Builder<'_> {
                 self.warn(
                     path,
                     "programs that cannot show SVG, such as PowerPoint before 2016, show nothing here",
-                    Some("add \"fallback\" with a PNG or JPEG of the picture"),
+                    Some(if path.ends_with("/background_picture") {
+                        "use a PNG or JPEG as the background if that matters"
+                    } else {
+                        "add \"fallback\" with a PNG or JPEG of the picture"
+                    }),
                 );
             }
             return None;
@@ -369,7 +347,7 @@ impl Builder<'_> {
                     .stroke
                     .as_ref()
                     .map(|st| line_of(st, Color::scheme(SchemeColor::Tx1).with_alpha(0.3), 1.0)),
-                effects: self.finish(&e.finish, frame, path),
+                effects: self.finish(&e.finish, area, path),
                 ph,
             }),
         );
@@ -2125,14 +2103,6 @@ fn unbroken(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn base64_decodes_and_refuses() {
-        assert_eq!(base64("aGVsbG8=").unwrap(), b"hello");
-        assert_eq!(base64("aGVs\nbG8").unwrap(), b"hello");
-        assert_eq!(base64("").unwrap(), b"");
-        assert!(base64("a!b").is_none());
-    }
 
     #[test]
     fn number_formats_are_checked() {

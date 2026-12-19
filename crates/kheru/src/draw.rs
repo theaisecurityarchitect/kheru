@@ -1210,7 +1210,7 @@ impl Builder<'_> {
                 self.warn(
                     &line.path,
                     "the line runs through an element it joins: it leaves or arrives at a side that looks away",
-                    Some("name other sides, or leave the sides to Kheru"),
+                    Some("move the elements further apart, or name other sides"),
                 );
             }
             joined.insert(line.path.clone(), Joined { routed, ends });

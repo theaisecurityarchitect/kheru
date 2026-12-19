@@ -21,7 +21,7 @@ use crate::decode::{Cx, Decode, Defs};
 use crate::draw::{Anchor, Routed, geometry_of, point_on, route, set_part, sites_of};
 use crate::layout::{Builder, rounded};
 use crate::model::{Align, DiagramEl, Fit, Route, Side, VAlign};
-use crate::scene::{Rect, Shape, ShapeKind, TextShape};
+use crate::scene::{Rect, Shape, ShapeKind, TextShape, Work};
 use crate::text::{LinkTarget, Para, Run, RunKind, Text};
 
 /// A link with what is shown when pointing at it.
@@ -57,7 +57,7 @@ impl Decode for DiagramSource {
     fn schema(defs: &mut Defs) -> Value {
         defs.named("DiagramSource", |_| {
             json!({
-                "description": "A diagram in the Mermaid notation, such as \"flowchart LR\\n  A[Order] --> B{In stock?}\", or as the JSON of Iteru. Flowcharts, sequence, class, state, entity relationship, requirement and C4 diagrams, Gantt and pie charts, XY, quadrant and radar charts, timelines, user journeys, mind maps, git graphs, kanban boards, packets, treemaps and sankey diagrams.",
+                "description": "A diagram in the Mermaid notation, such as \"flowchart LR\\n  A[Order] --> B{In stock?}\", or as the JSON of Iteru. Flowcharts, sequence, class, state, entity relationship, requirement, block and C4 diagrams, Gantt and pie charts, XY, quadrant and radar charts, timelines, user journeys, mind maps, git graphs, kanban boards, packets, treemaps and sankey diagrams.",
                 "type": ["string", "object"]
             })
         })
@@ -66,21 +66,45 @@ impl Decode for DiagramSource {
 
 /// A diagram as the body of a slide: its source, or the whole element.
 #[derive(Debug, Clone, PartialEq)]
-pub struct DiagramShort(pub DiagramEl);
+pub struct DiagramShort(
+    pub DiagramEl,
+    /// Whether it was given as a text alone.
+    pub bool,
+);
 
 impl Decode for DiagramShort {
     fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
         match v {
-            Value::String(_) => Some(Self(DiagramEl {
-                source: DiagramSource::decode(v, cx)?,
-                ..DiagramEl::default()
-            })),
-            other => DiagramEl::decode(other, cx).map(Self),
+            Value::String(_) => Some(Self(
+                DiagramEl {
+                    source: DiagramSource::decode(v, cx)?,
+                    ..DiagramEl::default()
+                },
+                true,
+            )),
+            other => DiagramEl::decode(other, cx).map(|e| Self(e, false)),
         }
     }
     fn schema(defs: &mut Defs) -> Value {
         json!({ "anyOf": [{ "type": "string" }, DiagramEl::schema(defs)] })
     }
+}
+
+/// The colours a diagram names in its source, as far as they are written
+/// the usual ways: `#f80`, `#ff8800` and by name.
+fn named_colors(source: &str) -> BTreeSet<Rgb> {
+    source
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '#'))
+        .filter(|w| w.len() <= 24)
+        .filter_map(|w| Dot::parse(w.get(w.rfind('#').unwrap_or(0)..)?))
+        .map(|c| [c.r, c.g, c.b])
+        .collect()
+}
+
+/// The text shown when pointing at a link, if it can be written.
+fn tooltip(text: Option<String>) -> Option<String> {
+    let text = text?.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!text.is_empty() && text.len() <= 255).then_some(text)
 }
 
 /// The colours of a diagram: which colour of the theme each one stands for.
@@ -122,6 +146,8 @@ struct Drawing<'b> {
     style: crate::text::LevelStyle,
     path: &'b str,
     nodes: BTreeMap<String, Node>,
+    /// The mark of the next node.
+    next_mark: u32,
     /// The points of nodes that are joined by a line already.
     joined: BTreeSet<[(u32, u32); 2]>,
     /// Pieces of outlines, to be counted against the limit.
@@ -690,7 +716,8 @@ impl Drawing<'_> {
             return;
         };
         let (sites, points) = sites_of(&t.geometry);
-        let mark = FIRST_MARK + self.nodes.len() as u32;
+        let mark = self.next_mark;
+        self.next_mark += 1;
         host.mark = Some(mark);
         self.nodes.insert(
             id.to_owned(),
@@ -871,7 +898,15 @@ impl Drawing<'_> {
 impl Builder<'_> {
     /// The colours a diagram is drawn with, as settings for Iteru and as
     /// the colours of the theme they stand for.
-    fn diagram_colors(&self, ink: Color, strong: bool) -> (Map<String, Value>, Palette) {
+    /// `named` are colours the diagram asks for itself: one of the theme
+    /// that is the same is changed by a hair, so that both can be told
+    /// apart in what comes back.
+    fn diagram_colors(
+        &self,
+        ink: Color,
+        strong: bool,
+        named: &BTreeSet<Rgb>,
+    ) -> (Map<String, Value>, Palette) {
         let design = self.design;
         let back = design.slot(SchemeColor::Bg1);
         let accent = |n: u8| Color::scheme(SchemeColor::Accent(n));
@@ -890,7 +925,14 @@ impl Builder<'_> {
         let mut known: Vec<(Rgb, Color)> = Vec::new();
         let mut vars = Map::new();
         let mut set = |names: &[&str], color: Color| {
-            let rgb = design.rgb_over(&color, back);
+            let mut rgb = design.rgb_over(&color, back);
+            let blue = rgb[2];
+            for by in 1..=u8::MAX {
+                if !named.contains(&rgb) {
+                    break;
+                }
+                rgb[2] = blue ^ by;
+            }
             if !known.iter().any(|(k, _)| *k == rgb) {
                 known.push((rgb, color));
             }
@@ -1029,7 +1071,10 @@ impl Builder<'_> {
             let theme = iteru::theme::Theme::resolve("base", &given);
             for i in 0..10usize {
                 let c = theme.series_colour(i);
-                known.push(([c.r, c.g, c.b], accent((i % 6) as u8 + 1)));
+                let rgb = [c.r, c.g, c.b];
+                if !named.contains(&rgb) {
+                    known.push((rgb, accent((i % 6) as u8 + 1)));
+                }
             }
         }
         vars.insert("darkMode".into(), json!(design.dark));
@@ -1042,12 +1087,13 @@ impl Builder<'_> {
     fn diagram_scene(&mut self, e: &DiagramEl, ink: Color, path: &str) -> Option<Arc<Scene>> {
         let at = format!("{path}/source");
         let key = (e.source.0.clone(), self.design.rgb(&ink));
-        if let Some(scene) = self.diagrams.get(&key) {
-            return Some(scene.clone());
-        }
         if self.spent() {
             return None;
         }
+        if let Some(scene) = self.diagrams.get(&key) {
+            return Some(scene.clone());
+        }
+        let named = named_colors(&e.source.0);
         let mut limits = iteru::Limits {
             max_input_bytes: self.limits.max_input_bytes.min(1 << 20),
             // A node alone takes two things of a scene, and a slide holds
@@ -1069,7 +1115,7 @@ impl Builder<'_> {
                     doc.diagram,
                     iteru::Diagram::Pie(_) | iteru::Diagram::GitGraph(_)
                 );
-                let (mut vars, _) = self.diagram_colors(ink, strong);
+                let (mut vars, _) = self.diagram_colors(ink, strong, &named);
                 if let Some(Value::Object(own)) = doc.meta.config.remove("themeVariables") {
                     vars.extend(own);
                 }
@@ -1164,7 +1210,8 @@ impl Builder<'_> {
         if !(zoom > 0.0 && zoom.is_finite()) {
             return;
         }
-        let (_, colors) = self.diagram_colors(ink, false);
+        let named = named_colors(&e.source.0);
+        let (_, colors) = self.diagram_colors(ink, false, &named);
         let (w, h) = (scene.width * zoom, scene.height * zoom);
         let mut style = self.design.other.clone();
         style.chars.lang.clone_from(&self.lang);
@@ -1178,6 +1225,7 @@ impl Builder<'_> {
             style,
             path: &source,
             nodes: BTreeMap::new(),
+            next_mark: FIRST_MARK + self.diagram_nodes,
             joined: BTreeSet::new(),
             pieces: 0,
         };
@@ -1194,12 +1242,46 @@ impl Builder<'_> {
             }
         }
         let pieces = drawing.pieces;
+        // Marks tell shapes apart on a whole slide, not only in a diagram.
+        self.diagram_nodes = drawing.next_mark - FIRST_MARK;
         let mut shapes: Vec<Shape> = parts.into_iter().flatten().collect();
         // Where the text around is not in the colour of the slide's text,
         // the diagram stands on something else than the slide.
         let bare =
             (ink == Color::scheme(SchemeColor::Tx1)).then(|| self.design.slot(SchemeColor::Bg1));
-        self.readable(&mut shapes, bare, &mut Vec::new());
+        let work = Work::new();
+        self.readable(&mut shapes, bare, &named, &work, &mut Vec::new());
+        self.diagram_links(&mut shapes, &source);
+        // A diagram with a theme of its own brings its background with it:
+        // its colours were chosen for that.
+        let ground = scene.background.map(|c| colors.find(c));
+        if let Some(c) = ground.filter(|c| {
+            !shapes.is_empty() && self.design.rgb(c) != self.design.slot(SchemeColor::Bg1)
+        }) {
+            let room = Rect::new(
+                frame.x + (frame.w - w) / 2.0,
+                frame.y + (frame.h - h) / 2.0,
+                w,
+                h,
+            );
+            let mut back = shapes[0].clone();
+            back.name = "Background".into();
+            back.frame = room;
+            back.rotate = 0.0;
+            back.alt = Some(String::new());
+            back.decorative = true;
+            back.mark = None;
+            back.kind = ShapeKind::Text(Box::new(TextShape {
+                text: Text::empty(),
+                ph: None,
+                inherit_frame: false,
+                geometry: Geometry::rect(),
+                fill: Some(Fill::Solid(c)),
+                line: Some(Line::none()),
+                effects: None,
+            }));
+            shapes.insert(0, back);
+        }
         self.outline_pieces = self.outline_pieces.saturating_add(pieces);
         if self.outline_pieces > self.limits.max_outline_pieces {
             self.stop(
@@ -1213,6 +1295,18 @@ impl Builder<'_> {
         }
         let mut flat = Vec::new();
         crate::scene::flat(&shapes, &mut flat);
+        // Many diagrams on one slide are stopped before they fill the memory.
+        self.drawn_shapes = self.drawn_shapes.saturating_add(flat.len());
+        if self.drawn_shapes > self.limits.max_shapes_per_slide {
+            self.stop(
+                path,
+                format!(
+                    "the slide has more than {} shapes",
+                    self.limits.max_shapes_per_slide
+                ),
+            );
+            return;
+        }
         let mut words: Vec<String> = Vec::new();
         let (mut paragraphs, mut runs) = (0, 0);
         for shape in flat {
@@ -1264,43 +1358,71 @@ impl Builder<'_> {
         out.push(group);
     }
 
-    /// Gives the plain text of a diagram the colour that reads best on what
-    /// lies below it: dark on light and light on dark. Colours the diagram
+    /// Holds links of a diagram to the rules for all links.
+    fn diagram_links(&mut self, shapes: &mut [Shape], path: &str) {
+        for shape in shapes {
+            match &mut shape.kind {
+                ShapeKind::Group(inner) => self.diagram_links(inner, path),
+                ShapeKind::Text(t) => {
+                    for run in t.text.paras.iter_mut().flat_map(|p| &mut p.runs) {
+                        let Some((LinkTarget::Url(url), tip)) = run.link.take() else {
+                            continue;
+                        };
+                        run.link = self.link_target(&url, path).map(|to| (to, tooltip(tip)));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Gives the text of a diagram the colour that reads best on what lies
+    /// below it: dark on light and light on dark. Colours the diagram
     /// itself asks for are kept, and so is text on the bare slide, whose
     /// colour is `bare` if it is known.
-    fn readable(&self, shapes: &mut [Shape], bare: Option<Rgb>, below: &mut Vec<(Shape, Rgb)>) {
-        let plain = [SchemeColor::Tx1, SchemeColor::Bg1].map(Color::scheme);
+    fn readable(
+        &self,
+        shapes: &mut [Shape],
+        bare: Option<Rgb>,
+        named: &BTreeSet<Rgb>,
+        work: &Work,
+        below: &mut Vec<(Shape, Color)>,
+    ) {
+        let paper = bare.unwrap_or(self.design.slot(SchemeColor::Bg1));
         for shape in shapes {
             if let ShapeKind::Group(inner) = &mut shape.kind {
-                self.readable(inner, bare, below);
+                self.readable(inner, bare, named, work, below);
                 continue;
             }
             let (frame, rotate) = (shape.frame, shape.rotate);
+            // All areas at a place, painted over each other.
             let under = |along: f64| {
                 let p = point_on(frame, rotate, (along, 0.5));
-                let area = below.iter().rev().find(|(s, _)| s.covers(p.x, p.y));
-                area.map(|(_, rgb)| *rgb)
+                below
+                    .iter()
+                    .filter(|(s, _)| s.covers(p.x, p.y, work))
+                    .fold(None, |rgb: Option<Rgb>, (_, c)| {
+                        Some(self.design.rgb_over(c, rgb.unwrap_or(paper)))
+                    })
             };
             let ShapeKind::Text(t) = &mut shape.kind else {
                 continue;
             };
             let own = match &t.fill {
-                Some(Fill::Solid(c)) => {
-                    let back = under(0.5).or(bare);
-                    let back = back.unwrap_or(self.design.slot(SchemeColor::Bg1));
-                    Some(self.design.rgb_over(c, back))
-                }
+                Some(Fill::Solid(c)) => Some(*c),
                 _ => None,
             };
             // Text can lie half on one area and half beside it: what counts
             // is the place where it reads worst.
             let mut backs: Vec<Rgb> = Vec::new();
-            if let Some(own) = own {
-                backs.push(own);
-            } else if !t.text.is_blank() {
-                let found = [0.02, 0.25, 0.5, 0.75, 0.98].map(under);
-                if found.iter().any(Option::is_some) {
-                    backs.extend(found.iter().filter_map(|b| b.or(bare)));
+            if !t.text.is_blank() {
+                if let Some(c) = own {
+                    backs.push(self.design.rgb_over(&c, under(0.5).unwrap_or(paper)));
+                } else {
+                    let found = [0.02, 0.25, 0.5, 0.75, 0.98].map(under);
+                    if found.iter().any(Option::is_some) {
+                        backs.extend(found.iter().filter_map(|b| b.or(bare)));
+                    }
                 }
             }
             let worst = |c: Color| {
@@ -1311,18 +1433,26 @@ impl Builder<'_> {
             };
             for run in t.text.paras.iter_mut().flat_map(|p| &mut p.runs) {
                 let now = run.style.color;
-                if plain.contains(&now) && worst(now) < 4.5 {
-                    run.style.color = plain
-                        .into_iter()
-                        .fold(now, |a, b| if worst(b) > worst(a) { b } else { a });
+                // Between the colours of the theme, and only if neither can
+                // be read between black and white.
+                for pair in [
+                    [SchemeColor::Tx1, SchemeColor::Bg1].map(Color::scheme),
+                    [Color::rgb(0, 0, 0), Color::rgb(255, 255, 255)],
+                ] {
+                    if named.contains(&self.design.rgb(&now)) || worst(run.style.color) >= 4.5 {
+                        break;
+                    }
+                    run.style.color = pair.into_iter().fold(run.style.color, |a, b| {
+                        if worst(b) > worst(a) { b } else { a }
+                    });
                 }
             }
-            if let Some(rgb) = own {
+            if let Some(c) = own {
                 let mut area = shape.clone();
                 if let ShapeKind::Text(t) = &mut area.kind {
                     t.text = Text::empty();
                 }
-                below.push((area, rgb));
+                below.push((area, c));
             }
         }
     }
@@ -1354,5 +1484,19 @@ impl Builder<'_> {
             }
         }
         least.max(0.8)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colours_are_found_in_every_usual_place() {
+        let found = named_colors(
+            "graph LR\n A\n style A fill:#f80,stroke:#FFD166\n classDef x color:white;\n%% #12 #zzz",
+        );
+        let want = [[0xff, 0x88, 0], [0xff, 0xd1, 0x66], [0xff; 3]];
+        assert_eq!(found, want.into_iter().collect());
     }
 }

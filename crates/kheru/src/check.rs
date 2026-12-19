@@ -1,14 +1,14 @@
 //! Looks at the laid out slides the way a careful reader would: is anything
 //! off the slide, on top of something else, too small or too pale to read?
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use kheru_ooxml::color::{Color, Rgb, contrast};
 use kheru_ooxml::drawing::Fill;
 
 use crate::decode::{MAX_PROBLEMS, Problem};
 use crate::design::Design;
-use crate::scene::{Rect, SceneSlide, Shape, ShapeKind};
+use crate::scene::{Rect, SceneSlide, Shape, ShapeKind, Work};
 
 /// Text below this size in points is hard to read from the back of a room.
 pub const MIN_READABLE_PT: f64 = 10.0;
@@ -62,6 +62,7 @@ fn backdrop(
     below: &[&Shape],
     own: Option<&Fill>,
     at: Rect,
+    work: &Work,
 ) -> Option<Rgb> {
     if slide.background_picture.is_some() {
         return None;
@@ -78,7 +79,7 @@ fn backdrop(
         .map(|l| l.decor.as_slice())
         .unwrap_or_default();
     for shape in decor.iter().chain(below.iter().copied()) {
-        if !shape.covers(cx, cy) {
+        if !shape.covers(cx, cy, work) {
             continue;
         }
         match &shape.kind {
@@ -109,6 +110,10 @@ pub fn slide(design: &Design, slide: &SceneSlide, out: &mut Vec<Problem>) {
         .collect();
     // The smallest text of each element that has text too small to read.
     let mut small: BTreeMap<&str, f64> = BTreeMap::new();
+    // Likewise the text that stands out least from its background.
+    let mut faint: BTreeMap<&str, (f64, f64)> = BTreeMap::new();
+    let mut covering: BTreeSet<&str> = BTreeSet::new();
+    let work = Work::new();
     for (i, shape) in shapes.iter().copied().enumerate() {
         // What is kept above the slide on purpose is not looked at.
         if shape.unseen {
@@ -146,6 +151,7 @@ pub fn slide(design: &Design, slide: &SceneSlide, out: &mut Vec<Problem>) {
                 if smaller > 0.0
                     && f.overlap(&other.frame) > smaller * 0.1
                     && shape.path != other.path
+                    && covering.insert(path)
                 {
                     push(
                         out,
@@ -168,7 +174,7 @@ pub fn slide(design: &Design, slide: &SceneSlide, out: &mut Vec<Problem>) {
             let least = small.entry(path).or_insert(size);
             *least = least.min(size);
         }
-        let Some(back) = backdrop(design, slide, &shapes[..i], t.fill.as_ref(), f) else {
+        let Some(back) = backdrop(design, slide, &shapes[..i], t.fill.as_ref(), f, &work) else {
             continue;
         };
         let mut worst: Option<(f64, f64)> = None;
@@ -183,7 +189,7 @@ pub fn slide(design: &Design, slide: &SceneSlide, out: &mut Vec<Problem>) {
                 let h = crate::text::paragraph_height(para, wide, &fonts);
                 let at = Rect::new(f.x, top, f.w, h);
                 top += h;
-                if let Some(b) = backdrop(design, slide, &shapes[..i], t.fill.as_ref(), at) {
+                if let Some(b) = backdrop(design, slide, &shapes[..i], t.fill.as_ref(), at, &work) {
                     back = b;
                 }
             }
@@ -209,15 +215,21 @@ pub fn slide(design: &Design, slide: &SceneSlide, out: &mut Vec<Problem>) {
             }
         }
         if let Some((ratio, need)) = worst {
-            push(
-                out,
-                path,
-                format!(
-                    "text has a contrast of {ratio:.1} to 1 against its background; {need:.1} to 1 is the least"
-                ),
-                "use a darker or lighter colour for the text",
-            );
+            let least = faint.entry(path).or_insert((ratio, need));
+            if ratio < least.0 {
+                *least = (ratio, need);
+            }
         }
+    }
+    for (path, (ratio, need)) in faint {
+        push(
+            out,
+            path,
+            format!(
+                "text has a contrast of {ratio:.1} to 1 against its background; {need:.1} to 1 is the least"
+            ),
+            "use a darker or lighter colour for the text",
+        );
     }
     for (path, size) in small {
         push(
@@ -228,8 +240,8 @@ pub fn slide(design: &Design, slide: &SceneSlide, out: &mut Vec<Problem>) {
             ),
             if path == "/footer" {
                 "the design sets this size; a template can be changed to use larger text"
-            } else if path.ends_with("/source") {
-                "let the diagram run the other way (LR or TB), shorten its labels, or split it over several slides"
+            } else if path.ends_with("/source") || path.ends_with("/diagram") {
+                "give the diagram more room, shorten its labels, or split it over several slides; a flowchart can also run the other way (LR or TB)"
             } else {
                 "shorten the text or split the slide"
             },

@@ -60,16 +60,23 @@ object! {
 
 /// Code as the body of a slide: its text, or the whole element.
 #[derive(Debug, Clone, PartialEq)]
-pub struct CodeShort(pub CodeEl);
+pub struct CodeShort(
+    pub CodeEl,
+    /// Whether it was given as a text alone.
+    pub bool,
+);
 
 impl Decode for CodeShort {
     fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
         match v {
-            Value::String(s) => Some(Self(CodeEl {
-                text: s.clone(),
-                ..CodeEl::default()
-            })),
-            other => CodeEl::decode(other, cx).map(Self),
+            Value::String(s) => Some(Self(
+                CodeEl {
+                    text: s.clone(),
+                    ..CodeEl::default()
+                },
+                true,
+            )),
+            other => CodeEl::decode(other, cx).map(|e| Self(e, false)),
         }
     }
     fn schema(defs: &mut Defs) -> Value {

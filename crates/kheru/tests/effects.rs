@@ -133,3 +133,20 @@ fn soft_edges_that_leave_nothing_are_pointed_out() {
         out.warnings
     );
 }
+
+#[test]
+fn a_shadow_of_the_theme_that_falls_inside_stays_inside() {
+    let theme = r#"{"base": "kheru", "effects": {"shadow": {"inner": true, "blur": 9}}}"#;
+    let (_, slide, _) = make(&one(theme, r#""shadow": {"angle": 10}"#));
+    assert!(slide.contains("<a:innerShdw"), "{slide}");
+    let (_, slide, _) = make(&one(theme, r#""shadow": {"inner": false}"#));
+    assert!(slide.contains("<a:outerShdw"), "{slide}");
+}
+
+#[test]
+fn no_glow_can_be_said() {
+    for none in [r#"false"#, r#""none""#, r#"{"radius": 0}"#] {
+        let (_, slide, _) = make(&one(r#""kheru""#, &format!(r#""glow": {none}"#)));
+        assert!(!slide.contains("<a:glow"), "{none}: {slide}");
+    }
+}

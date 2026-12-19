@@ -639,6 +639,53 @@ fn strip_unsafe_links(
     count
 }
 
+/// The most pixels along a side of a bitmap inside an SVG of a template.
+const MAX_SVG_BITMAP: u32 = 16_384;
+
+/// Whether a part is a picture a program reads as SVG, whatever it is called.
+fn is_svg(name: &str, content: &str, image: bool, data: &[u8]) -> bool {
+    let start = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
+    let end = name.len().saturating_sub(4);
+    content.contains("svg")
+        || name
+            .get(end..)
+            .is_some_and(|e| e.eq_ignore_ascii_case(".svg"))
+        || image
+            && (start.trim_ascii_start().starts_with(b"<")
+                || start.starts_with(b"\xFF\xFE")
+                || start.starts_with(b"\xFE\xFF"))
+}
+
+/// Takes out the SVG of pictures that use one of `bad`; the bitmap that
+/// stands beside it stays. Returns how many there were.
+fn strip_svg(el: &mut Element, bad: &std::collections::HashSet<&str>, depth: usize) -> usize {
+    let mut count = 0;
+    if el.is(ns::A, "blip") {
+        for list in el.elements_mut().filter(|c| c.is(ns::A, "extLst")) {
+            list.children.retain(|n| match n {
+                Node::Element(ext) => {
+                    let takes = ext.elements().any(|c| {
+                        c.local() == "svgBlip"
+                            && c.attr_ns(ns::R, "embed").is_some_and(|id| bad.contains(id))
+                    });
+                    count += usize::from(takes);
+                    !takes
+                }
+                _ => true,
+            });
+        }
+        el.children.retain(|n| {
+            !matches!(n, Node::Element(c) if c.is(ns::A, "extLst") && c.elements().next().is_none())
+        });
+    }
+    if depth < 512 {
+        for child in el.elements_mut() {
+            count += strip_svg(child, bad, depth + 1);
+        }
+    }
+    count
+}
+
 /// Reads a template, or a file that is to be changed: then `keep_slides`
 /// says that its slides stay, and they are looked at as closely as the
 /// rest. Problems are reported under `/template`.
@@ -961,6 +1008,9 @@ pub fn read(
     // a file Kheru writes. Slides that go are not looked at.
     let mut warnings = Vec::new();
     let mut links_out = 0usize;
+    let mut svg_out = 0usize;
+    let mut svg_seen: std::collections::HashMap<String, Option<String>> =
+        std::collections::HashMap::new();
     let mut dropped: std::collections::BTreeSet<&'static str> = std::collections::BTreeSet::new();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut todo = vec![ROOT.to_owned()];
@@ -975,6 +1025,8 @@ pub fn read(
         let mut drop_ids: std::collections::HashSet<&str> = std::collections::HashSet::new();
         let mut external: std::collections::HashSet<&str> = std::collections::HashSet::new();
         let mut bad: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        // Pictures that hold more than a drawing, and what is wrong.
+        let mut bad_svg: std::collections::HashMap<&str, String> = std::collections::HashMap::new();
         for rel in &rels {
             if rel.external {
                 // Only links are left; the rest was refused above.
@@ -1042,6 +1094,26 @@ pub fn read(
                 )
                 .hint("remove it in PowerPoint and save the template again"));
             }
+            // An SVG is a program's input of its own: it is looked at as
+            // closely as one the caller hands over.
+            if let Some(part) = package.get(&target)
+                && is_svg(
+                    &target,
+                    &content,
+                    rel.rel_type == ns::rel::IMAGE,
+                    &part.data,
+                )
+            {
+                let wrong = svg_seen.entry(target.clone()).or_insert_with(|| {
+                    kheru_ooxml::svg::check(&part.data, MAX_SVG_BITMAP, limits)
+                        .err()
+                        .map(|e| e.to_string())
+                });
+                if let Some(wrong) = wrong {
+                    bad_svg.insert(&rel.id, wrong.clone());
+                    continue;
+                }
+            }
             if seen.insert(target.clone()) {
                 todo.push(target);
             }
@@ -1064,10 +1136,41 @@ pub fn read(
             continue;
         }
         let mut root = xml(&package, &source, limits)?;
+        if !bad_svg.is_empty() {
+            let gone = bad_svg.keys().copied().collect();
+            let taken = strip_svg(&mut root, &gone, 0);
+            svg_out += taken;
+            // Whatever else uses it has no bitmap to show instead.
+            let left: std::collections::HashSet<&str> = rels
+                .iter()
+                .map(|r| r.id.as_str())
+                .filter(|id| !gone.contains(id))
+                .collect();
+            if let Some(id) = unknown_ref(&root, &left, 0)
+                && let Some(wrong) = bad_svg.get(id)
+            {
+                return Err(problem(format!(
+                    "a picture of the template cannot be carried over: {wrong}"
+                ))
+                .hint("replace the picture in PowerPoint and save the template again"));
+            }
+            package
+                .rels_mut(&source)
+                .retain(|r| !gone.contains(r.id.as_str()));
+            if taken > 0 {
+                let kind = package
+                    .get(&source)
+                    .map(|p| p.content_type.clone())
+                    .unwrap_or_default();
+                package
+                    .put_xml(&source, &kind, root.to_document())
+                    .map_err(|e| problem(format!("the template cannot be read: {e}")))?;
+            }
+        }
         let ids: std::collections::HashSet<&str> = rels
             .iter()
             .map(|r| r.id.as_str())
-            .filter(|id| !drop_ids.contains(id))
+            .filter(|id| !drop_ids.contains(id) && !bad_svg.contains_key(id))
             .collect();
         if let Some(id) = unknown_ref(&root, &ids, 0) {
             let id: String = id.chars().take(40).collect();
@@ -1103,6 +1206,14 @@ pub fn read(
                     .map_err(|e| problem(format!("the template cannot be read: {e}")))?;
             }
         }
+    }
+    if svg_out > 0 {
+        warnings.push(
+            problem(format!(
+                "{svg_out} SVG picture(s) of the template hold more than a drawing; their bitmaps are shown instead"
+            ))
+            .hint("save those pictures as plain SVG if they should stay sharp at every size"),
+        );
     }
     if links_out > 0 {
         warnings.push(

@@ -5,9 +5,10 @@
 //! let through, only with addresses that point into the picture itself. The
 //! rules are those of Hieratic, so both take the same pictures.
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 
 use crate::error::{Error, Limits, Result};
+use crate::image;
 use crate::xml::{self, Attr, Element};
 
 /// The namespace of SVG.
@@ -107,6 +108,11 @@ fn is_note_namespace(uri: &str) -> bool {
 /// sheet and not one value, `note` that it is a note of a drawing program,
 /// where paths of files are common.
 fn value_is_safe(value: &str, sheet: bool, note: bool) -> std::result::Result<(), String> {
+    // No program that shows the picture acts on notes of another: a name
+    // such as "Image (1).svg" is no call.
+    if note {
+        return Ok(());
+    }
     // The white space and control characters of ASCII are passed over
     // when an address is read, so they are taken out before looking.
     // Other white space is not: it would be part of the address. Comments
@@ -128,6 +134,8 @@ fn value_is_safe(value: &str, sheet: bool, note: bool) -> std::result::Result<()
         "image(",
         "src(",
         "element(",
+        "filter('",
+        "filter(\"",
         "cross-fade(",
         "expression(",
         "-moz-binding",
@@ -147,13 +155,13 @@ fn value_is_safe(value: &str, sheet: bool, note: bool) -> std::result::Result<()
             return loads();
         }
     }
-    if sheet && (text.contains('\\') || text.contains('@')) {
+    if sheet && without_comments(value).contains(['\\', '@']) {
         return Err(
             "the style sheet of the SVG has a backslash or an \"@\" rule; such sheets can hide what they load and are refused"
                 .into(),
         );
     }
-    if !sheet && !note && text.contains('\\') {
+    if !sheet && text.contains('\\') {
         return Err(
             "an attribute of the SVG has a backslash; such values can hide what they load and are refused"
                 .into(),
@@ -162,29 +170,95 @@ fn value_is_safe(value: &str, sheet: bool, note: bool) -> std::result::Result<()
     Ok(())
 }
 
-/// Whether an address inside an SVG is a small bitmap carried along.
-fn is_bitmap_address(value: &str) -> bool {
-    let lower = value
-        .trim_start_matches(|c: char| c.is_ascii_whitespace())
-        .to_ascii_lowercase();
-    [
-        "data:image/png;base64,",
-        "data:image/jpeg;base64,",
-        "data:image/gif;base64,",
-    ]
-    .iter()
-    .any(|p| lower.starts_with(p))
+/// A style sheet without its comments. Holds up to the first backslash
+/// outside of one, after which a sheet is refused anyway.
+fn without_comments(sheet: &str) -> String {
+    let mut out = String::with_capacity(sheet.len());
+    let mut quote: Option<char> = None;
+    let mut chars = sheet.chars().peekable();
+    while let Some(c) = chars.next() {
+        match quote {
+            Some(q) => {
+                if c == q || matches!(c, '\n' | '\r' | '\x0C') {
+                    quote = None;
+                }
+            }
+            None if matches!(c, '"' | '\'') => quote = Some(c),
+            None if c == '/' && chars.peek() == Some(&'*') => {
+                chars.next();
+                let mut before = ' ';
+                for c in chars.by_ref() {
+                    if before == '*' && c == '/' {
+                        break;
+                    }
+                    before = c;
+                }
+                out.push(' ');
+                continue;
+            }
+            None => {}
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Checks that an address inside an SVG carries a bitmap along, and one of
+/// a size that can be shown.
+fn bitmap_is_safe(value: &str, max_side: u32) -> std::result::Result<bool, String> {
+    let value = value.trim_start_matches(|c: char| c.is_ascii_whitespace());
+    let Some((head, body)) = value.split_once(',') else {
+        return Ok(false);
+    };
+    if !matches!(
+        head.to_ascii_lowercase().as_str(),
+        "data:image/png;base64" | "data:image/jpeg;base64" | "data:image/gif;base64"
+    ) {
+        return Ok(false);
+    }
+    let data = image::base64(body).ok_or("a picture inside the SVG is not valid base64")?;
+    match image::bitmap(&data, max_side) {
+        Ok(info) if info.format != image::Format::Bmp => Ok(true),
+        Ok(_) => Err("a picture inside the SVG is not the PNG, JPEG or GIF it says it is".into()),
+        Err(e) => Err(format!("a picture inside the SVG cannot be used: {e}")),
+    }
 }
 
 /// Checks an SVG and tells its width and height in CSS pixels.
 ///
 /// Refuses what could reach outside the file or run, and what would take a
-/// reader very long to draw.
-pub fn check(data: &[u8], limits: &Limits) -> Result<(f64, f64)> {
-    look(data, limits).map_err(|e| match e {
+/// reader very long to draw. Bitmaps it carries have at most `max_side`
+/// pixels along a side.
+pub fn check(data: &[u8], max_side: u32, limits: &Limits) -> Result<(f64, f64)> {
+    look(data, max_side, limits).map_err(|e| match e {
         Refused::Said(why) => Error::Invalid(why),
         Refused::Xml(e) => e,
     })
+}
+
+/// The encoding an XML declaration names, in small letters; empty if it
+/// names none. `None` if it is no declaration.
+fn encoding_of(inner: &str) -> Option<String> {
+    let mut rest = inner;
+    let mut take = |name: &str| -> Option<Option<String>> {
+        let t = rest.trim_start();
+        let Some(after) = t.strip_prefix(name) else {
+            return Some(None);
+        };
+        if t.len() == rest.len() {
+            return None;
+        }
+        let after = after.trim_start().strip_prefix('=')?.trim_start();
+        let quote = after.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+        let (value, next) = after[1..].split_once(quote)?;
+        rest = next;
+        Some(Some(value.to_ascii_lowercase()))
+    };
+    let version = take("version")??;
+    let encoding = take("encoding")?.unwrap_or_default();
+    let alone = take("standalone")?.unwrap_or_else(|| "no".to_owned());
+    (version.starts_with("1.") && matches!(alone.as_str(), "yes" | "no") && rest.trim().is_empty())
+        .then_some(encoding)
 }
 
 enum Refused {
@@ -204,37 +278,31 @@ impl From<&str> for Refused {
     }
 }
 
-fn look(data: &[u8], limits: &Limits) -> std::result::Result<(f64, f64), Refused> {
+fn look(data: &[u8], max_side: u32, limits: &Limits) -> std::result::Result<(f64, f64), Refused> {
     if data.starts_with(&[0xFF, 0xFE]) || data.starts_with(&[0xFE, 0xFF]) || data.contains(&0) {
         return Err("the SVG must be stored as UTF-8".into());
     }
     // Instructions to the program that reads the file can name style
     // sheets, and the reader below passes them over: look for them here.
     let body = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
-    let start = body
-        .iter()
-        .position(|c| !c.is_ascii_whitespace())
-        .unwrap_or(0);
-    let mut after = &body[start..];
+    let mut after = body;
     if after.starts_with(b"<?xml") && after.get(5).is_some_and(u8::is_ascii_whitespace) {
         let end = after
             .windows(2)
             .position(|w| w == b"?>")
             .ok_or("the SVG cannot be read: its first line does not end")?;
-        let declaration = String::from_utf8_lossy(&after[..end]).to_ascii_lowercase();
-        if let Some(at) = declaration.find("encoding") {
-            // The name stands between quotes after the "=".
-            let rest = declaration[at + 8..].trim_start();
-            let rest = rest.strip_prefix('=').unwrap_or(rest).trim_start();
-            let named = match rest.chars().next() {
-                Some(quote @ ('"' | '\'')) => rest[1..].split(quote).next().unwrap_or_default(),
-                _ => "",
-            };
-            if !matches!(named.trim(), "utf-8" | "utf8" | "us-ascii" | "ascii") {
-                return Err("the SVG must be stored as UTF-8".into());
-            }
+        let declaration = String::from_utf8_lossy(&after[5..end]);
+        let encoding = encoding_of(&declaration)
+            .ok_or("the SVG cannot be read: its first line is not a valid \"<?xml …?>\"")?;
+        let plain = matches!(encoding.as_str(), "us-ascii" | "ascii");
+        if !(plain || matches!(encoding.as_str(), "" | "utf-8" | "utf8"))
+            || plain && !data.is_ascii()
+        {
+            return Err("the SVG must be stored as UTF-8".into());
         }
         after = &after[end + 2..];
+    } else if after.trim_ascii_start().starts_with(b"<?xml ") {
+        return Err("the SVG cannot be read: something stands before its \"<?xml …?>\"".into());
     }
     // The packets Adobe programs wrap their notes in say nothing to a
     // program that shows the picture.
@@ -271,15 +339,11 @@ fn look(data: &[u8], limits: &Limits) -> std::result::Result<(f64, f64), Refused
         .into());
     }
 
-    // Walk every element without recursion. What each one stands for
-    // when it is drawn is counted on the way: its place in `drawn`, that
-    // of the element around it, and the name it refers to.
-    let mut drawn: Vec<(usize, Option<&str>)> = Vec::new();
-    let mut named: BTreeMap<&str, usize> = BTreeMap::new();
+    // Walk every element without recursion. What each one stands for when
+    // it is drawn is counted afterwards.
+    let mut picture = Picture::default();
     let mut stack = vec![(&root, usize::MAX)];
     while let Some((e, around)) = stack.pop() {
-        let own = drawn.len();
-        drawn.push((around, None));
         let name = e.local();
         let drawing = &*e.ns == SVG_NS;
         if drawing {
@@ -295,26 +359,15 @@ fn look(data: &[u8], limits: &Limits) -> std::result::Result<(f64, f64), Refused
             if a.name == "xmlns" || a.name.starts_with("xmlns:") {
                 continue;
             }
-            attribute_is_safe(a, name, drawing)?;
+            attribute_is_safe(a, name, drawing, max_side)?;
         }
         if drawing && name == "style" {
             value_is_safe(&e.text(), true, false)?;
         }
-        if drawing {
-            if let Some(id) = e.attr("id") {
-                named.entry(id).or_insert(own);
-            }
-            if name == "use" {
-                drawn[own].1 = e
-                    .attrs
-                    .iter()
-                    .find(|a| a.name == "href" || a.name.ends_with(":href"))
-                    .map(|a| a.value.trim().trim_start_matches('#'));
-            }
-        }
+        let own = picture.add(e, around, drawing)?;
         stack.extend(e.elements().map(|child| (child, own)));
     }
-    is_soon_drawn(&drawn, &named)?;
+    picture.add_up()?;
     size(&root).ok_or_else(|| {
         "the SVG does not say how large it is; give its first element a viewBox, or width and height"
             .into()
@@ -359,28 +412,46 @@ fn element_is_safe(e: &Element) -> std::result::Result<(), String> {
             )
         });
     }
-    if name == "filter" {
+    if name == "filter" || name.starts_with("fe") {
         // A filter is worked out for every dot of its area.
-        for key in ["width", "height", "filterRes"] {
+        for (key, most) in [
+            ("width", 10_000.0),
+            ("height", 10_000.0),
+            ("filterRes", 10_000.0),
+            ("numOctaves", 16.0),
+            ("stdDeviation", 1_000.0),
+            ("radius", 1_000.0),
+            ("order", 32.0),
+        ] {
             let large = e.attr(key).is_some_and(|v| {
-                let number: String = v
-                    .trim()
-                    .chars()
-                    .take_while(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E'))
-                    .collect();
-                number
-                    .parse::<f64>()
-                    .is_ok_and(|n| !(-10_000.0..=10_000.0).contains(&n))
+                v.split([' ', ',', '\t', '\n', '\r']).any(|part| {
+                    let number: String = part
+                        .chars()
+                        .take_while(|c| {
+                            c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E')
+                        })
+                        .collect();
+                    number
+                        .parse::<f64>()
+                        .is_ok_and(|n| !(-most..=most).contains(&n))
+                })
             });
             if large {
-                return Err("a filter of the SVG covers an area that is too large".into());
+                return Err(format!(
+                    "a filter of the SVG asks for too much work (\"{key}\" is more than {most})"
+                ));
             }
         }
     }
     Ok(())
 }
 
-fn attribute_is_safe(a: &Attr, element: &str, drawing: bool) -> std::result::Result<(), String> {
+fn attribute_is_safe(
+    a: &Attr,
+    element: &str,
+    drawing: bool,
+    max_side: u32,
+) -> std::result::Result<(), String> {
     let local = a.name.rsplit_once(':').map_or(a.name.as_str(), |(_, l)| l);
     let of = a.ns.as_deref().unwrap_or_default();
     let note = is_note_namespace(of);
@@ -409,7 +480,7 @@ fn attribute_is_safe(a: &Attr, element: &str, drawing: bool) -> std::result::Res
         .trim_start_matches(|c: char| c.is_ascii_whitespace());
     if matches!(lower.as_str(), "href" | "src") && !address.starts_with('#') {
         let carries = drawing && matches!(element, "image" | "feImage");
-        if carries && is_bitmap_address(&a.value) {
+        if carries && bitmap_is_safe(&a.value, max_side)? {
             return Ok(());
         }
         return Err(
@@ -428,45 +499,293 @@ fn attribute_is_safe(a: &Attr, element: &str, drawing: bool) -> std::result::Res
     }
 }
 
-fn is_soon_drawn(
-    drawn: &[(usize, Option<&str>)],
-    named: &BTreeMap<&str, usize>,
-) -> std::result::Result<(), String> {
-    // A few elements that use each other can stand for more shapes than
-    // any program can draw. Count what the picture comes to: every
-    // element counts itself, what is inside it, and what it uses. Children
-    // come after their parents in `drawn`, so one pass from the end sums
-    // up a tree; uses of what comes later need further passes.
-    const MAX_DRAWN: u64 = 5_000_000;
-    let mut weight: Vec<u64> = vec![1; drawn.len()];
-    let mut settled = false;
-    for _ in 0..48 {
-        let mut next: Vec<u64> = vec![1; drawn.len()];
-        for i in (0..drawn.len()).rev() {
-            if let Some(target) = drawn[i].1.and_then(|name| named.get(name)) {
-                next[i] = next[i].saturating_add(weight[*target]);
-            }
-            let (around, _) = drawn[i];
-            if around != usize::MAX {
-                next[around] = next[around].saturating_add(next[i]);
+/// How often a part that is referred to is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Times {
+    /// Once: what is used, a mask, a filter.
+    Once,
+    /// For every element below: a fill or line, which is handed down.
+    Below,
+    /// For every corner of every line below: a marker.
+    Corners,
+}
+
+/// What the elements of a picture use of each other.
+#[derive(Default)]
+struct Picture {
+    /// For each element the one around it, which comes before it.
+    around: Vec<usize>,
+    /// The corners of the line each element draws.
+    corners: Vec<u64>,
+    /// Who refers to which name.
+    refs: Vec<(usize, usize, Times)>,
+    /// A number for every name.
+    names: HashMap<String, usize>,
+    /// The elements with an id: the number of the name, and the element.
+    /// An id that is there twice stands for the heavier one, as programs
+    /// do not agree which of them counts.
+    ids: Vec<(usize, usize)>,
+    /// What rules of style sheets refer to, by ".class", "#id", tag or "*".
+    rules: HashMap<String, Vec<(usize, Times)>>,
+    /// What rules can be about, for each element: classes, id and tag.
+    keys: Vec<(usize, String)>,
+}
+
+/// More references than this are not followed.
+const MAX_REFS: usize = 2_000_000;
+
+impl Picture {
+    fn name(&mut self, name: &str) -> usize {
+        let next = self.names.len();
+        match self.names.get(name) {
+            Some(n) => *n,
+            None => {
+                self.names.insert(name.to_owned(), next);
+                next
             }
         }
-        if next.iter().any(|w| *w > MAX_DRAWN) {
-            return Err(
-                "the SVG uses its own parts over and over and comes to more shapes than can be drawn"
-                    .into(),
+    }
+
+    /// The parts a value refers to with `url(#…)`. `property` is the name
+    /// of the attribute, unless the value is a list of properties itself.
+    fn refs_in(
+        &mut self,
+        value: &str,
+        property: Option<&str>,
+    ) -> std::result::Result<Vec<(usize, Times)>, String> {
+        let mut out: Vec<(usize, Times)> = Vec::new();
+        let lower = value.to_ascii_lowercase();
+        let mut from = 0;
+        while let Some(at) = lower[from..].find("url") {
+            let start = from + at + 3;
+            from = start;
+            let Some(inner) = value[start..].trim_start().strip_prefix('(') else {
+                continue;
+            };
+            let inner = inner
+                .trim_start()
+                .trim_start_matches(['\'', '"'])
+                .trim_start();
+            let Some(name) = inner.strip_prefix('#') else {
+                continue;
+            };
+            let end = name.find(['\'', '"', ')']).unwrap_or(name.len());
+            let name = name[..end].trim();
+            let of = property.map_or_else(
+                || {
+                    let before = &lower[..start - 3];
+                    let before = &before[before.rfind([';', '{']).map_or(0, |i| i + 1)..];
+                    before
+                        .split(':')
+                        .next()
+                        .unwrap_or_default()
+                        .trim()
+                        .to_owned()
+                },
+                str::to_ascii_lowercase,
             );
+            let times = match of.as_str() {
+                "fill" | "stroke" => Times::Below,
+                p if p.starts_with("marker") => Times::Corners,
+                _ => Times::Once,
+            };
+            let pair = (self.name(plain_name(name)?), times);
+            if !out.contains(&pair) {
+                out.push(pair);
+            }
+            if out.len() > 10_000 {
+                return Err(TOO_MANY.into());
+            }
         }
-        if next == weight {
-            settled = true;
-            break;
+        Ok(out)
+    }
+
+    /// Notes an element. Returns its number.
+    fn add(
+        &mut self,
+        e: &Element,
+        around: usize,
+        drawing: bool,
+    ) -> std::result::Result<usize, String> {
+        let own = self.around.len();
+        self.around.push(around);
+        self.corners.push(0);
+        if !drawing {
+            return Ok(own);
         }
-        weight = next;
+        let mut href: Option<&str> = None;
+        for a in &e.attrs {
+            let local = a.name.rsplit_once(':').map_or(a.name.as_str(), |(_, l)| l);
+            match (a.ns.as_deref(), local) {
+                (None | Some(XML_NS), "id") => {
+                    let n = self.name(a.value.trim());
+                    self.ids.push((n, own));
+                    self.keys.push((own, format!("#{}", a.value.trim())));
+                }
+                (None | Some(XLINK_NS | SVG_NS), "href") => {
+                    let to = a.value.trim();
+                    if href.is_some_and(|h| h != to) {
+                        return Err("an element of the SVG points at two things at once".into());
+                    }
+                    href = Some(to);
+                    if let Some(name) = to.strip_prefix('#') {
+                        let n = self.name(plain_name(name)?);
+                        self.refs.push((own, n, Times::Once));
+                    }
+                }
+                (None, "class") => {
+                    for class in a.value.split_ascii_whitespace() {
+                        self.keys.push((own, format!(".{class}")));
+                    }
+                }
+                (None, "d" | "points") => {
+                    // Every number may be a corner.
+                    let mut inside = false;
+                    for c in a.value.bytes() {
+                        let digit = c.is_ascii_digit();
+                        self.corners[own] += u64::from(digit && !inside);
+                        inside = digit || inside && c == b'.';
+                    }
+                }
+                (None, name) => {
+                    let of = (name != "style").then_some(name);
+                    for (n, times) in self.refs_in(&a.value, of)? {
+                        self.refs.push((own, n, times));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if e.local() == "style" {
+            self.sheet(&e.text())?;
+        }
+        self.keys.push((own, e.local().to_owned()));
+        if self.refs.len() > MAX_REFS || self.keys.len() > MAX_REFS {
+            return Err(TOO_MANY.into());
+        }
+        Ok(own)
     }
-    if !settled {
-        return Err("the parts of the SVG use each other in a circle, or too deeply".into());
+
+    /// Notes what the rules of a style sheet refer to.
+    fn sheet(&mut self, text: &str) -> std::result::Result<(), String> {
+        for rule in without_comments(text).split('}') {
+            let (selectors, body) = rule.split_once('{').unwrap_or(("*", rule));
+            let refs = self.refs_in(body, None)?;
+            if refs.is_empty() {
+                continue;
+            }
+            for selector in selectors.split(',') {
+                // What the rule is about is the last part of its selector.
+                let last = selector
+                    .trim()
+                    .rsplit([' ', '\t', '\n', '\r', '>', '+', '~'])
+                    .next()
+                    .unwrap_or_default();
+                let key = if last.contains(['[', ']', ':', '(', ')', '|']) || last.is_empty() {
+                    "*"
+                } else if let Some(at) = last.find(['.', '#']) {
+                    let end = last[at + 1..]
+                        .find(['.', '#'])
+                        .map_or(last.len(), |i| at + 1 + i);
+                    &last[at..end]
+                } else {
+                    last
+                };
+                let known = self.rules.entry(key.to_owned()).or_default();
+                for r in &refs {
+                    if !known.contains(r) {
+                        known.push(*r);
+                    }
+                }
+                if known.len() > 10_000 {
+                    return Err(TOO_MANY.into());
+                }
+            }
+        }
+        Ok(())
     }
-    Ok(())
+
+    /// Adds up what the picture comes to.
+    ///
+    /// A few elements that use each other can stand for more shapes than
+    /// any program can draw. Every element counts itself, what is inside
+    /// it, and what it uses, as often as that is drawn. Children come after
+    /// their parents, so one pass from the end sums up a tree; uses of what
+    /// comes later need further passes.
+    fn add_up(mut self) -> std::result::Result<(), String> {
+        const MAX_DRAWN: u64 = 5_000_000;
+        if !self.rules.is_empty() {
+            let all = self.rules.get("*").cloned().unwrap_or_default();
+            for (own, key) in &self.keys {
+                // The tag is the one key every element has once.
+                let tag = !key.starts_with(['.', '#']);
+                let of = self.rules.get(key).into_iter().flatten();
+                for (n, times) in of.chain(all.iter().filter(|_| tag)) {
+                    self.refs.push((*own, *n, *times));
+                }
+                if self.refs.len() > MAX_REFS {
+                    return Err(TOO_MANY.into());
+                }
+            }
+        }
+        let count = self.around.len();
+        let mut below: Vec<u64> = vec![1; count];
+        let mut corners = std::mem::take(&mut self.corners);
+        for i in (0..count).rev() {
+            let around = self.around[i];
+            if around != usize::MAX {
+                below[around] += below[i];
+                corners[around] += corners[i];
+            }
+        }
+        let mut refs: Vec<Vec<(usize, u64)>> = vec![Vec::new(); count];
+        for (own, n, times) in &self.refs {
+            let times = match times {
+                Times::Once => 1,
+                Times::Below => below[*own],
+                Times::Corners => corners[*own],
+            };
+            refs[*own].push((*n, times));
+        }
+        let mut weight: Vec<u64> = vec![0; self.names.len()];
+        for _ in 0..48 {
+            let mut each: Vec<u64> = vec![1; count];
+            for i in (0..count).rev() {
+                for (n, times) in &refs[i] {
+                    each[i] = each[i].saturating_add(weight[*n].saturating_mul(*times));
+                }
+                if each[i] > MAX_DRAWN {
+                    return Err(
+                        "the SVG uses its own parts over and over and comes to more shapes than can be drawn"
+                            .into(),
+                    );
+                }
+                let around = self.around[i];
+                if around != usize::MAX {
+                    each[around] = each[around].saturating_add(each[i]);
+                }
+            }
+            let mut next: Vec<u64> = vec![0; self.names.len()];
+            for (n, own) in &self.ids {
+                next[*n] = next[*n].max(each[*own]);
+            }
+            if next == weight {
+                return Ok(());
+            }
+            weight = next;
+        }
+        Err("the parts of the SVG use each other in a circle, or too deeply".into())
+    }
+}
+
+const TOO_MANY: &str = "the SVG refers to its own parts too often";
+
+/// A name as it stands after the "#" of an address.
+fn plain_name(name: &str) -> std::result::Result<&str, String> {
+    if name.contains('%') {
+        return Err("the SVG hides a name behind \"%\" signs; write the name as it is".into());
+    }
+    Ok(name)
 }
 
 /// A length of an SVG attribute in CSS pixels. Shares and unknown units
@@ -530,7 +849,7 @@ mod tests {
     use super::*;
 
     fn probe(data: &[u8]) -> std::result::Result<(f64, f64), String> {
-        check(data, &Limits::default()).map_err(|e| e.to_string())
+        check(data, 16_384, &Limits::default()).map_err(|e| e.to_string())
     }
 
     #[test]
@@ -627,7 +946,10 @@ mod tests {
         let accepted = [
             r##"<defs><linearGradient id="g"><stop offset="0"/></linearGradient></defs><style>.a{fill:url(#g)} /* note */</style><rect class="a"/>"##,
             r##"<rect fill="url('#g')" style="stroke:url( #g )"/>"##,
-            r##"<image href="data:image/png;base64,iVBORw0KGgo="/>"##,
+            r##"<image href="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"/>"##,
+            r##"<style>.a{fill:red} /* me@example.org, C:\x */</style>"##,
+            r##"<g xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd" sodipodi:docname="Image (1).svg"/>"##,
+            r##"<rect filter="url(#f)"/><text font-family="'A', serif">x</text>"##,
             r##"<text font-family="online, Arial">only one</text><title>on the web</title>"##,
             r##"<metadata><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"/></metadata>"##,
             r##"<sodipodi:namedview xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd" onlyinkscape="1"/>"##,
@@ -736,5 +1058,102 @@ mod tests {
         assert!(runs.contains("nothing that runs"), "{runs}");
         let unknown = probe(format!("{HEAD}<flowRoot/></svg>").as_bytes()).unwrap_err();
         assert!(unknown.contains("turned into outlines"), "{unknown}");
+    }
+
+    #[test]
+    fn what_a_review_of_kheru_found() {
+        let whole = |body: &str| {
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 9 9">{body}</svg>"#
+            )
+        };
+        // Four levels of eighty: 40 million shapes.
+        let levels = |part: &dyn Fn(usize, &str) -> String| {
+            let mut body = part(0, "<rect/>");
+            for i in 1..=4 {
+                let uses = format!(r##"<use href="#a{}"/>"##, i - 1).repeat(80);
+                body.push_str(&part(i, &uses));
+            }
+            body + r##"<use href="#a4"/>"##
+        };
+        let rects = "<rect/>".repeat(3000);
+        let refused = [
+            levels(&|i, inner| format!(r#"<g id="a{i}">{inner}</g>"#)),
+            levels(&|i, inner| format!(r#"<g xml:id="a{i}">{inner}</g>"#)),
+            // The same id once more, with little behind it.
+            levels(&|i, inner| format!(r#"<g id="a{i}">{inner}</g><g id="a{i}"/>"#)),
+            levels(&|i, inner| format!(r#"<g id="a{i}">{inner}</g>"#)).replace("#a", "#%61"),
+            // Patterns filled with patterns, by attribute, style and sheet.
+            format!(r##"<pattern id="p">{rects}</pattern><g fill="url(#p)">{rects}</g>"##),
+            format!(
+                r##"<pattern id="p">{rects}</pattern><g style="fill : url( '#p' )">{rects}</g>"##
+            ),
+            format!(
+                r##"<style>.x, g .y{{fill:url(#p)}}</style><pattern id="p">{rects}</pattern><g class="a y">{rects}</g>"##
+            ),
+            // A heavy marker on every corner of a line.
+            format!(
+                r##"<marker id="m">{rects}</marker><path marker-mid="url(#m)" d="M0 0{}"/>"##,
+                "L1 1".repeat(3000)
+            ),
+            r##"<g id="a" mask="url(#b)"/><mask id="b"><use href="#a"/></mask>"##.to_owned(),
+            r##"<use href="#a" xlink:href="#b"/>"##.to_owned(),
+            r##"<filter><feTurbulence numOctaves="9999999"/></filter>"##.to_owned(),
+            r##"<filter><feGaussianBlur stdDeviation="1 1e9"/></filter>"##.to_owned(),
+            r##"<rect filter="filter('http://evil.example/')"/>"##.to_owned(),
+            // Pictures inside that are none, or too large.
+            r##"<image href="data:image/png;base64,iVBORw0KGgo="/>"##.to_owned(),
+            r##"<image href="data:image/png;base64,!"/>"##.to_owned(),
+            r##"<style>a{font-family:"/*"} @font-face{x:y} b{font-family:"*/"}</style>"##
+                .to_owned(),
+        ];
+        for body in &refused {
+            assert!(
+                probe(whole(body).as_bytes()).is_err(),
+                "{}",
+                &body[..body.len().min(200)]
+            );
+        }
+        let wide = image::solid_png(300, 2, [1, 2, 3, 255]);
+        let carried = whole(&format!(
+            r#"<image href="data:image/png;base64,{}"/>"#,
+            base64_of(&wide)
+        ));
+        assert!(check(carried.as_bytes(), 300, &Limits::default()).is_ok());
+        assert!(check(carried.as_bytes(), 299, &Limits::default()).is_err());
+        // A sheet's rule that uses a part is no circle by itself.
+        let drawn = whole(
+            r##"<style>.x{fill:url(#p)}</style><pattern id="p"><rect/></pattern><rect class="x"/>"##,
+        );
+        assert!(probe(drawn.as_bytes()).is_ok());
+        const PLAIN: &str =
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><title>é</title></svg>"#;
+        for start in [
+            "\n<?xml version=\"1.0\"?>",
+            "<?xml encoding=\"UTF-8\"?>",
+            "<?xml version=\"1.0\" encoding=\"UTF-8?>",
+            "<?xml version=\"1.0\" encoding=\"US-ASCII\"?>",
+        ] {
+            assert!(
+                probe(format!("{start}{PLAIN}").as_bytes()).is_err(),
+                "{start}"
+            );
+        }
+    }
+
+    fn base64_of(data: &[u8]) -> String {
+        const SIGNS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for c in data.chunks(3) {
+            let n = c.iter().fold(0u32, |n, b| n << 8 | u32::from(*b)) << (8 * (3 - c.len()));
+            for i in 0..4 {
+                out.push(if i <= c.len() {
+                    char::from(SIGNS[(n >> (18 - 6 * i) & 63) as usize])
+                } else {
+                    '='
+                });
+            }
+        }
+        out
     }
 }

@@ -123,7 +123,7 @@ fn braces_of_the_notation_are_no_placeholders() {
 fn mistakes_are_told_with_their_line() {
     let found = problems(&slide("flowchrt LR\n A --> B"));
     assert_eq!(found.len(), 1, "{found:?}");
-    assert_eq!(found[0].path, "/slides/0/diagram/source");
+    assert_eq!(found[0].path, "/slides/0/diagram");
     assert!(found[0].message.starts_with("line 1, column 1: "));
     assert!(found[0].hint.as_deref().unwrap().contains("flowchart"));
     let found = problems(&json!({"kheru": 1, "slides": [{"title": "T",
@@ -217,4 +217,118 @@ fn plain_text_takes_the_colour_that_reads_on_its_area() {
     let (count, xml) = low(&own);
     assert_eq!(count, 1);
     assert!(xml.contains("EEEEEE"), "{xml}");
+}
+
+/// The ids of shapes by their text, and which ids each connector joins.
+fn joins(xml: &str) -> Vec<[String; 2]> {
+    let id_of = |text: &str| {
+        let at = xml.find(&format!("<a:t>{text}</a:t>")).expect(text);
+        let at = xml[..at].rfind("<p:cNvPr id=\"").unwrap() + 13;
+        xml[at..].split('"').next().unwrap().to_owned()
+    };
+    let names = ["One", "Two", "Three", "Four"].map(|n| (n, id_of(n)));
+    let end = |part: &str, tag: &str| {
+        let at = part.find(tag).unwrap() + tag.len();
+        let id = part[at..].split('"').next().unwrap();
+        let name = names.iter().find(|(_, i)| i == id);
+        name.map_or("?", |n| n.0).to_owned()
+    };
+    xml.split("<p:cxnSp>")
+        .skip(1)
+        .map(|p| [end(p, "<a:stCxn id=\""), end(p, "<a:endCxn id=\"")])
+        .collect()
+}
+
+#[test]
+fn two_diagrams_on_a_slide_keep_their_lines_apart() {
+    let doc = json!({"kheru": 1, "slides": [{"title": "T", "content": [
+        {"type": "diagram", "source": "flowchart LR\n A[One] --> B[Two]"},
+        {"type": "diagram", "source": "flowchart LR\n A[Three] --> B[Four]"}]}]});
+    let (_, slides) = make(&doc);
+    assert_eq!(
+        joins(&slides[0]),
+        [["One", "Two"], ["Three", "Four"]].map(|p| p.map(str::to_owned))
+    );
+}
+
+#[test]
+fn named_colours_stay_also_when_the_theme_has_them() {
+    // White is the paper of the theme, #e05252 one of Iteru's own series.
+    let (out, slides) = make(&slide(
+        "flowchart LR\n A[One]\n B[Two]\n style A fill:#ff8800,color:#ffffff\n style B fill:#e05252,color:#000",
+    ));
+    let xml = slides[0].to_uppercase();
+    assert!(xml.contains("E05252") && xml.contains("FF8800"), "{xml}");
+    let one = &xml[..xml.find("<A:T>ONE").unwrap()];
+    assert!(
+        one[one.len() - 400..].contains("SRGBCLR VAL=\"FFFFFF\""),
+        "{one}"
+    );
+    assert!(out.warnings.iter().any(|w| w.message.contains("contrast")));
+}
+
+#[test]
+fn links_follow_the_rules_for_all_links() {
+    let source = "flowchart LR\n A[One]\n click A href \"https://example.org/\u{fc}^\" \"tip\"";
+    let out = render(
+        slide(source).to_string().as_bytes(),
+        &Assets::new(),
+        &Limits::default(),
+    )
+    .unwrap();
+    let pkg = sound(&out.pptx);
+    let links: Vec<&str> = pkg
+        .rels("/ppt/slides/slide1.xml")
+        .unwrap()
+        .iter()
+        .filter(|r| r.external)
+        .map(|r| r.target.as_str())
+        .collect();
+    assert_eq!(links, ["https://example.org/%C3%BC%5E"]);
+}
+
+#[test]
+fn a_theme_of_its_own_brings_its_background() {
+    let (out, slides) = make(&slide(
+        "%%{init: {\"theme\": \"dark\"}}%%\nflowchart LR\n A[One] -- yes --> B[Two]",
+    ));
+    assert!(slides[0].contains("name=\"Background "), "{}", slides[0]);
+    assert!(
+        !out.warnings
+            .iter()
+            .any(|w| w.message.contains("contrast of 1."))
+    );
+    let (_, slides) = make(&slide(ORDER));
+    assert!(!slides[0].contains("name=\"Background "));
+}
+
+#[test]
+fn many_diagrams_on_one_slide_end_early() {
+    let one = json!({"type": "diagram", "source": "packet-beta\n0-31: \"a\"\n32-1500: \"b\""});
+    let doc = json!({"kheru": 1, "slides": [{"title": "T", "content": vec![one; 3000]}]});
+    let started = std::time::Instant::now();
+    let said = problems(&doc);
+    assert!(
+        said.iter()
+            .any(|p| p.message.contains("more than 2000 shapes")),
+        "{said:?}"
+    );
+    assert!(started.elapsed().as_secs() < 30);
+}
+
+#[test]
+fn a_diagram_can_be_turned_and_a_table_says_it_cannot() {
+    let (out, slides) = make(&json!({"kheru": 1, "slides": [{"title": "T", "elements": [
+        {"type": "diagram", "source": ORDER, "x": 50, "y": 150, "width": 400, "height": 200, "rotate": 10},
+        {"type": "table", "rows": [["a"]], "x": 500, "y": 150, "width": 200, "rotate": 10}]}]}));
+    assert!(
+        slides[0].contains("<p:grpSpPr><a:xfrm rot=\"600000\">"),
+        "{}",
+        slides[0]
+    );
+    assert!(
+        out.warnings
+            .iter()
+            .any(|w| w.path.ends_with("/elements/1/rotate"))
+    );
 }
