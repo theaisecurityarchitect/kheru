@@ -1505,6 +1505,14 @@ impl<'a> Builder<'a> {
                     grows: false,
                 }
             }
+            Block::Icon(e) => {
+                let side = self.icon_side(e).min(width);
+                Want {
+                    min: side.min(24.0 * s),
+                    pref: side,
+                    grows: false,
+                }
+            }
             Block::Curve(_) | Block::Polygon(_) => {
                 let (w, h) = self.drawing_size(block, "");
                 // Wider than the column, it is made smaller as a whole.
@@ -1622,6 +1630,7 @@ impl<'a> Builder<'a> {
                 let room = (!block.places_itself()).then_some(frame);
                 out.extend(self.drawing(block, room, ink, path));
             }
+            Block::Icon(e) => self.icon_el(e, frame, ink, path, out),
             Block::Group(e) => self.group_el(e, ink, path, out),
             Block::Picture(e) => self.picture(e, frame, path, ph, out),
             Block::Table(e) => self.table(e, frame, ink, path, ph, out),
@@ -1715,6 +1724,10 @@ impl<'a> Builder<'a> {
             Block::Text(_) => (content.w / 2.0, 80.0 * s),
             Block::Shape(_) => (160.0 * s, 100.0 * s),
             Block::Curve(_) | Block::Polygon(_) => self.drawing_size(block, path),
+            Block::Icon(e) => {
+                let side = self.icon_side(e);
+                (side, side)
+            }
             Block::Picture(p) => {
                 let aspect = self.aspect(&p.src).unwrap_or(1.5);
                 let w = place.width.map(|d| d.resolve(self.design.size.width));
@@ -1739,7 +1752,12 @@ impl<'a> Builder<'a> {
                 shape.named = named || (i == 0 && shape.named);
             }
         }
-        if place.name.is_some() && out.len() - before > 1 && out[before].named {
+        // A line to an icon goes to its background, which is what is meant.
+        if place.name.is_some()
+            && out.len() - before > 1
+            && out[before].named
+            && !matches!(block, Block::Icon(_))
+        {
             let name = out[before].name.clone();
             self.composed.push(name);
         }

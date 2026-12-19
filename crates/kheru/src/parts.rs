@@ -1285,13 +1285,13 @@ impl Builder<'_> {
         frame: Rect,
         fill: Color,
         paras: Vec<Para>,
-        inset: f64,
+        insets: [f64; 4],
         path: &str,
     ) -> Shape {
         let anchor = VAlign::Middle;
         let mut text = Text {
             paras,
-            insets: [inset; 4],
+            insets,
             anchor,
             fit: self.fit,
             ..Text::empty()
@@ -1353,10 +1353,18 @@ impl Builder<'_> {
             ink.with_alpha(0.0)
         };
         let inset = if cards { 18.0 * s } else { 0.0 };
+        let cell_w = area.columns(per_row, gap)[0].w;
+        // Figures with an icon keep room for it on the left, all the same.
+        let badge = (44.0 * s).min(cell_w * 0.28);
+        let beside = if items.iter().any(|i| i.icon.is_some()) {
+            badge + 14.0 * s
+        } else {
+            0.0
+        };
 
         // The figures are as large as the cards allow, and all of one size:
         // the longest figure decides.
-        let avail = (area.columns(per_row, gap)[0].w - 2.0 * inset).max(10.0);
+        let avail = (cell_w - 2.0 * inset - beside).max(10.0);
         let family = self.fonts.family(&crate::text::FontRef::Heading).to_owned();
         let mut size = self.pt(40.0);
         for item in items {
@@ -1429,9 +1437,27 @@ impl Builder<'_> {
                     detail.style.before = 6.0 * s;
                     paras.push(detail);
                 }
-                let mut shape = self.card("Key figure", cell, fill, paras, inset, &p);
-                shape.item = Some((r * per_row + i) as u32);
-                out.push(shape);
+                let insets = [inset + beside, inset, inset, inset];
+                let mut shapes = vec![self.card("Key figure", cell, fill, paras, insets, &p)];
+                if let Some(icon) = item.icon {
+                    let d = badge.min(cell.h * 0.8);
+                    let circle = Rect::new(
+                        cell.x + inset + (badge - d) / 2.0,
+                        cell.y + (cell.h - d) / 2.0,
+                        d,
+                        d,
+                    );
+                    let faint = color.with_alpha(0.14);
+                    shapes.extend(self.icon_badge(icon, circle, color, faint, None, &p));
+                    let group = self.group();
+                    for shape in &mut shapes {
+                        shape.part_of = Some(group);
+                    }
+                }
+                for shape in &mut shapes {
+                    shape.item = Some((r * per_row + i) as u32);
+                }
+                out.append(&mut shapes);
             }
         }
     }
@@ -1457,8 +1483,18 @@ impl Builder<'_> {
         let n = items.len();
         let gap = 16.0 * s;
         let cols = frame.columns(n, gap);
-        let line_y = frame.y + (40.0 * s).min(frame.h * 0.3);
-        let dot = 16.0 * s;
+        // Dots with an icon in them are larger, and then all of them are.
+        let icons = items.iter().any(|i| i.icon.is_some());
+        let dot = if icons {
+            (38.0 * s).min(cols[0].w)
+        } else {
+            16.0 * s
+        };
+        let line_y = if icons {
+            frame.y + (26.0 * s + dot / 2.0).min(frame.h * 0.4)
+        } else {
+            frame.y + (40.0 * s).min(frame.h * 0.3)
+        };
         let accent = Color::scheme(SchemeColor::Accent(1));
         let before = out.len();
 
@@ -1507,6 +1543,21 @@ impl Builder<'_> {
                 t.line = Some(line);
             }
             out.push(node);
+            if let Some(icon) = item.icon {
+                let side = dot * 0.54;
+                let at = Rect::new(
+                    ring.x + (dot - side) / 2.0,
+                    ring.y + (dot - side) / 2.0,
+                    side,
+                    side,
+                );
+                let color = match item.state {
+                    State::Planned | State::Neutral => ink.with_alpha(0.6),
+                    State::Active => accent,
+                    _ => self.ink_on(&fill),
+                };
+                out.extend(self.icon(icon, at, color, None, &p));
+            }
             if !item.when.is_empty() {
                 let size = self.pt(13.0);
                 let para = self.line(&item.when, size, true, accent, Align::Left, &p);
@@ -1780,7 +1831,8 @@ impl Builder<'_> {
         let cols = Self::grid(e.items.len(), e.columns, frame.w > 600.0 * s);
         let rows = e.items.len().div_ceil(cols);
         let fill = self.card_fill(ink);
-        let accent = Color::scheme(SchemeColor::Accent(1));
+        // Cards that each fill a row have their icon beside the text.
+        let beside = cols == 1 && frame.w > 320.0 * s && e.items.iter().any(|i| i.icon.is_some());
         for (r, row) in frame.rows(rows, gap).into_iter().enumerate() {
             for (ci, cell) in row.columns(cols, gap).into_iter().enumerate() {
                 let Some(item) = e.items.get(r * cols + ci) else {
@@ -1791,6 +1843,7 @@ impl Builder<'_> {
                 let before = out.len();
                 let pad = 16.0 * s;
                 let mut text_area = cell;
+                let accent = item.color.map_or_else(|| self.accent_on(ink), |c| c.0);
                 out.push(Shape::block(
                     "Card",
                     cell,
@@ -1814,6 +1867,26 @@ impl Builder<'_> {
                         cell.w,
                         (cell.bottom() - at.bottom()).max(20.0),
                     );
+                }
+                let mut insets = [pad; 4];
+                let d = (42.0 * s).min(cell.w * 0.4).min(cell.h * 0.4);
+                if beside {
+                    insets[0] = pad * 2.0 + d;
+                }
+                if let Some(icon) = item.icon {
+                    let y = if beside {
+                        text_area.y + (text_area.h - d) / 2.0
+                    } else {
+                        text_area.y + pad
+                    };
+                    let at = Rect::new(text_area.x + pad, y, d, d);
+                    let faint = accent.with_alpha(0.14);
+                    out.extend(self.icon_badge(icon, at, accent, faint, None, &p));
+                    if !beside {
+                        let top = at.bottom() - pad * 0.3;
+                        let rest = (cell.bottom() - top).max(20.0);
+                        text_area = Rect::new(cell.x, top, cell.w, rest);
+                    }
                 }
                 let mut paras = Vec::new();
                 if !item.kicker.is_empty() {
@@ -1850,8 +1923,8 @@ impl Builder<'_> {
                 }
                 let mut text = Text {
                     paras,
-                    insets: [pad; 4],
-                    anchor: VAlign::Top,
+                    insets,
+                    anchor: if beside { VAlign::Middle } else { VAlign::Top },
                     fit: self.fit,
                     ..Text::empty()
                 };

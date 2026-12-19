@@ -407,6 +407,8 @@ pub struct Shape {
     /// a step of a timeline, a row of a status), so that the items can
     /// come one after the other.
     pub item: Option<u32>,
+    /// Whether the shape is the lines of an icon.
+    pub icon: bool,
 }
 
 impl Shape {
@@ -457,6 +459,7 @@ impl Shape {
             mark: None,
             effects: Vec::new(),
             item: None,
+            icon: false,
         }
     }
 

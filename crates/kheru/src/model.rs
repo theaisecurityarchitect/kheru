@@ -706,6 +706,60 @@ impl Decode for View {
     }
 }
 
+/// The name of one of the icons Kheru brings along.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Icon(pub &'static str);
+
+impl Decode for Icon {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        let Some(name) = v.as_str() else {
+            cx.expected("the name of an icon, such as \"chart\"", v);
+            return None;
+        };
+        if let Some(drawing) = crate::icons::find(name) {
+            return Some(Self(drawing));
+        }
+        let shown: String = name.chars().take(60).collect();
+        let hint = crate::decode::closest(&shown, crate::icons::names()).map_or_else(
+            || "the format description lists the names".to_owned(),
+            |c| format!("did you mean \"{c}\"?"),
+        );
+        cx.error(format!("there is no icon \"{shown}\""), Some(hint));
+        None
+    }
+    fn schema(defs: &mut Defs) -> Value {
+        defs.named("Icon", |_| {
+            json!({
+                "description": "The name of an icon.",
+                "type": "string",
+                "enum": crate::icons::names().collect::<Vec<_>>()
+            })
+        })
+    }
+}
+
+object! {
+    /// An icon: a small drawing of plain lines that can be recoloured.
+    pub struct IconEl {
+        /// Which icon.
+        pub icon: Option<Icon>,
+        /// The colour of the lines. The accent colour by default, or on a
+        /// background the colour that is easier to see on it.
+        pub color: Option<Paint>,
+        /// A round background in this colour.
+        pub background: Option<Paint>,
+        /// How thick the lines are. A twelfth of the icon's size by default.
+        pub thickness: Option<Length>,
+        /// Where the icon stands in a wider room: "left" by default.
+        pub align: Option<Align>,
+        /// A description for people who cannot see the icon, if it means
+        /// something the text does not say. Without one it is decoration.
+        pub alt: Option<String>,
+    }
+    flatten(place: Place, finish: Finish)
+    required(icon)
+}
+
 /// The number of sides of a polygon, 3 to 100.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sides(pub u32);
@@ -1124,6 +1178,8 @@ object! {
         pub trend: Trending,
         /// The colour of the figure. The accent colour by default.
         pub color: Option<Paint>,
+        /// An icon beside the figure.
+        pub icon: Option<Icon>,
     }
     required(value)
 }
@@ -1171,6 +1227,8 @@ object! {
         pub text: Inline,
         /// Whether the step is done, active or planned.
         pub state: State,
+        /// An icon in the dot of the step.
+        pub icon: Option<Icon>,
     }
 }
 
@@ -1219,6 +1277,12 @@ object! {
         pub picture: Option<Picture>,
         /// A short line above the title, such as a number or a category.
         pub kicker: Inline,
+        /// An icon above the text, or beside it where each card has a row
+        /// of its own.
+        pub icon: Option<Icon>,
+        /// The colour of the icon and the kicker. The accent colour by
+        /// default.
+        pub color: Option<Paint>,
     }
 }
 
@@ -1306,6 +1370,7 @@ pub const ELEMENT_KINDS: &[&str] = &[
     "line",
     "curve",
     "polygon",
+    "icon",
     "group",
     "numbers",
     "timeline",
@@ -1349,6 +1414,8 @@ pub enum Block {
     Curve(Box<CurveEl>),
     /// A polygon.
     Polygon(Box<PolygonEl>),
+    /// An icon.
+    Icon(Box<IconEl>),
     /// A group.
     Group(Box<GroupEl>),
     /// Key figures.
@@ -1402,6 +1469,7 @@ impl Block {
             Self::Shape(e) => &e.place,
             Self::Curve(e) => &e.place,
             Self::Polygon(e) => &e.place,
+            Self::Icon(e) => &e.place,
             Self::Numbers(e) => &e.place,
             Self::Timeline(e) => &e.place,
             Self::Status(e) => &e.place,
@@ -1452,6 +1520,7 @@ impl Block {
                 "line" => Self::Line(Box::new(decode_map(m, cx, t))),
                 "curve" => Self::Curve(Box::new(decode_map(m, cx, t))),
                 "polygon" => Self::Polygon(Box::new(decode_map(m, cx, t))),
+                "icon" => Self::Icon(Box::new(decode_map(m, cx, t))),
                 "group" => Self::Group(Box::new(decode_map(m, cx, t))),
                 "numbers" => Self::Numbers(Box::new(decode_map(m, cx, t))),
                 "timeline" => Self::Timeline(Box::new(decode_map(m, cx, t))),
@@ -1589,6 +1658,7 @@ impl Decode for Content {
                 tagged_schema::<LineEl>(defs, "line", &[]),
                 tagged_schema::<CurveEl>(defs, "curve", &[]),
                 tagged_schema::<PolygonEl>(defs, "polygon", &[]),
+                tagged_schema::<IconEl>(defs, "icon", &[]),
                 tagged_schema::<GroupEl>(defs, "group", &[]),
                 tagged_schema::<Numbers>(defs, "numbers", &[]),
                 tagged_schema::<Timeline>(defs, "timeline", &[]),

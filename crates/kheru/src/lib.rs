@@ -25,6 +25,7 @@ mod equation;
 pub mod fill;
 pub mod format;
 mod highlight;
+mod icons;
 pub mod layout;
 mod math;
 mod metrics;

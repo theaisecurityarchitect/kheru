@@ -238,6 +238,19 @@ PowerPoint. Program code is coloured by its language. See
 [Formulas](docs/FORMAT.md#formulas), [Code](docs/FORMAT.md#code) and
 `examples/technical.json`.
 
+## Icons
+
+```json
+{"title": "What customers get", "content": [{"type": "cards", "items": [
+  {"icon": "shield", "title": "Secure", "text": "Keys stay in your own vault."},
+  {"icon": "clock", "title": "Fast", "text": "Live in two weeks."}
+]}]}
+```
+
+181 icons drawn for Kheru come along, for cards, figures, timelines and as
+elements of their own. Each is a shape that PowerPoint can recolour. See
+[the names](docs/FORMAT.md#icons) and `examples/icons.json`.
+
 ## Movement
 
 ```json

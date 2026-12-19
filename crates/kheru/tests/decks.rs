@@ -34,6 +34,7 @@ const EXAMPLES: &[(&str, &str, usize)] = &[
         include_str!("../../../examples/technical.json"),
         6,
     ),
+    ("icons", include_str!("../../../examples/icons.json"), 6),
 ];
 
 fn make(json: &str) -> kheru::Output {

@@ -1,0 +1,172 @@
+{
+  "kheru": 1,
+  "info": {"title": "Icons"},
+  "slides": [
+    {
+      "title": "What customers get",
+      "content": [
+        {
+          "type": "cards",
+          "items": [
+            {"icon": "shield", "title": "Secure", "text": "Keys stay in your own vault."},
+            {"icon": "clock", "title": "Fast", "text": "Live in two weeks, not in two quarters."},
+            {
+              "icon": "chart",
+              "title": "Measured",
+              "color": "accent3",
+              "text": "Every step has a figure and an owner."
+            },
+            {
+              "icon": "team",
+              "kicker": "People",
+              "title": "Supported",
+              "text": "A named contact for every site."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "The year in figures",
+      "content": [
+        {
+          "type": "numbers",
+          "items": [
+            {
+              "icon": "euro",
+              "value": "4.2 M€",
+              "label": "Revenue",
+              "detail": "+12 % on last year",
+              "state": "good",
+              "trend": "up"
+            },
+            {"icon": "users", "value": "1,380", "label": "Customers", "color": "accent2"},
+            {
+              "icon": "globe",
+              "value": "14",
+              "label": "Countries",
+              "detail": "Two fewer",
+              "trend": "down",
+              "state": "bad"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "The way there",
+      "content": [
+        {
+          "type": "timeline",
+          "items": [
+            {
+              "icon": "search",
+              "when": "Q1",
+              "title": "Find out",
+              "text": "Interviews at six sites.",
+              "state": "done"
+            },
+            {
+              "icon": "pencil",
+              "when": "Q2",
+              "title": "Design",
+              "text": "Two drafts, one choice.",
+              "state": "done"
+            },
+            {
+              "icon": "code",
+              "when": "Q3",
+              "title": "Build",
+              "text": "Every two weeks a version.",
+              "state": "active"
+            },
+            {"icon": "rocket", "when": "Q4", "title": "Launch", "text": "All sites at once."}
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Three reasons",
+      "content": [
+        {
+          "type": "cards",
+          "columns": 1,
+          "items": [
+            {"icon": "lock", "title": "Data stays here", "text": "Nothing leaves the building."},
+            {"icon": "leaf", "title": "Less energy", "text": "Half the machines do the same work."},
+            {"icon": "money", "title": "Lower cost", "text": "Paid back after eleven months."}
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Icons in the text",
+      "content": [
+        {
+          "type": "columns",
+          "columns": [
+            [
+              {"type": "icon", "icon": "bulb"},
+              {"type": "heading", "text": "Idea"},
+              "The accent colour by default."
+            ],
+            [
+              {"type": "icon", "icon": "target", "background": "accent2", "width": 80},
+              {"type": "heading", "text": "Goal"},
+              "On a round background."
+            ],
+            [
+              {
+                "type": "icon",
+                "icon": "trophy",
+                "color": "accent4",
+                "thickness": 2,
+                "width": 80,
+                "align": "center"
+              },
+              {"type": "heading", "text": "Win"},
+              "Thin lines."
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Orders go from the shop to the database",
+      "elements": [
+        {
+          "type": "icon",
+          "icon": "store",
+          "background": "accent1",
+          "x": 130,
+          "y": 220,
+          "width": 120,
+          "name": "Shop",
+          "alt": "The shop"
+        },
+        {
+          "type": "icon",
+          "icon": "server",
+          "background": "text",
+          "x": 420,
+          "y": 220,
+          "width": 120,
+          "name": "Server",
+          "alt": "The server"
+        },
+        {
+          "type": "icon",
+          "icon": "database",
+          "background": "accent2",
+          "x": 710,
+          "y": 220,
+          "width": 120,
+          "name": "Database",
+          "alt": "The database"
+        },
+        {"type": "line", "from": "Shop", "to": "Server", "end": "arrow"},
+        {"type": "line", "from": "Server", "to": "Database", "end": "arrow"}
+      ]
+    }
+  ]
+}

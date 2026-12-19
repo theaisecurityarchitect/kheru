@@ -39,7 +39,8 @@ brackets say how far an open item is.
       (19 families of languages, with the reader of Medu; numbers are counted by PowerPoint, so a copy does not hold them. Looked at in PowerPoint in light and dark themes)
 - [x] Formulas that can be edited in PowerPoint
       (the LaTeX notation of Medu, in lines of text, titles, tables and as elements. Looked at in PowerPoint for Mac with about sixty formulas, which PowerPoint also saved again; `examples/technical.json`. The room a formula takes is an estimate, as PowerPoint draws it. Not yet: numbers for formulas; how other programs than PowerPoint for Mac show them)
-- [ ] Icons
+- [x] Icons
+      (181 of Kheru's own, drawn for it, under 451 names; as elements, on cards, figures and steps of a timeline; each one shape that can be recoloured. All of them looked at in PowerPoint; `examples/icons.json`. Not yet: icons in a line of text, as marks of a list and on people and status lines; icons of the author's own by a name, which `curve` draws from their path for now)
 - [ ] Sound and video handed over by the caller
 
 ## 4. Presenting

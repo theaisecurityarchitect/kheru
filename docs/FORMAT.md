@@ -177,11 +177,12 @@ one paragraph made of pieces.
 | `line` | A line or arrow: `from` and `to`, each a point `[x, y]` or the name of an element; `route`, `stroke`, `start` and `end` (`arrow`, `triangle`, `circle`, `diamond`), `alt`. See [Drawings](#drawings). |
 | `curve` | An outline of your own: `path`, `view`, and what a shape has. See [Drawings](#drawings). |
 | `polygon` | A closed outline with straight sides: `points` or `sides`, and what a shape has. See [Drawings](#drawings). |
+| `icon` | A small drawing: `icon` (its name), `color`, `background`, `thickness`, `align`, `alt`. See [Icons](#icons). |
 | `group` | Elements that PowerPoint moves and sizes as one: `elements`, `name`, `alt`. See [Drawings](#drawings). |
-| `numbers` | Key figures, up to six: `items` with `value`, `label`, `detail`, `trend` (`up`, `down`, `flat`), `state`, `color`; `cards`. |
-| `timeline` | Steps along a line, up to eight: `items` with `when`, `title`, `text`, `state`. |
+| `numbers` | Key figures, up to six: `items` with `value`, `label`, `detail`, `trend` (`up`, `down`, `flat`), `state`, `color`, `icon`; `cards`. |
+| `timeline` | Steps along a line, up to eight: `items` with `when`, `title`, `text`, `state`, `icon`. |
 | `status` | One line per topic with a coloured badge, up to ten: `items` with `label`, `state`, `text`, `badge`. |
-| `cards` | Boxes side by side, up to twelve: `items` with `kicker`, `title`, `text`, `picture`; `columns`. |
+| `cards` | Boxes side by side, up to twelve: `items` with `kicker`, `title`, `text`, `picture`, `icon`, `color` (of the icon and the kicker); `columns`. |
 | `team` | People, up to twelve: `items` with `name`, `role`, `text`, `picture`; `columns`. |
 | `quote` | A quotation: `text`, `by`, `role`. |
 | `columns` | Content side by side: `columns` (up to six, each takes content), `widths`, `gap`. |
@@ -293,6 +294,51 @@ slide; its size is what they take together. PowerPoint moves and sizes
 the group as one, and `alt` describes it as a whole. What lies on top of
 each other inside a group gives no warning. Groups may lie in groups, up
 to 8 deep; a table cannot be part of one.
+
+## Icons
+
+Kheru brings 181 icons of its own, plain drawings with lines of one width.
+They are drawn for Kheru, so no licence of others applies to them. Each is
+one shape of the slide: PowerPoint can recolour it, and it stays sharp at any
+size.
+
+```json
+{"type": "icon", "icon": "shield"}
+{"type": "icon", "icon": "target", "background": "accent2", "width": 80}
+```
+
+- `icon` is the name. Names may be written with `_`, `-` or a space. An
+  unknown name is an error that suggests the closest one.
+- `color` is the colour of the lines, the accent colour by default.
+  `background` puts a filled circle behind the icon; the lines then take a
+  colour that stands out from it.
+- `width` or `height` is the size, 48 points by default; an icon is always
+  square. On the grid (`area`) it is as large as its place allows. `align`
+  says where it stands in a wider place: `left` by default, `center` or
+  `right`.
+- `thickness` is the width of the lines, a twelfth of the size by default.
+- An icon is decoration, which a screen reader passes over, unless `alt`
+  says what it means. `name`, `rotate`, `shadow` and `animate` work as for
+  a shape.
+
+`cards`, `numbers` and `timeline` take an `icon` for each of their items.
+Cards that stand one below the other (`"columns": 1`) have it beside the
+text, others above it.
+
+The names; those in brackets mean the same icon:
+
+| Group | Icons |
+|---|---|
+| Signs | `check` (done, yes), `check_circle` (success, approved), `close` (x, cross, no), `close_circle` (error, rejected), `plus` (add), `minus` (remove), `info` (information), `warning` (alert, risk), `question` (help, faq), `star` (favorite, rating), `heart` (love, loyalty), `flag` (milestone), `bookmark`, `bell` (notification), `search` (find, analysis), `settings` (gear, configuration), `sliders` (controls, options), `lock` (security, private), `unlock` (open_access), `key` (access), `shield` (protection), `shield_check` (compliance, insurance), `eye` (view, visibility), `link` (chain), `home` (house), `menu`, `dots` (more), `block` (forbidden, stop) |
+| Arrows and movement | `arrow_right` (next), `arrow_left` (back), `arrow_up`, `arrow_down`, `arrow_up_right`, `trend_up` (growth, increase), `trend_down` (decline, decrease), `refresh` (update, cycle), `swap` (exchange, transfer), `split` (branch, alternatives), `merge` (integration), `download` (import), `upload` (export), `external` (open), `expand` (scale_up) |
+| Figures and money | `chart` (bar_chart, statistics, report), `line_chart` (performance), `pie_chart` (share_of), `target` (goal, focus), `gauge` (speed, kpi), `money` (cash, revenue), `euro`, `dollar`, `coins` (savings, budget), `credit_card` (payment), `wallet`, `receipt` (invoice), `calculator` (calculation), `percent` (discount), `scale` (balance, law, justice) |
+| Work and trade | `briefcase` (business, job), `building` (company, office), `factory` (production, industry), `store` (shop, retail), `bank` (government, institution), `cart` (purchase, sales), `bag` (shopping), `tag` (price, label), `gift` (reward), `package` (product, delivery), `truck` (logistics, shipping), `contract` (agreement, signature), `award` (certificate, quality), `trophy` (winner, achievement), `rocket` (launch, start), `idea` (lightbulb, bulb, innovation), `puzzle` (solution, module), `presentation` (training, pitch), `strategy` (plan, route), `process` (workflow), `organization` (hierarchy, structure), `tools` (wrench, maintenance, service), `hammer` (construction, build) |
+| Time and place | `calendar` (date, schedule), `calendar_check` (appointment), `clock` (time), `stopwatch` (timer, deadline), `hourglass` (waiting), `history` (past), `pin` (location, place), `map`, `globe` (world, international, web), `compass` (direction, vision), `plane` (travel, flight), `car` (mobility), `train` (rail), `ship` (sea), `bicycle` |
+| People | `user` (person, customer), `users` (people, team, community), `user_plus` (hiring, recruiting), `user_check` (onboarding), `smile` (satisfaction, happy), `frown` (unhappy, complaint), `thumbs_up` (like, feedback), `handshake` (partnership, cooperation), `education` (graduation, learning) |
+| Talking | `mail` (email, letter), `phone` (call, contact), `message` (chat, comment), `messages` (discussion, dialogue), `megaphone` (marketing, campaign, announcement), `send`, `share`, `microphone` (speech, interview), `headphones` (support), `video` (film, recording), `camera` (photo), `image` (picture), `volume` (sound), `music`, `play`, `pause` |
+| Machines | `laptop` (computer), `monitor` (screen, desktop), `smartphone` (mobile, app), `server` (hosting, infrastructure), `database` (data, storage), `cloud`, `chip` (cpu, processor), `code` (programming, development), `terminal` (console), `bug` (defect), `network` (connection, api), `plug` (energy_use, connector), `battery`, `wifi` (wireless), `printer` (print), `robot` (automation, ai), `sparkle` (magic, new) |
+| Papers | `file`, `document` (file_text, text), `folder` (project), `clipboard`, `checklist` (clipboard_check, audit), `tasks` (todo, requirements), `list`, `book` (manual, knowledge), `newspaper` (news, press), `pencil` (edit, writing), `paperclip` (attachment), `scissors` (cut), `trash` (delete, waste), `save`, `layers` (stack, levels), `grid` (dashboard, overview), `table`, `filter` (funnel, selection), `archive` (box), `palette` (design, colors), `ruler` (measure, size) |
+| Nature, health and food | `sun` (solar, day), `moon` (night), `leaf` (sustainability, environment, green), `tree` (forest), `drop` (water), `flame` (fire, heat), `bolt` (energy, power, electricity), `wind`, `mountain` (challenge), `snowflake` (cold, winter), `umbrella` (cover), `recycle` (circular), `activity` (pulse, health), `medical` (first_aid, hospital), `pill` (medicine, pharma), `flask` (research, experiment, chemistry), `thermometer` (temperature), `coffee` (break, cup), `restaurant` (food, meal), `anchor` (stability), `crown` (leadership, premium), `infinity` (continuous) |
 
 ## Movement
 

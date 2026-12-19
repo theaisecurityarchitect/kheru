@@ -167,6 +167,24 @@ pub fn slide(design: &Design, slide: &SceneSlide, out: &mut Vec<Problem>) {
         let ShapeKind::Text(t) = &shape.kind else {
             continue;
         };
+        if shape.icon
+            && let Some(Fill::Solid(color)) = t.line.as_ref().and_then(|l| l.fill.as_ref())
+            && let Some(back) = backdrop(design, slide, &shapes[..i], None, f, &work)
+        {
+            let ratio = contrast(design.rgb_over(color, back), back);
+            // One that only decorates has to be seen, not to be read.
+            let need = if shape.decorative { 1.5 } else { 3.0 };
+            if ratio < need - 0.05 {
+                push(
+                    out,
+                    path,
+                    format!(
+                        "the icon has a contrast of {ratio:.1} to 1 against its background; {need:.1} to 1 is the least"
+                    ),
+                    "give it a \"color\" or a \"background\" that stands out",
+                );
+            }
+        }
         if t.text.is_blank() {
             continue;
         }

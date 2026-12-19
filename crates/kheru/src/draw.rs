@@ -10,11 +10,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::curve::{self, PathItem, Point};
 use crate::layout::{Builder, fill_of, line_of};
 use crate::model::{
-    Align, Arrow, Block, Content, End, GroupEl, LineEl, Mask, Place, Route, Side, TextStyle,
-    VAlign, View,
+    Align, Arrow, Block, Content, End, GroupEl, Icon, IconEl, LineEl, Mask, Place, Route, Side,
+    TextStyle, VAlign, View,
 };
 use crate::scene::{Rect, Shape, ShapeKind, TextShape};
-use crate::values::{FillSpec, Finish, Length, StrokeSpec};
+use crate::values::{FillSpec, Finish, Length, Paint, StrokeSpec};
 
 /// The most levels of groups inside groups.
 const MAX_GROUP_DEPTH: usize = 8;
@@ -948,6 +948,177 @@ impl Builder<'_> {
             }
         }
         Some(shape)
+    }
+
+    /// The size an icon has when nothing limits it.
+    pub(crate) fn icon_side(&self, e: &IconEl) -> f64 {
+        let (sw, sh) = (self.design.size.width, self.design.size.height);
+        let w = e.place.width.map(|d| d.resolve(sw));
+        let h = e.place.height.map(|d| d.resolve(sh));
+        match (w, h) {
+            (Some(w), Some(h)) => w.min(h),
+            (Some(side), None) | (None, Some(side)) => side,
+            (None, None) => 48.0 * self.scale(),
+        }
+        .max(1.0)
+    }
+
+    /// The lines of an icon in a square. They are one shape, so that a
+    /// click recolours all of them.
+    pub(crate) fn icon(
+        &mut self,
+        icon: Icon,
+        square: Rect,
+        color: Color,
+        thickness: Option<f64>,
+        path: &str,
+    ) -> Option<Shape> {
+        let items = match crate::icons::outline(icon.0) {
+            Ok(items) => items,
+            Err(problem) => {
+                self.error(path, problem, None);
+                return None;
+            }
+        };
+        self.outline_pieces = self.outline_pieces.saturating_add(items.len());
+        if self.outline_pieces > self.limits.max_outline_pieces {
+            self.stop(
+                path,
+                format!(
+                    "all icons, curves and polygons together have more than {} pieces",
+                    self.limits.max_outline_pieces
+                ),
+            );
+            return None;
+        }
+        let side = crate::icons::SIDE;
+        let mut geometry = geometry_of(&items, Point::ZERO, (side, side), square);
+        if let Geometry::Custom(_, sites) = &mut geometry {
+            *sites = MID_SITES;
+        }
+        let mut shape = Shape::block("Icon", square, geometry, color);
+        if let ShapeKind::Text(t) = &mut shape.kind {
+            let width = thickness.unwrap_or(square.w / 12.0).clamp(0.25, 100.0);
+            t.fill = Some(Fill::None);
+            t.line = Some(Line {
+                cap: Some("rnd"),
+                join: Some("round"),
+                ..Line::solid(color, Emu::from_pt(width))
+            });
+        }
+        shape.path = path.to_owned();
+        shape.icon = true;
+        Some(shape)
+    }
+
+    /// An icon in a circle of a fainter or other colour.
+    pub(crate) fn icon_badge(
+        &mut self,
+        icon: Icon,
+        circle: Rect,
+        color: Color,
+        background: Color,
+        thickness: Option<f64>,
+        path: &str,
+    ) -> Vec<Shape> {
+        let side = circle.w * 0.54;
+        let inner = Rect::new(
+            circle.x + (circle.w - side) / 2.0,
+            circle.y + (circle.h - side) / 2.0,
+            side,
+            side,
+        );
+        let round = Geometry::Preset("ellipse", Vec::new());
+        let mut back = Shape::block("Icon background", circle, round, background);
+        back.path = path.to_owned();
+        let mut out = vec![back];
+        out.extend(self.icon(icon, inner, color, thickness, path));
+        out
+    }
+
+    /// An icon as an element of its own.
+    pub(crate) fn icon_el(
+        &mut self,
+        e: &IconEl,
+        room: Rect,
+        ink: Color,
+        path: &str,
+        out: &mut Vec<Shape>,
+    ) {
+        let Some(icon) = e.icon else { return };
+        // On the grid an icon is as large as its place allows.
+        let grid = e.place.area.is_some() && e.place.width.is_none() && e.place.height.is_none();
+        let most = room.w.min(room.h);
+        let side = if grid {
+            most
+        } else {
+            self.icon_side(e).min(most)
+        };
+        let x = match e.align {
+            Some(Align::Center) => room.x + (room.w - side) / 2.0,
+            Some(Align::Right) => room.right() - side,
+            _ => room.x,
+        };
+        let square = Rect::new(x, room.y + (room.h - side) / 2.0, side, side);
+        let thickness = e.thickness.map(|t| t.0);
+        let accent = self.accent_on(ink);
+        let mut shapes = match e.background {
+            None => {
+                let color = e.color.map_or(accent, |c| c.0);
+                self.icon(icon, square, color, thickness, path)
+                    .into_iter()
+                    .collect()
+            }
+            Some(Paint(back)) => {
+                let color = e.color.map_or_else(|| self.ink_on(&back), |c| c.0);
+                self.icon_badge(icon, square, color, back, thickness, path)
+            }
+        };
+        if shapes.len() > 1 {
+            let part = self.group();
+            set_part(&mut shapes, part);
+        }
+        // The first shape is the one a name, a description and an effect
+        // belong to.
+        if let Some(first) = shapes.first_mut() {
+            let effects = self.finish(&e.finish, square, path);
+            if let ShapeKind::Text(t) = &mut first.kind {
+                t.effects = effects;
+            }
+            if let Some(alt) = self
+                .described(e.alt.as_deref(), path)
+                .filter(|a| !a.is_empty())
+            {
+                first.alt = Some(alt);
+                first.decorative = false;
+            }
+            Self::finish_place(first, &e.place);
+        }
+        out.append(&mut shapes);
+    }
+
+    /// The colour of an icon on a background: that of the slide where it
+    /// stands out well enough, as light on dark, and else that of the text.
+    pub(crate) fn ink_on(&self, background: &Color) -> Color {
+        let slide = self.design.rgb(&Color::scheme(SchemeColor::Bg1));
+        let back = self.design.rgb_over(background, slide);
+        let slot = |slot| kheru_ooxml::color::contrast(self.design.slot(slot), back);
+        let (plain, text) = (slot(SchemeColor::Bg1), slot(SchemeColor::Tx1));
+        Color::scheme(if plain >= 3.0 || plain >= text {
+            SchemeColor::Bg1
+        } else {
+            SchemeColor::Tx1
+        })
+    }
+
+    /// The colour for what is to stand out: the accent colour, or the
+    /// colour of the text on a slide with a coloured background.
+    pub(crate) fn accent_on(&self, ink: Color) -> Color {
+        if ink == Color::scheme(SchemeColor::Tx1) {
+            Color::scheme(SchemeColor::Accent(1))
+        } else {
+            ink
+        }
     }
 
     /// A group: its elements, each placed on the slide by itself.
