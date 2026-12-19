@@ -113,7 +113,7 @@ pub(crate) fn size(e: &Element) -> usize {
 }
 
 /// The name of a shape and of what it is: its own element name.
-fn shape_name(shape: &Element) -> Option<&str> {
+pub(crate) fn shape_name(shape: &Element) -> Option<&str> {
     shape
         .elements()
         .find(|e| e.local().starts_with("nv"))?
@@ -133,7 +133,7 @@ fn placeholder(shape: &Element) -> Option<&str> {
     Some(ph.attr("type").unwrap_or(""))
 }
 
-fn is_shape(e: &Element) -> bool {
+pub(crate) fn is_shape(e: &Element) -> bool {
     e.ns.as_ref() == ns::P
         && matches!(
             e.local(),
@@ -723,7 +723,7 @@ fn rels_of(e: &Element, out: &mut Vec<String>, depth: usize) {
 }
 
 /// Reports a shape that is not there, with the names that are.
-fn no_shape(b: &mut Builder, path: &str, name: &str, slide: usize, known: &[String]) {
+pub(crate) fn no_shape(b: &mut Builder, path: &str, name: &str, slide: usize, known: &[String]) {
     let short: String = name.chars().take(60).collect();
     let hint = match crate::decode::closest(&short, known.iter().map(String::as_str)) {
         Some(c) => format!("did you mean \"{c}\"?"),
@@ -969,7 +969,7 @@ fn set_picture(
 }
 
 /// The step of a JSON Pointer for a name.
-fn step(name: &str) -> String {
+pub(crate) fn step(name: &str) -> String {
     name.replace('~', "~0").replace('/', "~1")
 }
 
@@ -1877,12 +1877,15 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
             || !change.comments.is_empty()
             || change.hidden.is_some()
             || change.transition.is_some()
-            || change.still;
+            || change.still
+            || !change.animate.is_empty()
+            || change.build.is_some();
         let named = change.replace.len()
             + change.texts.len()
             + change.pictures.len()
             + change.charts.len()
-            + change.tables.len();
+            + change.tables.len()
+            + change.animate.len();
         if !change.with.is_empty() && !(change.fill && change.slide.is_some()) {
             b.error(
                 &format!("{path}/with"),
@@ -1895,7 +1898,7 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
             b.error(
                 &path,
                 format!(
-                    "one change names up to {MAX_PER_CHANGE} texts, pictures, charts and tables"
+                    "one change names up to {MAX_PER_CHANGE} texts, pictures, charts, tables and effects"
                 ),
                 None,
             );
@@ -1944,6 +1947,8 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
                 && change.pictures.is_empty()
                 && change.charts.is_empty()
                 && change.tables.is_empty()
+                && change.animate.is_empty()
+                && change.build.is_none()
                 && !change.copy
                 && change.notes.is_none()
                 && change.comments.is_empty()
@@ -2220,7 +2225,9 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
                     || !change.tables.is_empty()
                     || change.hidden.is_some()
                     || change.transition.is_some()
-                    || change.still;
+                    || change.still
+                    || !change.animate.is_empty()
+                    || change.build.is_some();
                 if works {
                     for_slide[index].push(k);
                 }
@@ -2577,6 +2584,7 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
                 let language = lang.as_deref();
                 changed |= set_table(b, &mut root, (name, n), data, language, &mut budget, &at);
             }
+            changed |= crate::enliven::enliven(b, file, part, &mut root, n, change, &path);
             if let Some(hidden) = change.hidden {
                 if hidden {
                     root.set_attr("show", "0");

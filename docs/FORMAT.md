@@ -1131,6 +1131,8 @@ changes use.
 | `hidden` | Hides or shows the slide. |
 | `transition` | How the slide appears, in place of what it has, written as for a new slide; `"none"` takes the transition away. Without `slide`, on every slide of the file. |
 | `still` | `true` takes the effects off the slide: everything is there at once, and sounds and films start with a click on them. Without `slide`, on every slide. |
+| `animate` | New [effects](#movement) for shapes of the slide, by the name of the shape: `{"Sales": {"effect": "wipe", "by": "series"}, "Box": "fade"}`, written as on an element. They play behind what the slide plays already, in the order the shapes lie on the slide, unless `order` says something else; if the slide plays something, the first new one waits for a click. A shape that has effects already gets no others: take them off with `still` in the same change and give all that it is to play. A group moves as one. |
+| `build` | Builds the slide up step by step, as `build` on a new slide: everything that has no effect yet. |
 | `remove` | Takes the slide out. Links to it from other slides and from the master are taken out too. What else the same change says about the slide is not done, and that is reported. |
 | `move_after` | Moves the slide behind this slide; 0 moves it to the start. |
 | `add`, `after` | A new slide, written as in a new presentation and laid out with the layouts, colours and fonts of the file; `after` says behind which slide it goes (0 for the start), without it at the end. `after` names a place in the file as it was: a new slide behind slide 3 stands where slide 3 stood, also if slide 3 is moved or removed. With `copy` it says where the copy goes; without it, the copy stands behind its original. |
@@ -1148,7 +1150,7 @@ change their size with the text.
 A new slide may carry a `transition`, a `build` and elements with
 `animate`; `transition` at the top holds for the new slides only. The
 slides of the file keep their movement unless a change says `transition` or
-`still`. What is on them cannot be given new effects yet.
+`still`, `animate` or `build`.
 
 The changes themselves may use the data as well: `{"slide": 1, "notes":
 "For {{customer}}"}`, or an `each` in `changes` that adds a slide for every

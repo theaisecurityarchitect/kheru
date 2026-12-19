@@ -23,6 +23,7 @@ pub mod design;
 mod diagram;
 mod draw;
 pub mod edit;
+mod enliven;
 mod equation;
 pub mod fill;
 pub mod guide;

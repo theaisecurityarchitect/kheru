@@ -2677,6 +2677,13 @@ object! {
         /// once. Sounds and films then start with a click on them. Left
         /// without `slide`, on every slide.
         pub still: bool,
+        /// Effects for shapes the slide holds, by the name PowerPoint shows
+        /// for them in its selection pane. They play behind what the slide
+        /// plays already, in the order the shapes lie on the slide.
+        pub animate: BTreeMap<String, Animate>,
+        /// Builds the body of the slide up step by step, as in a new slide:
+        /// everything that has no effect yet.
+        pub build: Option<EffectSpec>,
         /// Takes the slide out of the presentation.
         pub remove: bool,
         /// Moves the slide behind this slide; 0 moves it to the start.

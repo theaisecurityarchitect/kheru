@@ -66,7 +66,7 @@ brackets say how far an open item is.
 - [x] Fill placeholders, repeat slides over supplied data, within limits
       (`data`, `let`, `each`, `if`, components, formats by language, data from outside with `--data`; in a file that is changed, `fill` fills placeholders in the text of its slides. Looked at in PowerPoint with `examples/regions.json`. A slide of an existing file is repeated with `copy`, each with its own charts and notes)
 - [x] Change an existing PPTX by JSON instructions and leave everything else in it untouched
-      (text, pictures, notes, the data of charts, rows and columns of tables, hiding, removing, moving, copying and adding slides; checked by hand with files saved by PowerPoint for Mac. The transition of its slides can be changed and their effects taken off, and texts in diagrams replaced and filled. Not yet: new effects on what a slide of the file holds, boxes of diagrams added or taken away, charts of the newer kinds)
+      (text, pictures, notes, the data of charts, rows and columns of tables, hiding, removing, moving, copying and adding slides; checked by hand with files saved by PowerPoint for Mac. The transition of its slides can be changed their effects taken off and new ones given to what is on them, which PowerPoint read and wrote back as meant, and texts in diagrams replaced and filled. Not yet: boxes of diagrams added or taken away, charts of the newer kinds)
 - [x] Good own templates: pitch, report, project status, training, company introduction
       (`templates/`, each with example data, optional parts, and fixed words and language that the data can set; looked at in PowerPoint)
 
