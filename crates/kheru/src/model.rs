@@ -779,8 +779,11 @@ object! {
     /// A picture. The file is handed over by the caller under a name.
     pub struct Picture {
         /// The name of the picture among the files handed over, or a
-        /// `data:` address holding a PNG, JPEG, GIF or BMP.
+        /// `data:` address holding a PNG, JPEG, GIF, BMP or SVG.
         pub src: String,
+        /// For an SVG: a PNG or JPEG of it for programs that cannot show
+        /// SVG, named like `src`.
+        pub fallback: Option<String>,
         /// A description for people who cannot see the picture. Give "" for
         /// a picture that is only decoration.
         pub alt: Option<String>,
@@ -1961,6 +1964,8 @@ object! {
     pub struct PictureParts {
         /// The name of a file handed over, or a `data:` address.
         pub src: String,
+        /// For an SVG: a PNG or JPEG of it for programs that cannot show SVG.
+        pub fallback: Option<String>,
         /// What the picture shows, for people who cannot see it.
         pub alt: Option<String>,
     }
@@ -1973,6 +1978,8 @@ object! {
 pub struct NewPicture {
     /// The name of a file handed over, or a `data:` address.
     pub src: String,
+    /// For an SVG: a bitmap of it, named like `src`.
+    pub fallback: Option<String>,
     /// What the picture shows. The description of the old picture does not
     /// stay: it would describe what is no longer there.
     pub alt: Option<String>,
@@ -1983,10 +1990,12 @@ impl Decode for NewPicture {
         match v {
             Value::String(_) => Some(Self {
                 src: String::decode(v, cx)?,
+                fallback: None,
                 alt: None,
             }),
             Value::Object(_) => PictureParts::decode(v, cx).map(|p| Self {
                 src: p.src,
+                fallback: p.fallback,
                 alt: p.alt,
             }),
             other => {

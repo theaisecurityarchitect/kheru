@@ -174,6 +174,8 @@ pub struct TextShape {
 pub struct PictureShape {
     /// The picture, as an index into the scene's media.
     pub media: usize,
+    /// For an SVG: a bitmap of it for programs that cannot show SVG.
+    pub fallback: Option<usize>,
     /// What is cut off at the left, top, right and bottom, as fractions.
     pub crop: [f64; 4],
     /// The outline the picture is cut to.

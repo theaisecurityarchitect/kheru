@@ -424,11 +424,23 @@ theme is changed in PowerPoint. With a template, whose effects are its own,
 ```
 
 `src` is the name of a file handed over, or a `data:` address. PNG, JPEG,
-GIF and BMP are read; SVG not yet. `alt` describes the picture for people
+GIF, BMP and SVG are taken; the kind is told from the content. `alt` describes the picture for people
 who cannot see it; `""` marks a picture that is only decoration. `fit` is
 `contain` (all of the picture, the default), `cover` (fills the frame, cut
 at the sides) or `stretch`. `mask` is `none`, `rounded` or `circle`;
 `opacity` goes from 0 to 1; `stroke` draws a border.
+
+An SVG stays a drawing in the file, sharp at any size. Programs that cannot
+show SVG, such as PowerPoint before 2016, need a bitmap beside it: name a PNG
+or JPEG of the same picture as `fallback`. Without one they show nothing in
+its place, and a warning says so. Kheru does not draw the bitmap itself.
+
+An SVG is read before it is taken, by the same rules as in Hieratic: only
+elements that draw, no scripts, links or animations, no address that leads
+out of the picture (an `image` inside may carry a PNG, JPEG or GIF as a
+`data:` address), no document type, no `@` rules in style sheets, no filters
+over huge areas and no parts that use each other without end. It has to say
+how large it is, with a `viewBox` or with `width` and `height`.
 
 ## Tables
 

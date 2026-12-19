@@ -217,19 +217,55 @@ impl Builder<'_> {
                 return None;
             }
         };
-        if info.format == Format::Svg {
-            self.error(
-                path,
-                "SVG pictures are not supported yet",
-                Some("hand over a PNG or JPEG version of the picture"),
-            );
-            return None;
-        }
         // Only pictures that are used count towards the sum.
         self.media_bytes += data.len() as u64;
         self.media.push(Media { data, info });
         let index = self.media.len() - 1;
         self.media_index.insert(key, index);
+        Some(index)
+    }
+
+    /// Finds the bitmap that stands in for an SVG where SVG cannot be shown.
+    pub(crate) fn load_fallback(
+        &mut self,
+        media: usize,
+        fallback: Option<&str>,
+        path: &str,
+    ) -> Option<usize> {
+        let info = self.media[media].info;
+        let Some(src) = fallback else {
+            if info.format == Format::Svg {
+                self.warn(
+                    path,
+                    "programs that cannot show SVG, such as PowerPoint before 2016, show nothing here",
+                    Some("add \"fallback\" with a PNG or JPEG of the picture"),
+                );
+            }
+            return None;
+        };
+        let at = format!("{path}/fallback");
+        if info.format != Format::Svg {
+            self.error(&at, "only an SVG takes a fallback", Some("leave it out"));
+            return None;
+        }
+        let index = self.load(src, &at)?;
+        let other = self.media[index].info;
+        if other.format == Format::Svg {
+            self.error(
+                &at,
+                "the fallback is an SVG itself",
+                Some("use a PNG or JPEG"),
+            );
+            return None;
+        }
+        let aspect = |i: kheru_ooxml::image::Info| f64::from(i.width) / f64::from(i.height);
+        if (aspect(other) / aspect(info) - 1.0).abs() > 0.03 {
+            self.warn(
+                &at,
+                "the fallback has other proportions than the SVG and will be distorted",
+                None,
+            );
+        }
         Some(index)
     }
 
@@ -254,6 +290,7 @@ impl Builder<'_> {
         let Some(index) = self.load(&e.src, &format!("{path}/src")) else {
             return;
         };
+        let fallback = self.load_fallback(index, e.fallback.as_deref(), path);
         let info = self.media[index].info;
         let aspect = f64::from(info.width) / f64::from(info.height);
         let s = self.scale();
@@ -298,7 +335,10 @@ impl Builder<'_> {
         }
         // A bitmap shown much larger than it is looks blurred.
         let shown_px = area.w * (1.0 - crop[0] - crop[2]).max(0.01);
-        if f64::from(info.width) / (area.w / 72.0) < 60.0 && shown_px > 0.0 {
+        if info.format != Format::Svg
+            && f64::from(info.width) / (area.w / 72.0) < 60.0
+            && shown_px > 0.0
+        {
             self.warn(
                 path,
                 format!(
@@ -321,6 +361,7 @@ impl Builder<'_> {
             area,
             ShapeKind::Picture(PictureShape {
                 media: index,
+                fallback,
                 crop,
                 mask: e.mask,
                 opacity,

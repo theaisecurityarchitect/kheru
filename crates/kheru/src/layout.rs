@@ -2784,10 +2784,12 @@ impl<'a> Builder<'a> {
         let comments = self.comments_of(&slide.comments, 0, &format!("{path}/comments"));
 
         let background = slide.background.as_ref().map(fill_of);
-        let background_picture = slide
-            .background_picture
-            .as_ref()
-            .and_then(|src| self.load(src, &format!("{path}/background_picture")));
+        let background_picture = slide.background_picture.as_ref().and_then(|src| {
+            let at = format!("{path}/background_picture");
+            let media = self.load(src, &at)?;
+            self.load_fallback(media, None, &at);
+            Some(media)
+        });
         if let Some(name) = &slide.section
             && (name.trim().is_empty() || name.len() > 255)
         {

@@ -457,7 +457,8 @@ pub struct Gradient {
 /// A picture used as a fill.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PictureFill {
-    /// The relationship to the picture part.
+    /// The relationship to the picture part. Empty for an SVG without a
+    /// bitmap beside it.
     pub rel_id: String,
     /// The relationship to an SVG version of the picture, shown by
     /// applications that can; `rel_id` is then the fallback.
@@ -474,7 +475,10 @@ impl PictureFill {
     /// `a:blipFill`, `p:blipFill` or `pic:blipFill`.
     pub fn write(&self, w: &mut XmlWriter, tag: &str) {
         w.start(tag);
-        w.start("a:blip").attr("r:embed", &self.rel_id);
+        w.start("a:blip");
+        if !self.rel_id.is_empty() {
+            w.attr("r:embed", &self.rel_id);
+        }
         if let Some(a) = self.alpha {
             w.start("a:alphaModFix").attr("amt", a.min(100_000)).end();
         }

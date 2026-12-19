@@ -2,7 +2,7 @@
 //! without decoding the picture.
 
 use crate::error::{Error, Limits, Result};
-use crate::xml;
+use crate::svg;
 
 /// A picture format that Office applications show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,66 +167,6 @@ fn jpeg(b: &[u8]) -> Option<Info> {
     None
 }
 
-/// A length of an SVG attribute in CSS pixels. Percentages and unknown
-/// units give `None`.
-fn svg_length(s: &str) -> Option<f64> {
-    let s = s.trim();
-    let split = s
-        .find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E')))
-        .unwrap_or(s.len());
-    let (mut num, mut unit) = s.split_at(split);
-    if num.ends_with(['e', 'E']) {
-        num = &s[..split - 1];
-        unit = &s[split - 1..];
-    }
-    let n: f64 = num.parse().ok()?;
-    let px = match unit.trim() {
-        "" | "px" => n,
-        "pt" => n * 96.0 / 72.0,
-        "pc" => n * 16.0,
-        "mm" => n * 96.0 / 25.4,
-        "cm" => n * 96.0 / 2.54,
-        "in" => n * 96.0,
-        "em" => n * 16.0,
-        "ex" => n * 8.0,
-        _ => return None,
-    };
-    (px.is_finite() && px > 0.0).then_some(px)
-}
-
-fn svg(b: &[u8], limits: &Limits) -> Option<Info> {
-    let root = xml::parse(b, limits).ok()?;
-    if !root.is("http://www.w3.org/2000/svg", "svg") {
-        return None;
-    }
-    let view: Option<(f64, f64)> = root.attr("viewBox").and_then(|v| {
-        let n: Vec<f64> = v
-            .split([' ', ',', '\t', '\n'])
-            .filter(|p| !p.is_empty())
-            .map(|p| p.parse().ok())
-            .collect::<Option<_>>()?;
-        (n.len() == 4 && n[2] > 0.0 && n[3] > 0.0 && n[2].is_finite() && n[3].is_finite())
-            .then(|| (n[2], n[3]))
-    });
-    let w = root.attr("width").and_then(svg_length);
-    let h = root.attr("height").and_then(svg_length);
-    let (width, height) = match (w, h, view) {
-        (Some(w), Some(h), _) => (w, h),
-        (Some(w), None, Some((vw, vh))) => (w, w * vh / vw),
-        (None, Some(h), Some((vw, vh))) => (h * vw / vh, h),
-        (None, None, Some(v)) => v,
-        // The size browsers give an SVG that states none.
-        _ => (300.0, 150.0),
-    };
-    let px = |v: f64| v.round().clamp(1.0, f64::from(u32::MAX)) as u32;
-    Some(Info {
-        format: Format::Svg,
-        width: px(width),
-        height: px(height),
-        dpi: None,
-    })
-}
-
 /// Recognises a picture by its content, never by a file name.
 ///
 /// Returns an error if the bytes are none of the supported formats, if the
@@ -258,7 +198,14 @@ pub fn sniff(data: &[u8], max_side: u32, limits: &Limits) -> Result<Info> {
         let looks_like_xml = head.iter().find(|c| !c.is_ascii_whitespace()) == Some(&b'<')
             || head.starts_with(&[0xEF, 0xBB, 0xBF]);
         if looks_like_xml {
-            svg(data, limits)
+            let (w, h) = svg::check(data, limits)?;
+            let px = |v: f64| v.round().clamp(1.0, f64::from(u32::MAX)) as u32;
+            Some(Info {
+                format: Format::Svg,
+                width: px(w),
+                height: px(h),
+                dpi: None,
+            })
         } else {
             return Err(Error::Invalid(
                 "the picture is not PNG, JPEG, GIF, BMP or SVG".into(),

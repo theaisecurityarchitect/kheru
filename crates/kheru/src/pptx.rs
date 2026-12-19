@@ -3,6 +3,7 @@
 use kheru_ooxml::color::{Color, SchemeColor};
 use kheru_ooxml::docprops::{CoreProps, app_xml};
 use kheru_ooxml::drawing::{Effects, Fill, Geometry, Line, PictureFill, ShapeProps, Transform};
+use kheru_ooxml::image::Format;
 use kheru_ooxml::opc::{Package, ROOT};
 use kheru_ooxml::table as dml_table;
 use kheru_ooxml::text as dml;
@@ -467,6 +468,29 @@ impl Writer<'_> {
         Ok(name)
     }
 
+    /// The relationships of a part to a picture: to the picture every program
+    /// shows, empty if there is none, and to an SVG.
+    fn picture_rels(
+        &mut self,
+        part: &str,
+        media: usize,
+        fallback: Option<usize>,
+    ) -> Result<(String, Option<String>), Error> {
+        let name = self.media_part(media)?;
+        let rel = self.pkg.relate(part, ns::rel::IMAGE, &name);
+        if self.scene.media[media].info.format != Format::Svg {
+            return Ok((rel, None));
+        }
+        let bitmap = match fallback {
+            Some(index) => {
+                let name = self.media_part(index)?;
+                self.pkg.relate(part, ns::rel::IMAGE, &name)
+            }
+            None => String::new(),
+        };
+        Ok((bitmap, Some(rel)))
+    }
+
     fn body(&mut self, text: &Text, part: &str) -> dml::TextBody {
         let pkg = &mut self.pkg;
         let slide_parts = &self.slide_parts;
@@ -608,8 +632,7 @@ impl Writer<'_> {
         id: u32,
         part: &str,
     ) -> Result<(), Error> {
-        let media = self.media_part(p.media)?;
-        let rel = self.pkg.relate(part, ns::rel::IMAGE, &media);
+        let (rel_id, svg_rel_id) = self.picture_rels(part, p.media, p.fallback)?;
         w.start("p:pic");
         w.start("p:nvPicPr");
         self.c_nv_pr(w, shape, id, part);
@@ -623,8 +646,8 @@ impl Writer<'_> {
         w.end();
         w.end();
         PictureFill {
-            rel_id: rel,
-            svg_rel_id: None,
+            rel_id,
+            svg_rel_id,
             crop: p
                 .crop
                 .map(|c| (c.clamp(0.0, 0.99) * 100_000.0).round() as i32),
@@ -1044,8 +1067,7 @@ impl Writer<'_> {
         }
         w.start("p:cSld");
         if let Some(media) = slide.background_picture {
-            let name = self.media_part(media)?;
-            let rel = self.pkg.relate(&part, ns::rel::IMAGE, &name);
+            let (rel_id, svg_rel_id) = self.picture_rels(&part, media, None)?;
             let info = self.scene.media[media].info;
             let size = self.scene.design.size;
             let (aspect, frame) = (
@@ -1062,8 +1084,8 @@ impl Writer<'_> {
             write_background(
                 &mut w,
                 &Fill::Picture(PictureFill {
-                    rel_id: rel,
-                    svg_rel_id: None,
+                    rel_id,
+                    svg_rel_id,
                     crop,
                     alpha: None,
                 }),

@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use kheru_ooxml::image::Format;
 use kheru_ooxml::ns;
 use kheru_ooxml::xml::{Attr, Element, Node};
 
@@ -686,12 +687,21 @@ fn set_placeholder(
     result
 }
 
+/// The relationships of the picture that takes the place of another.
+#[derive(Clone, Copy)]
+struct NewBlip<'a> {
+    /// The bitmap every program shows.
+    bitmap: Option<&'a str>,
+    /// An SVG.
+    svg: Option<&'a str>,
+}
+
 /// Puts another picture into a picture shape. The shape keeps its place
 /// and size; the picture is cut at the sides so that it is not distorted.
 /// The description of the old picture goes; `alt` is the new one.
 fn set_picture(
     shape: &mut Element,
-    rel: &str,
+    new: NewBlip,
     aspect: f64,
     alt: Option<&str>,
     bound: Bound,
@@ -757,11 +767,32 @@ fn set_picture(
             value: ns::R.into(),
         });
     }
-    blip.attrs.push(Attr {
+    let embed = |rel: &str| Attr {
         name: format!("{r}:embed"),
         ns: Some(std::sync::Arc::from(ns::R)),
         value: rel.to_owned(),
-    });
+    };
+    blip.attrs.extend(new.bitmap.map(embed));
+    if let Some(svg) = new.svg {
+        // The names carry their own prefixes, whatever the file calls them.
+        let plain = |name: &str, value: &str| Attr {
+            name: name.into(),
+            ns: None,
+            value: value.into(),
+        };
+        let mut drawing = Element::new("asvg:svgBlip", ns::ASVG);
+        drawing.attrs.push(plain("xmlns:asvg", ns::ASVG));
+        drawing.attrs.push(embed(svg));
+        let mut ext = Element::new("a:ext", ns::A);
+        ext.attrs.push(plain("xmlns:a", ns::A));
+        ext.attrs
+            .push(plain("uri", "{96DAC541-7B7A-43D3-8B79-37D633B846F1}"));
+        ext.children.push(Node::Element(drawing));
+        let mut list = Element::new("a:extLst", ns::A);
+        list.attrs.push(plain("xmlns:a", ns::A));
+        list.children.push(Node::Element(ext));
+        blip.children.push(Node::Element(list));
+    }
     fill.children.retain(|n| match n {
         Node::Element(e) => !e.is(ns::A, "srcRect"),
         Node::Text(_) => true,
@@ -1359,6 +1390,7 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
                 let Some(media) = b.load(&picture.src, &at) else {
                     continue;
                 };
+                let fallback = b.load_fallback(media, picture.fallback.as_deref(), &at);
                 let info = b.media[media].info;
                 let (mut there, mut pictures) = (false, 0usize);
                 if let Some(tree) = tree(&mut root) {
@@ -1389,23 +1421,40 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
                 // The picture becomes a part of the file once, however many
                 // shapes show it, and the slide points to it.
                 let package = &mut file.package;
-                let stored_part = match stored.get(&media) {
-                    Some(name) => name.clone(),
-                    None => {
-                        let name = package.free_name(
-                            "/ppt/media/image",
-                            &format!(".{}", info.format.extension()),
-                        );
-                        let data = b.media[media].data.clone();
-                        if let Err(e) = package.put(&name, info.format.content_type(), data) {
-                            b.error(&at, e.to_string(), None);
-                            continue;
+                let mut rels = Vec::new();
+                for index in [Some(media), fallback].into_iter().flatten() {
+                    let stored_part = match stored.get(&index) {
+                        Some(name) => name.clone(),
+                        None => {
+                            let format = b.media[index].info.format;
+                            let name = package
+                                .free_name("/ppt/media/image", &format!(".{}", format.extension()));
+                            let data = b.media[index].data.clone();
+                            if let Err(e) = package.put(&name, format.content_type(), data) {
+                                b.error(&at, e.to_string(), None);
+                                break;
+                            }
+                            stored.insert(index, name.clone());
+                            name
                         }
-                        stored.insert(media, name.clone());
-                        name
-                    }
+                    };
+                    rels.push(package.relate(part, ns::rel::IMAGE, &stored_part));
+                }
+                let new = match &rels[..] {
+                    [one] if fallback.is_none() && info.format != Format::Svg => NewBlip {
+                        bitmap: Some(one),
+                        svg: None,
+                    },
+                    [svg] if fallback.is_none() => NewBlip {
+                        bitmap: None,
+                        svg: Some(svg),
+                    },
+                    [svg, bitmap] => NewBlip {
+                        bitmap: Some(bitmap),
+                        svg: Some(svg),
+                    },
+                    _ => continue,
                 };
-                let rel = package.relate(part, ns::rel::IMAGE, &stored_part);
                 let aspect = f64::from(info.width) / f64::from(info.height.max(1));
                 let mut old: Vec<String> = Vec::new();
                 let mut shapes = 0usize;
@@ -1414,7 +1463,7 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
                         if shape_name(shape) == Some(name.as_str())
                             && shape.is(ns::P, "pic")
                             && let Ok(mut ids) =
-                                set_picture(shape, &rel, aspect, picture.alt.as_deref(), bound)
+                                set_picture(shape, new, aspect, picture.alt.as_deref(), bound)
                         {
                             old.append(&mut ids);
                             shapes += usize::from(!older);
@@ -1436,7 +1485,7 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
                 old.dedup();
                 let unused: BTreeSet<String> = old
                     .into_iter()
-                    .filter(|id| *id != rel && !uses_rel(&root, id, 0))
+                    .filter(|id| !rels.contains(id) && !uses_rel(&root, id, 0))
                     .collect();
                 if !unused.is_empty() {
                     package.rels_mut(part).retain(|r| !unused.contains(&r.id));

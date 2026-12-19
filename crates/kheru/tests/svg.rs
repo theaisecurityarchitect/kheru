@@ -1,0 +1,132 @@
+//! SVG pictures, with and without a bitmap beside them.
+
+mod common;
+use common::{sound, text};
+use kheru::{Assets, Limits, Output, Problem, check, render};
+
+const PLANT: &[u8] = include_bytes!("../../../examples/plant.svg");
+
+fn assets() -> Assets {
+    let mut a = Assets::new();
+    a.insert("plant.svg".into(), PLANT.to_vec());
+    a.insert(
+        "plant.png".into(),
+        kheru_ooxml::image::solid_png(1600, 1000, [1, 2, 3, 255]),
+    );
+    a.insert(
+        "square.png".into(),
+        kheru_ooxml::image::solid_png(800, 800, [1, 2, 3, 255]),
+    );
+    a.insert(
+        "bad.svg".into(),
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><script/></svg>"#.to_vec(),
+    );
+    a
+}
+
+fn make(json: &str, assets: &Assets) -> Output {
+    render(json.as_bytes(), assets, &Limits::default()).unwrap_or_else(|f| panic!("{f}"))
+}
+
+fn problems(json: &str) -> Vec<Problem> {
+    check(json.as_bytes(), &assets(), &Limits::default())
+        .err()
+        .map(|f| f.problems)
+        .unwrap_or_default()
+}
+
+fn picture(fields: &str) -> String {
+    format!(
+        r#"{{"kheru": 1, "slides": [{{"layout": "title_only", "title": "T", "elements": [
+        {{"type": "picture", "name": "P", "alt": "A", "x": 60, "y": 140, "width": 320, "height": 200, {fields}}}]}}]}}"#
+    )
+}
+
+#[test]
+fn an_svg_goes_in_with_its_bitmap() {
+    let out = make(
+        &picture(r#""src": "plant.svg", "fallback": "plant.png""#),
+        &assets(),
+    );
+    assert_eq!(out.warnings, Vec::new());
+    let pkg = sound(&out.pptx);
+    let slide = text(&pkg, "/ppt/slides/slide1.xml");
+    let target = |marker: &str| {
+        let rest = &slide[slide.find(marker).unwrap() + marker.len()..];
+        pkg.target("/ppt/slides/slide1.xml", &rest[..rest.find('"').unwrap()])
+            .unwrap()
+    };
+    assert!(target(r#"<a:blip r:embed=""#).ends_with(".png"));
+    let svg = target(
+        r#"<asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed=""#,
+    );
+    // The bytes are those that were handed over.
+    assert_eq!(pkg.get(&svg).unwrap().data, PLANT);
+    assert_eq!(pkg.get(&svg).unwrap().content_type, "image/svg+xml");
+}
+
+#[test]
+fn an_svg_alone_is_shown_and_pointed_out() {
+    let out = make(&picture(r#""src": "plant.svg""#), &assets());
+    let slide = text(&sound(&out.pptx), "/ppt/slides/slide1.xml");
+    assert!(slide.contains("<a:blip><a:extLst>"), "{slide}");
+    assert_eq!(out.warnings.len(), 1, "{:?}", out.warnings);
+    assert!(out.warnings[0].message.contains("cannot show SVG"));
+    let out = make(
+        r#"{"kheru": 1, "slides": [{"title": "T", "background_picture": "plant.svg", "bullets": ["a"]}]}"#,
+        &assets(),
+    );
+    let slide = text(&sound(&out.pptx), "/ppt/slides/slide1.xml");
+    assert!(slide.find("asvg:svgBlip").unwrap() < slide.find("<p:spTree>").unwrap());
+    assert_eq!(out.warnings.len(), 1);
+}
+
+#[test]
+fn a_fallback_has_to_be_one() {
+    for (fields, path) in [
+        (r#""src": "bad.svg""#, "src"),
+        (r#""src": "plant.svg", "fallback": "plant.svg""#, "fallback"),
+        (r#""src": "plant.png", "fallback": "plant.png""#, "fallback"),
+        (r#""src": "plant.svg", "fallback": "no.png""#, "fallback"),
+    ] {
+        let found = problems(&picture(fields));
+        assert_eq!(found.len(), 1, "{fields}: {found:?}");
+        assert_eq!(found[0].path, format!("/slides/0/elements/0/{path}"));
+    }
+    let out = make(
+        &picture(r#""src": "plant.svg", "fallback": "square.png""#),
+        &assets(),
+    );
+    assert!(out.warnings[0].message.contains("proportions"));
+}
+
+#[test]
+fn an_svg_takes_the_place_of_a_picture_in_a_file_and_leaves_again() {
+    let mut files = assets();
+    let first = make(&picture(r#""src": "plant.png""#), &files).pptx;
+    files.insert("deck.pptx".into(), first);
+    let edit = |picture: &str| {
+        format!(
+            r#"{{"kheru": 1, "edit": "deck.pptx", "changes": [{{"slide": 1, "pictures": {{"P": {picture}}}}}]}}"#
+        )
+    };
+    let alone = make(&edit(r#"{"src": "plant.svg", "alt": "B"}"#), &files);
+    let slide = text(&sound(&alone.pptx), "/ppt/slides/slide1.xml");
+    assert!(slide.contains("asvg:svgBlip"), "{slide}");
+    assert_eq!(alone.warnings.len(), 1);
+
+    let both = make(
+        &edit(r#"{"src": "plant.svg", "fallback": "square.png", "alt": "B"}"#),
+        &files,
+    );
+    let pkg = sound(&both.pptx);
+    let slide = text(&pkg, "/ppt/slides/slide1.xml");
+    assert!(slide.contains("asvg:svgBlip") && slide.contains("<a:blip r:embed="));
+    // Back to a bitmap: nothing of the drawing stays behind.
+    files.insert("deck.pptx".into(), both.pptx);
+    let back = make(&edit(r#"{"src": "plant.png", "alt": "C"}"#), &files);
+    let pkg = sound(&back.pptx);
+    let slide = text(&pkg, "/ppt/slides/slide1.xml");
+    assert!(!slide.contains("svgBlip"), "{slide}");
+    assert!(!pkg.names().any(|n| n.ends_with(".svg")));
+}

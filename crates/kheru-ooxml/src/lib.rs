@@ -14,6 +14,7 @@ pub mod error;
 pub mod image;
 pub mod ns;
 pub mod opc;
+pub mod svg;
 pub mod table;
 pub mod text;
 pub mod theme;

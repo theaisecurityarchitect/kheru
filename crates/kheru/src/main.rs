@@ -111,7 +111,7 @@ fn wanted(value: &serde_json::Value, depth: usize, out: &mut Vec<String>) {
                     serde_json::Value::String(s)
                         if matches!(
                             key.as_str(),
-                            "src" | "background_picture" | "template" | "edit"
+                            "src" | "fallback" | "background_picture" | "template" | "edit"
                         ) =>
                     {
                         if !s.starts_with("data:") {
