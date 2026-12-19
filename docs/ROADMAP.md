@@ -11,6 +11,9 @@ brackets say how far an open item is.
 - [ ] Limits for input size, depth, counts, pictures and time; hostile input tests and fuzzing
       (done: limits for size, depth, counts, pictures, charts, the written file and time, each with a test that reaches it; tests that damage the examples and a template at random; two independent reviews, the second of reading and changing foreign files, whose findings are fixed and tested (`tests/foreign.rs`); a threat model with a test for each control (`THREAT-MODEL.md`, `tests/threats.rs`). Open: fuzzing with a fuzzer)
 - [x] The same input gives the same bytes
+- [x] Help for models that write the JSON: the schema and an example of one part, messages that name what there is
+- [ ] Tried with a small model
+      (done: nine tasks in plain words with fixed checks and one way to solve each, `evals/`. Open: letting a model do them)
 - [ ] Files open without a repair message in PowerPoint, LibreOffice and Keynote
       (done: the examples open in PowerPoint for Mac, checked by hand with `tools/powerpoint.sh`. Open: LibreOffice, which is not installed here; Keynote, which did not answer to a script on its first start and has to be started once by hand; a check that runs by itself)
 - [x] Crate `kheru-ooxml`, shared with Hieratic: ZIP container, relationships, content types, themes, drawings, charts

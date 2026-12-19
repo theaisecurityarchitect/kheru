@@ -1,0 +1,10 @@
+{
+  "kheru": 1,
+  "slides": [
+    {"title": "Sales have doubled within a year",
+     "content": {"type": "chart", "kind": "line", "categories": ["Q1", "Q2", "Q3", "Q4"],
+      "series": [{"name": "Machines", "values": [10, 13, 17, 20]}],
+      "y_axis": {"title": "Machines sold"}},
+     "source": "Source: own sales, 2026"}
+  ]
+}

@@ -237,7 +237,7 @@ pub fn suggest(word: &str, options: &[&str]) -> Option<String> {
     if let Some(c) = closest(word, options.iter().copied()) {
         return Some(format!("did you mean \"{c}\"?"));
     }
-    (!options.is_empty() && options.len() <= 24).then(|| format!("one of: {}", options.join(", ")))
+    (!options.is_empty() && options.len() <= 40).then(|| format!("one of: {}", options.join(", ")))
 }
 
 /// Named schemas collected while describing the model.
@@ -502,7 +502,10 @@ pub fn decode_map<T: Object>(map: &Map<String, Value>, cx: &mut Cx, skip: &[&str
             cx.key(given, |cx| {
                 cx.error(
                     format!("\"{given}\" is not a property of {}", article(T::NAME)),
-                    suggest(k, &keys),
+                    suggest(k, &keys).or_else(|| {
+                        crate::guide::part_of(T::NAME)
+                            .map(|part| format!("see \"kheru schema {part}\""))
+                    }),
                 );
             });
         }
@@ -528,6 +531,11 @@ fn article(name: &str) -> String {
 
 /// `TextBox` as "text box".
 fn spaced(name: &str) -> String {
+    // Types that are told apart within the code have the same name outside.
+    let name = ["El", "Parts", "Spec"]
+        .iter()
+        .find_map(|end| name.strip_suffix(end))
+        .unwrap_or(name);
     let mut out = String::new();
     for c in name.chars() {
         if c.is_uppercase() && !out.is_empty() {

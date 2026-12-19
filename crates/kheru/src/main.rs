@@ -1,5 +1,5 @@
 //! The command line: `kheru render`, `kheru check`, `kheru expand`,
-//! `kheru view`, `kheru schema`.
+//! `kheru view`, `kheru schema`, `kheru example`.
 
 use std::cell::RefCell;
 use std::fs;
@@ -18,7 +18,8 @@ Usage:
   kheru view   <in.pptx> -o <out.png> [--slides 1,3-5] [--width <pixels>] [--sheet <columns>] [--password-file <file>]
   kheru check  <in.json> [--data <data.json>] [--assets <dir>] [--password-file <file>] [--strict]
   kheru expand <in.json> [--data <data.json>]
-  kheru schema
+  kheru schema [<part>]
+  kheru example <part>
 
 <in.json> may be - to read from standard input. Pictures, the template and
 the file to change that are named in the JSON are looked up in --assets, or next to the JSON file; with
@@ -31,6 +32,10 @@ render encrypts the presentation with it, and a template or a file to change
 that is encrypted is opened with it. A problem found while filling names its place in the document
 as written, any other its place in the filled document. --strict
 treats warnings as errors. An output never replaces a file that was read.
+
+schema prints the JSON Schema of the format; that of one part, such as
+slide, chart or table, is much shorter. example prints a small document
+that shows the part. Without a name, example lists the parts.
 
 With an output that ends in .png, render draws the slides as pictures; view
 does the same with a presentation that is there already. Several slides
@@ -465,15 +470,39 @@ fn run() -> Result<bool, String> {
         "view" => &["-o", "--password-file"],
         "check" => &["--assets", "--data", "--password-file", "--strict"],
         "expand" => &["--data"],
-        "schema" => &[],
+        "schema" | "example" => &[],
         _ => &["-o", "--assets", "--data", "--password-file", "--strict"],
     };
     if let Some((name, _)) = given.iter().find(|(n, on)| *on && !taken.contains(n)) {
         return Err(format!("{} takes no {name}", args.command));
     }
     match args.command.as_str() {
-        "schema" => {
-            let text = serde_json::to_string_pretty(&kheru::schema()).map_err(|e| e.to_string())?;
+        "schema" | "example" => {
+            let text = match args.input.as_deref() {
+                // For programs, which do not mind the length.
+                None if args.command == "schema" => {
+                    eprintln!(
+                        "note: this is all of it; \"kheru schema slide\" and the like print one part"
+                    );
+                    kheru::schema().to_string()
+                }
+                None => kheru::guide::NAMES.join("\n"),
+                Some(name) => {
+                    let found = if args.command == "schema" {
+                        kheru::guide::schema_of(name).map(|s| s.to_string())
+                    } else {
+                        kheru::guide::example(name).map(|e| e.trim_end().to_owned())
+                    };
+                    found.ok_or_else(|| {
+                        if name == "data" {
+                            "data has no schema, as it may be anything; see \"kheru example data\""
+                                .into()
+                        } else {
+                            one_line(&kheru::guide::unknown(name))
+                        }
+                    })?
+                }
+            };
             // A closed pipe, as in "kheru schema | head", is not a failure.
             let _ = writeln!(std::io::stdout().lock(), "{text}");
             Ok(true)
@@ -643,7 +672,7 @@ fn main() -> ExitCode {
         Err(message) => {
             let _ = writeln!(
                 std::io::stderr().lock(),
-                "kheru: {}\n\n{USAGE}",
+                "kheru: {} (\"kheru help\" tells how it is used)",
                 one_line(&message)
             );
             ExitCode::from(2)

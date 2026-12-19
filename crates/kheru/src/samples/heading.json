@@ -1,0 +1,7 @@
+{
+  "kheru": 1,
+  "slides": [
+    {"title": "The plan has two parts",
+     "content": [{"type": "heading", "text": "Until June"}, "We build the hall.", {"type": "heading", "text": "After June"}, "We move in the machines."]}
+  ]
+}

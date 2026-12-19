@@ -1,0 +1,11 @@
+{
+  "kheru": 1,
+  "slides": [
+    {"title": "The north sells most",
+     "content": {"type": "table", "columns": [2, 1, 1], "column_align": ["left", "right", "right"],
+      "header": [["Region", "2025", "2026"]],
+      "rows": [["North", "900", "1200"], ["South", "700", "800"]],
+      "footer": [["Together", "1600", "2000"]]},
+     "source": "Source: own sales, 2026"}
+  ]
+}

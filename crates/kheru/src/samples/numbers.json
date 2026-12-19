@@ -1,0 +1,9 @@
+{
+  "kheru": 1,
+  "slides": [
+    {"title": "All three numbers are better than planned",
+     "content": {"type": "numbers", "items": [
+       {"value": "31", "label": "plants", "detail": "12 a year ago", "trend": "up", "state": "good"},
+       {"value": "38 %", "label": "margin"}, {"value": "0", "label": "accidents"}]}}
+  ]
+}

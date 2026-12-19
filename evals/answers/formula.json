@@ -1,0 +1,10 @@
+{
+  "kheru": 1,
+  "slides": [
+    {"title": "More samples make the error smaller",
+     "content": [
+       {"type": "equation", "tex": "s_{\\bar{x}} = \\frac{s}{\\sqrt{n}}", "alt": "The standard error is s divided by the square root of n"},
+       {"type": "text", "content": {"type": "list", "items": ["Four times the samples halve the error", "The spread of the values stays"]},
+        "animate": {"effect": "fade", "by": "paragraph"}}]}
+  ]
+}

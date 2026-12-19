@@ -1,0 +1,9 @@
+{
+  "kheru": 1,
+  "data": {"sites": [{"name": "Berlin", "people": 120}, {"name": "Madrid", "people": 80}, {"name": "Oslo", "people": 45}]},
+  "slides": [
+    {"layout": "title", "title": "Our three sites"},
+    {"type": "each", "in": "sites", "as": "s", "content": [
+      {"title": "{{ s.people }} people work in {{ s.name }}", "numbers": [{"value": "{{ s.people }}", "label": "people"}]}]}
+  ]
+}

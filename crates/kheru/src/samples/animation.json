@@ -1,0 +1,8 @@
+{
+  "kheru": 1,
+  "slides": [
+    {"title": "The steps appear one after another",
+     "content": {"type": "text", "content": {"type": "list", "items": ["Plan", "Build", "Test"]},
+                 "animate": {"effect": "fade", "by": "paragraph"}}}
+  ]
+}

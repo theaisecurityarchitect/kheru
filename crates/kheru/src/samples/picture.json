@@ -1,0 +1,7 @@
+{
+  "kheru": 1,
+  "slides": [
+    {"title": "The new hall is as high as a house",
+     "content": {"type": "picture", "src": "hall.jpg", "alt": "The new hall from outside", "caption": "The hall in June"}}
+  ]
+}

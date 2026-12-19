@@ -1,0 +1,10 @@
+{
+  "kheru": 1,
+  "slides": [
+    {"title": "Customers get three things from us",
+     "content": {"type": "cards", "items": [
+       {"icon": "gauge", "title": "Measure", "text": "In one day"},
+       {"icon": "calculator", "title": "Plan", "text": "With a fixed price"},
+       {"icon": "truck", "title": "Deliver", "text": "Within six weeks"}]}}
+  ]
+}

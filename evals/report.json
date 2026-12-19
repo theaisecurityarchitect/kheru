@@ -1,0 +1,8 @@
+{
+  "kheru": 1,
+  "theme": "paper",
+  "slides": [
+    {"layout": "title", "title": "Report 2025", "subtitle": "Everything we did in 2025"},
+    {"title": "We built two plants in 2025", "bullets": ["Ulm in March 2025", "Graz in October"], "notes": "The year 2025 was a good one."}
+  ]
+}

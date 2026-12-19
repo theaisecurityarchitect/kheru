@@ -2,6 +2,9 @@
 
 A presentation is one JSON object. This page says what it may hold; the
 JSON Schema (`kheru schema`) says the same for machines, field by field.
+That of all parts together is long. `kheru schema slide` prints that of one
+part, `kheru example slide` a small document that shows it, and
+`kheru example` the names of all parts.
 
 Words that mean the same as in Medu, the sibling project for typeset
 documents, are spelled the same: `type`, `text`, `content`, `items`, `size`,

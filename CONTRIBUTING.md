@@ -18,4 +18,7 @@ cargo deny check
 - A new way in or out gets a line in `docs/THREAT-MODEL.md`, with its test.
 - Code adapted from another project keeps its licence notice and is listed in
   `NOTICE`.
+- A new element gets an example in `crates/kheru/src/samples`.
+- `evals/tasks.json` holds tasks for a model that writes presentations;
+  `cargo run --example evals -- <directory>` looks at what it left there.
 - A roadmap item is ticked when it works, is tested and is documented.

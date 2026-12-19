@@ -25,6 +25,7 @@ mod draw;
 pub mod edit;
 mod equation;
 pub mod fill;
+pub mod guide;
 mod highlight;
 mod icons;
 pub mod layout;

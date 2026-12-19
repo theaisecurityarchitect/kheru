@@ -1,0 +1,7 @@
+{
+  "kheru": 1,
+  "slides": [
+    {"title": "The board greets the new team",
+     "content": {"type": "audio", "src": "greeting.mp3", "alt": "The greeting of the board"}}
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "kheru": 1,
+  "theme": "paper",
+  "slides": [
+    {"title": "Costs stay below the plan", "chart": {"kind": "bar", "categories": ["Q1", "Q2"], "series": [{"name": "Plan", "values": [40, 45]}, {"name": "Spent", "values": [38, 44]}]}},
+    {"title": "Two steps are left", "content": {"type": "list", "items": ["Sign", "Build"]}}
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "kheru": 1,
+  "slides": [
+    {"title": "Two things are still open",
+     "content": {"type": "list", "items": ["The permit", "The contracts", {"type": "list", "items": ["Power", "Water"]}]}}
+  ]
+}

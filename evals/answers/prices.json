@@ -1,0 +1,8 @@
+{
+  "kheru": 1,
+  "slides": [
+    {"title": "Plus pays off for teams of more than five",
+     "table": {"header": [["", "Basic", "Plus"]],
+               "rows": [["Price per month", "10 €", "25 €"], ["Users", "5", "50"], ["Support", "by mail", "by phone"]]}}
+  ]
+}

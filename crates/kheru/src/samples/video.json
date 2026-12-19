@@ -1,0 +1,7 @@
+{
+  "kheru": 1,
+  "slides": [
+    {"title": "The line runs without people",
+     "content": {"type": "video", "src": "tour.mp4", "alt": "A walk along the line"}}
+  ]
+}

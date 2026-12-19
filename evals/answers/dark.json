@@ -1,0 +1,14 @@
+{
+  "kheru": 1, "theme": "midnight",
+  "slides": [
+    {"layout": "title", "title": "Heat pumps for factories", "subtitle": "Delivered in six weeks"},
+    {"title": "Factories burn gas because planning takes too long", "bullets": ["Planning takes nine months", "Most owners give up first"]},
+    {"title": "We deliver a finished module on a truck", "content": {"type": "cards", "items": [
+      {"icon": "gauge", "title": "Measure", "text": "In one day"},
+      {"icon": "calculator", "title": "Plan", "text": "At a fixed price"},
+      {"icon": "truck", "title": "Deliver", "text": "In six weeks"}]}},
+    {"title": "31 plants run today", "source": "Source: own figures",
+     "chart": {"kind": "column", "categories": ["2024", "2025", "2026"], "series": [{"name": "Plants", "values": [12, 20, 31]}], "labels": true}},
+    {"layout": "closing", "title": "Thank you", "subtitle": "hello@heat.example"}
+  ]
+}

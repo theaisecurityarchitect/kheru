@@ -1,0 +1,11 @@
+{
+  "kheru": 1,
+  "slides": [
+    {"title": "Planning is what takes the time",
+     "content": [
+       ["Planning takes ", {"type": "strong", "text": "nine months"}, ", see ",
+        {"type": "link", "to": "https://example.com", "text": "the study"}, "."],
+       ["Building takes ", {"type": "span", "text": "six weeks", "color": "accent2"}, "."]
+     ]}
+  ]
+}

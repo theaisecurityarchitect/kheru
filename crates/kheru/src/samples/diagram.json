@@ -1,0 +1,8 @@
+{
+  "kheru": 1,
+  "slides": [
+    {"title": "Every order is checked before it is packed",
+     "content": {"type": "diagram", "alt": "An order comes in and is checked; it is packed or bought",
+      "source": "flowchart LR\n A([Order]) --> B{In stock?}\n B -- yes --> C[Pack]\n B -- no --> D[Buy]"}}
+  ]
+}

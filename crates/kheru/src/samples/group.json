@@ -1,0 +1,12 @@
+{
+  "kheru": 1,
+  "slides": [
+    {"layout": "title_only",
+     "title": "The sign of the project is two circles",
+     "elements": [
+       {"type": "group", "name": "Sign", "alt": "Two circles that overlap", "elements": [
+         {"type": "shape", "shape": "circle", "name": "Left", "x": 330, "y": 190, "width": 180, "height": 180},
+         {"type": "shape", "shape": "circle", "name": "Right", "x": 450, "y": 190, "width": 180, "height": 180, "fill": {"base": "accent2", "opacity": 0.6}}]}
+     ]}
+  ]
+}

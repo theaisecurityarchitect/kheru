@@ -1,0 +1,12 @@
+{
+  "kheru": 1,
+  "slides": [
+    {"layout": "title_only",
+     "title": "The goods go from the hall to the shop",
+     "elements": [
+       {"type": "shape", "name": "Hall", "content": "Hall", "x": 120, "y": 220, "width": 200, "height": 90},
+       {"type": "shape", "name": "Shop", "content": "Shop", "x": 600, "y": 220, "width": 200, "height": 90},
+       {"type": "line", "from": "Hall", "to": "Shop", "end": "triangle"}
+     ]}
+  ]
+}

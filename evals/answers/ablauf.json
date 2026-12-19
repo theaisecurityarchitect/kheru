@@ -1,0 +1,7 @@
+{
+  "kheru": 1, "lang": "de-DE",
+  "slides": [
+    {"title": "Jede Bestellung wird vor dem Versand geprüft",
+     "diagram": "flowchart LR\n A[Bestellung] --> B[Prüfen] --> C[Versand]\n B -- etwas fehlt --> A"}
+  ]
+}

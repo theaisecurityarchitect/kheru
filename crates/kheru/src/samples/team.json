@@ -1,0 +1,10 @@
+{
+  "kheru": 1,
+  "slides": [
+    {"title": "Three people lead the project",
+     "content": {"type": "team", "items": [
+       {"name": "Mara Lind", "role": "Project lead"},
+       {"name": "Jon Weber", "role": "Building"},
+       {"name": "Ana Ruiz", "role": "Machines"}]}}
+  ]
+}

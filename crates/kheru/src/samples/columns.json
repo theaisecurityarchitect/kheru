@@ -1,0 +1,9 @@
+{
+  "kheru": 1,
+  "slides": [
+    {"title": "The new way saves two steps",
+     "content": {"type": "columns", "columns": [
+       [{"type": "heading", "text": "Before"}, {"type": "list", "items": ["Ask", "Wait", "Order", "Build"]}],
+       [{"type": "heading", "text": "Now"}, {"type": "list", "items": ["Order", "Build"]}]]}}
+  ]
+}

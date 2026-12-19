@@ -1,0 +1,12 @@
+{
+  "kheru": 1,
+  "slides": [
+    {"layout": "title", "title": "Atlas is built, only the permit is missing", "subtitle": "Status for the board"},
+    {"title": "Two of three goals are reached", "notes": "Thank the team before you talk about the permit.",
+     "content": {"type": "status", "items": [
+       {"label": "Hall", "text": "Built", "state": "done"},
+       {"label": "Machines", "text": "Running", "state": "done"},
+       {"label": "Permit", "text": "Two weeks late", "state": "warning"}]}},
+    {"title": "The board can speed up the permit", "bullets": ["Call the office this week", "Accept a start in two steps"]}
+  ]
+}

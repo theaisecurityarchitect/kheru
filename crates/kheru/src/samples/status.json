@@ -1,0 +1,9 @@
+{
+  "kheru": 1,
+  "slides": [
+    {"title": "Only the permit is late",
+     "content": {"type": "status", "items": [
+       {"label": "Building", "text": "On time", "state": "good"},
+       {"label": "Permit", "text": "Two weeks late", "state": "warning"}]}}
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "kheru": 1,
+  "slides": [
+    {"title": "The order of the steps is fixed",
+     "content": {"type": "enum", "items": ["Sign the contract", "Order the parts", "Build"]}}
+  ]
+}

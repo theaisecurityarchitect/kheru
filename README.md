@@ -43,7 +43,9 @@ Kheru is young. What works is ticked in the [roadmap](docs/ROADMAP.md).
 ```sh
 kheru render deck.json -o deck.pptx   # writes the file, prints warnings
 kheru check deck.json                 # only says what is wrong or does not fit
-kheru schema                          # the JSON Schema of the format
+kheru schema                          # the JSON Schema of the format, for programs
+kheru schema chart                    # of one part, short enough to be read
+kheru example chart                   # a small document that shows it; without a name: all parts
 ```
 
 A slide says what it is for and what it holds; where things go follows from

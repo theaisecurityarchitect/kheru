@@ -1,0 +1,10 @@
+{
+  "kheru": 1,
+  "slides": [
+    {"title": "The plant opens in September",
+     "content": {"type": "timeline", "items": [
+       {"when": "January", "title": "Permit", "state": "done"},
+       {"when": "March", "title": "Building", "state": "active"},
+       {"when": "September", "title": "Opening", "state": "planned"}]}}
+  ]
+}

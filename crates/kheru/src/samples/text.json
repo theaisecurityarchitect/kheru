@@ -1,0 +1,10 @@
+{
+  "kheru": 1,
+  "slides": [
+    {"layout": "title_only",
+     "title": "This plan is a draft",
+     "elements": [
+       {"type": "text", "name": "Stamp", "content": "Draft", "x": 660, "y": 180, "width": 200, "height": 50, "rotate": 8, "size": 28, "color": "accent2", "weight": "bold"}
+     ]}
+  ]
+}

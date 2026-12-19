@@ -1,0 +1,7 @@
+{
+  "kheru": 1,
+  "slides": [
+    {"title": "The error falls with the number of samples",
+     "content": {"type": "equation", "tex": "e = \\frac{s}{\\sqrt{n}}", "alt": "e equals s divided by the root of n"}}
+  ]
+}

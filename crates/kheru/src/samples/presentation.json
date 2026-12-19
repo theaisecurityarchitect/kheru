@@ -1,0 +1,20 @@
+{
+  "kheru": 1,
+  "lang": "en-GB",
+  "theme": "kheru",
+  "info": {"title": "Project Atlas", "author": ["Project office"]},
+  "footer": {"text": "Project Atlas", "number": true},
+  "slides": [
+    {"layout": "title", "title": "Project Atlas is on time", "subtitle": "Status in December"},
+    {"title": "Three of four goals are reached",
+     "bullets": ["The new hall is built", "The machines run", "The team is trained", "The permit is still missing"],
+     "takeaway": "We need the permit by the end of January.",
+     "notes": "Thank the team first."},
+    {"title": "Costs stay below the plan in every quarter",
+     "chart": {"kind": "column", "categories": ["Q1", "Q2", "Q3", "Q4"],
+               "series": [{"name": "Plan", "values": [40, 45, 50, 50]},
+                          {"name": "Spent", "values": [38, 44, 46, 49]}],
+               "y_axis": {"title": "Thousand euros"}},
+     "source": "Source: accounts of the project, 2026"}
+  ]
+}

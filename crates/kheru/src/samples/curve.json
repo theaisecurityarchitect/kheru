@@ -1,0 +1,11 @@
+{
+  "kheru": 1,
+  "slides": [
+    {"layout": "title_only",
+     "title": "Interest rises slowly and then fast",
+     "elements": [
+       {"type": "curve", "name": "Interest", "view": [100, 60], "path": "M0 60 C 60 60 80 40 100 0",
+        "x": 180, "y": 170, "width": 600, "height": 280, "stroke": {"paint": "accent1", "thickness": 4}}
+     ]}
+  ]
+}

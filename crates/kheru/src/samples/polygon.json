@@ -1,0 +1,10 @@
+{
+  "kheru": 1,
+  "slides": [
+    {"layout": "title_only",
+     "title": "Quality, time and cost pull against each other",
+     "elements": [
+       {"type": "polygon", "sides": 3, "name": "Triangle", "content": "Project", "x": 340, "y": 160, "width": 280, "height": 250}
+     ]}
+  ]
+}

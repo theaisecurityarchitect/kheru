@@ -1,0 +1,7 @@
+{
+  "kheru": 1,
+  "slides": [
+    {"title": "One line is enough to make a file",
+     "content": {"type": "code", "language": "sh", "text": "kheru render deck.json -o deck.pptx"}}
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "kheru": 1,
+  "slides": [
+    {"layout": "title_only",
+     "title": "Every order is checked first",
+     "elements": [
+       {"type": "shape", "shape": "rounded", "name": "Order", "content": "Order", "x": 120, "y": 220, "width": 200, "height": 90},
+       {"type": "shape", "shape": "diamond", "name": "Check", "content": "Check", "x": 560, "y": 200, "width": 220, "height": 130, "fill": "accent2"}
+     ]}
+  ]
+}

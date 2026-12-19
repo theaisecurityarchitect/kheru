@@ -1,0 +1,8 @@
+{
+  "kheru": 1, "lang": "de-DE",
+  "slides": [
+    {"title": "Nord liegt beim Umsatz vor Süd und West",
+     "chart": {"kind": "column", "categories": ["Nord", "Süd", "West"], "series": [{"name": "Umsatz", "values": [120, 95, 70]}],
+               "y_axis": {"title": "Millionen Euro"}, "labels": true}}
+  ]
+}

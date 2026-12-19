@@ -1,0 +1,11 @@
+{
+  "kheru": 1,
+  "data": {"regions": [{"name": "North", "sales": 1200}, {"name": "South", "sales": 800}]},
+  "let": {"total": "sum(regions.*.sales)"},
+  "slides": [
+    {"title": "We sold {{ total }} machines in all regions together",
+     "content": {"type": "list", "items": [
+       {"type": "each", "in": "regions", "as": "r", "content": ["{{ r.name }}: {{ r.sales }}"]}
+     ]}}
+  ]
+}
