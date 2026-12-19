@@ -218,3 +218,97 @@ fn a_photo_that_lies_on_its_side_is_noticed() {
     assert_eq!(out.warnings.len(), 1, "{:?}", out.warnings);
     assert_eq!(out.warnings[0].path, "/slides/0/background_picture");
 }
+
+/// The first slide with the pictures of `assets`, and the warnings.
+fn slide_with(slide: &Value, name: &str, data: Vec<u8>) -> (String, Vec<Problem>) {
+    let mut assets = assets();
+    assets.insert(name.into(), data);
+    let out = try_with(&json!({"slides": [slide]}), &assets).unwrap_or_else(|p| panic!("{p:?}"));
+    let xml = text(&sound(&out.pptx), "/ppt/slides/slide1.xml");
+    (xml, out.warnings)
+}
+
+#[test]
+fn the_worst_place_of_a_restless_picture_counts() {
+    // On average grey, but black and white from point to point.
+    let board = draw_png(640, 360, |x, y| {
+        let v = if (x / 2 + y / 2) % 2 == 0 { 255 } else { 0 };
+        [v, v, v, 255]
+    });
+    let drawing = br##"<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900"><rect width="1600" height="900" fill="#000"/></svg>"##;
+    for (name, data) in [("board.png", board), ("drawing.svg", drawing.to_vec())] {
+        for tone in ["light", "dark"] {
+            let of = |shade: f64| {
+                let s = json!({"title": "Short", "bullets": ["A point"], "tone": tone,
+                    "background_picture": {"src": name, "shade": shade}});
+                slide_with(&s, name, data.clone())
+                    .1
+                    .iter()
+                    .any(|w| w.message.contains("contrast"))
+            };
+            assert!(of(0.1), "{name} {tone}");
+            assert!(!of(1.0), "{name} {tone}");
+        }
+    }
+}
+
+#[test]
+fn a_drawing_behind_a_slide_gets_advice_that_fits() {
+    let drawing = br##"<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900"><rect width="1600" height="900" fill="#000"/></svg>"##;
+    let s = json!({"title": "Short", "background_picture": {"src": "drawing.svg"}});
+    let (_, warnings) = slide_with(&s, "drawing.svg", drawing.to_vec());
+    let hint = warnings
+        .iter()
+        .find(|w| w.message.contains("SVG"))
+        .and_then(|w| w.hint.as_deref())
+        .expect("a hint");
+    // There is no "fallback" here.
+    assert!(!hint.contains("fallback"), "{hint}");
+}
+
+#[test]
+fn the_veil_has_the_colour_that_was_given() {
+    let (xml, warnings) = slide(
+        &json!({"title": "Short", "bullets": ["A point"], "tone": "dark",
+        "background": "#203040", "background_picture": "light.png"}),
+    );
+    assert_eq!(warnings, Vec::new());
+    assert!(veil(&xml).unwrap().contains("203040"), "{xml}");
+}
+
+#[test]
+fn a_background_that_fights_the_tone_is_told() {
+    let of = |color: &str| {
+        slide(&json!({"title": "Short", "tone": "dark", "background": color}))
+            .1
+            .iter()
+            .any(|w| w.path == "/slides/0/tone")
+    };
+    assert!(of("#FFFFFF"));
+    assert!(!of("#101820"));
+}
+
+#[test]
+fn links_can_be_read_in_the_dark() {
+    let (xml, warnings) = slide(&json!({"title": "Short", "tone": "dark", "bullets": [
+        [{"type": "link", "to": "https://example.com", "text": "A link"}]]}));
+    assert_eq!(warnings, Vec::new());
+    assert!(!xml.contains("hlink=\"hlink\""), "{xml}");
+}
+
+#[test]
+fn text_across_a_gradient_is_checked_where_it_is_worst() {
+    // Black to white from left to right, or turned around with its shape.
+    let of = |rotate: f64, x: &str| {
+        slide(&json!({"layout": "blank", "title": "Words", "elements": [
+            {"type": "shape", "shape": "rectangle", "x": "0%", "y": "30%", "width": "100%", "height": "40%",
+             "rotate": rotate, "fill": {"kind": "linear", "angle": 0, "stops": ["#000000", "#FFFFFF"]}},
+            {"type": "text", "content": "Words", "color": "#FFFFFF",
+             "x": x, "y": "45%", "width": "12%", "height": "10%"}]}))
+        .1
+        .iter()
+        .any(|w| w.path == "/slides/0/elements/1" && w.message.contains("contrast"))
+    };
+    assert!(!of(0.0, "3%") && of(0.0, "85%"));
+    assert!(of(180.0, "3%") && !of(180.0, "85%"));
+}

@@ -438,6 +438,24 @@ impl Design {
         contrast(self.slot(SchemeColor::Bg1), self.slot(SchemeColor::Tx1)) >= 7.0
     }
 
+    /// The meanings of the colours, as a slide writes them.
+    pub(crate) fn map_element(&self) -> kheru_ooxml::Element {
+        use SchemeColor::{Accent, Bg1, Bg2, FolHlink, Hlink, Tx1, Tx2};
+        let mut map = kheru_ooxml::Element::new("overrideClrMapping", kheru_ooxml::ns::A);
+        let slots = [Bg1, Tx1, Bg2, Tx2, Hlink, FolHlink]
+            .into_iter()
+            .chain((1..=6).map(Accent));
+        for slot in slots {
+            let to = self.color_map.iter().find(|(from, _)| *from == slot);
+            map.attrs.push(kheru_ooxml::xml::Attr {
+                name: slot.name().to_owned(),
+                ns: None,
+                value: to.map_or(slot, |(_, to)| *to).name().to_owned(),
+            });
+        }
+        map
+    }
+
     /// Adds the design with light and dark turned around.
     pub(crate) fn with_turned(mut self) -> Self {
         use SchemeColor::{Bg1, Bg2, Dk1, Dk2, Lt1, Lt2, Tx1, Tx2};
@@ -464,6 +482,16 @@ impl Design {
                 _ => 2,
             }
         });
+        // Links are small text. Where no colour of the theme is seen well
+        // enough, they are told by their line alone.
+        let links = |own: SchemeColor| {
+            let seen = |c: &SchemeColor| contrast(self.theme.colors.get(*c), ground) >= 4.5;
+            let first = std::iter::once(own)
+                .chain(accents.iter().copied())
+                .find(seen);
+            first.unwrap_or_else(|| stands_for(Bg1, Lt1))
+        };
+        color_map.extend([SchemeColor::Hlink, SchemeColor::FolHlink].map(|c| (c, links(c))));
         color_map.extend((1..=6).map(SchemeColor::Accent).zip(accents));
         let on = self.rgb(&self.on_panel);
         let (mapped, others) = (

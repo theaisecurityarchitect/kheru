@@ -115,9 +115,13 @@ it is can be chosen; 0 leaves it out:
 "background_picture": {"src": "ridge.jpg", "shade": 0.6}
 ```
 
-The contrast of the text with what is really behind it, picture and veil, is
-checked as on any other slide. With a template this is left out where its
-layout draws over the picture. Footer and slide number do not show on such a
+The veil has the colour of the slide, or the one given as `background`. The
+contrast of the text with what is really behind it, picture and veil, is
+checked as on any other slide, at the darkest and the lightest places. A
+picture that Kheru cannot look into, such as an SVG or one of more than 40
+million points, counts as black and white everywhere. The logo and other
+decoration of a template do not show on such a slide, as they would lie
+under the veil; with `"shade": 0` they stay. Footer and slide number do not show on such a
 slide unless it says `"footer": true`, and a title slide goes without its
 coloured panel.
 
@@ -847,6 +851,8 @@ stands after `\\` or has a space behind it. `&` aligns several lines at a sign.
   Hand values over to a component, not a formula with texts of the data in
   it: nobody could tell any more which signs are notation, so that is an
   error. Numbers may be in it.
+- A text within an expression knows `\` as well, so there each backslash is
+  doubled once more: `{{ f | default:'\\\\frac{1}{2}' }}` in JSON.
 - A formula that would show nothing is a mistake. Structures stand in each
   other up to 30 deep.
 - PowerPoint draws the formula, so some things are its own choice: the size of

@@ -367,21 +367,23 @@ impl<'d, 'a> Page<'d, 'a> {
         deck: &'d Deck<'a>,
         layout: &str,
         color: Option<[u8; 3]>,
+        map: Option<&Element>,
         width: usize,
     ) -> Result<(Self, Vec<Mark>), String> {
         deck.part(layout)?;
-        let mut page = Self::start(deck, None, layout, Some(color), 0, width)?;
+        let mut page = Self::start(deck, None, layout, Some((color, map)), 0, width)?;
         let marks = page.watch.take().map(|w| w.marks).unwrap_or_default();
         Ok((page, marks))
     }
 
     /// Draws a slide, or its layout alone. `only` says the latter, and
-    /// which colour is behind it instead of its own background.
+    /// which colour is behind it instead of its own background, and what its
+    /// colours mean instead.
     fn start(
         deck: &'d Deck<'a>,
         own: Option<(&Rc<Element>, &str)>,
         layout_name: &str,
-        only: Option<Option<[u8; 3]>>,
+        only: Option<(Option<[u8; 3]>, Option<&Element>)>,
         index: usize,
         width: usize,
     ) -> Result<Self, String> {
@@ -403,7 +405,7 @@ impl<'d, 'a> Page<'d, 'a> {
                 .cloned()
         };
         let maps = [
-            slide.and_then(own_map),
+            (slide.and_then(own_map)).or_else(|| only.and_then(|o| o.1.cloned())),
             layout.as_ref().and_then(own_map),
             master
                 .as_ref()
@@ -445,7 +447,7 @@ impl<'d, 'a> Page<'d, 'a> {
             (layout.as_ref(), layout_name),
             (master.as_ref(), master_name.as_str()),
         ];
-        let plain = only.flatten();
+        let plain = only.and_then(|o| o.0);
         if let Some([r, g, b]) = plain {
             for p in page.canvas.data.as_chunks_mut::<4>().0 {
                 *p = [r, g, b, 255];

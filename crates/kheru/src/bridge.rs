@@ -81,9 +81,21 @@ fn signed(format: &str) -> String {
     }
     let (color, rest) = format.split_at(at);
     // The author may have written the sign already.
-    let bare = rest.trim_start_matches(['+', '-']);
-    if bare.len() < rest.len() {
-        return format!("{color}+{bare};{color}-{bare};{color}{bare}");
+    let digits = rest.find(['0', '#', '?']).unwrap_or(rest.len());
+    let before = &rest[..digits];
+    let sign = ["\"+\"", "\"-\"", "\\+", "\\-"]
+        .iter()
+        .find_map(|s| before.find(s).map(|i| (i, s.len())))
+        .or_else(|| {
+            let mut quoted = false;
+            before.char_indices().find_map(|(i, c)| {
+                quoted ^= c == '"';
+                (!quoted && matches!(c, '+' | '-')).then_some((i, 1))
+            })
+        });
+    if let Some((at, long)) = sign {
+        let (left, right) = (&rest[..at], &rest[at + long..]);
+        return format!("{color}{left}+{right};{color}{left}-{right};{color}{left}{right}");
     }
     format!("{color}+{rest};{color}-{rest};{format}")
 }

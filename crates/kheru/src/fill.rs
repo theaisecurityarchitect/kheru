@@ -271,7 +271,7 @@ impl Reading {
 }
 
 /// The signs that steer a formula.
-const NOTATION: [char; 10] = ['\\', '{', '}', '^', '_', '&', '%', '$', '#', '~'];
+const NOTATION: [char; 11] = ['\\', '{', '}', '^', '_', '&', '%', '$', '#', '~', '\''];
 
 /// What is said about a formula that holds signs of the data.
 const MIXED: &str = "this formula was put together with data before it was handed over, and signs of the data could be read as notation; write the formula where it stands and hand over only the values";

@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use kheru_ooxml::color::{Color, SchemeColor, luminance};
+use kheru_ooxml::color::{Color, SchemeColor, contrast, luminance};
 use kheru_ooxml::drawing::{Effects, Fill, Geometry, Gradient, GradientKind, Line};
 use kheru_ooxml::handles::{self, Handle};
 use kheru_ooxml::units::{Emu, angle};
@@ -151,6 +151,19 @@ fn widest_word(text: &Text, fonts: &Fonts) -> f64 {
         }
     }
     widest
+}
+
+/// Gives what is written in the first accent colour another one.
+fn recolor(text: &mut Text, color: Color) {
+    for run in text.paras.iter_mut().flat_map(|p| &mut p.runs) {
+        let own = &mut run.style.color;
+        if own.base == kheru_ooxml::color::ColorBase::Scheme(SchemeColor::Accent(1)) {
+            *own = Color {
+                alpha: own.alpha,
+                ..color
+            };
+        }
+    }
 }
 
 /// How strongly a picture behind a slide is covered where its text stands.
@@ -2951,12 +2964,41 @@ impl<'a> Builder<'a> {
         let def: &LayoutDef = &design.layouts[layout];
         let ink = def.ink;
         let photo = slide.background_picture.is_some();
+        let shade = slide
+            .background_picture
+            .as_ref()
+            .map_or(0.0, |b| b.0.shade.unwrap_or(SHADE));
         // Where a picture fills the slide, the panel of the title slide
-        // would only hide it.
-        let hides = photo && def.part.is_none() && kind == Layout::Title;
-        self.ground = match slide.background.as_ref().map(fill_of) {
-            Some(Fill::Solid(c)) => Some(design.rgb_over(&c, design.slot(SchemeColor::Bg1))),
+        // would only hide it, and a logo under the veil would be a pale one.
+        let hides = photo && (shade > 0.0 || def.part.is_none() && kind == Layout::Title);
+        let given = match slide.background.as_ref().map(fill_of) {
+            Some(Fill::Solid(c)) => Some(c),
             _ => None,
+        };
+        if slide.tone != crate::model::Tone::Auto
+            && let Some(c) = &given
+            && contrast(design.rgb(c), design.rgb(&ink)) < 3.0
+        {
+            self.warn(
+                &format!("{path}/tone"),
+                "the colour given as \"background\" does not go with this tone",
+                Some("leave one of the two out"),
+            );
+        }
+        // What the veil, or the slide, is coloured with.
+        let cover = given.unwrap_or_else(|| design.background(layout));
+        self.ground = if photo {
+            // The picture shines through a little, at worst in the colour of
+            // the text.
+            let back = design.rgb(&cover);
+            let far = if luminance(back) < 0.2 {
+                [255; 3]
+            } else {
+                [0; 3]
+            };
+            Some(design.rgb_over(&cover.with_alpha(shade.clamp(0.7, 1.0)), far))
+        } else {
+            given.map(|c| design.rgb_over(&c, design.slot(SchemeColor::Bg1)))
         };
         let mut shapes: Vec<Shape> = Vec::new();
         let s = self.scale();
@@ -3376,6 +3418,9 @@ impl<'a> Builder<'a> {
                             })];
                             let refs: Vec<(&Block, usize)> = blocks.iter().zip(0..).collect();
                             let mut text = self.ph_text(&refs, h, &style, &p);
+                            if def.part.is_none() {
+                                recolor(&mut text, self.accent_on(ink));
+                            }
                             self.fit_text(&mut text, h.frame.w, h.frame.h, &p);
                             let mut shape = self.text_shape(&h.name, h.frame, text, &p);
                             if let ShapeKind::Text(t) = &mut shape.kind {
@@ -3743,7 +3788,7 @@ impl<'a> Builder<'a> {
             .background
             .as_ref()
             .map(fill_of)
-            .or_else(|| turned.then(|| Fill::Solid(Color::scheme(SchemeColor::Bg1))));
+            .or_else(|| turned.then(|| Fill::Solid(design.background(layout))));
         let background_picture = slide.background_picture.as_ref().and_then(|b| {
             let mut at = format!("{path}/background_picture");
             if !b.1 {
@@ -3753,8 +3798,7 @@ impl<'a> Builder<'a> {
             self.load_fallback(media, None, &at);
             Some(media)
         });
-        if let Some(b) = &slide.background_picture {
-            let shade = b.0.shade.unwrap_or(SHADE);
+        if photo {
             if !(0.0..=1.0).contains(&shade) {
                 self.error(
                     &format!("{path}/background_picture/shade"),
@@ -3762,8 +3806,17 @@ impl<'a> Builder<'a> {
                     None,
                 );
             } else if shade > 0.0 {
-                let color = design.background(layout);
-                let veil = veil(&shapes, (color, shade), design);
+                // The quotation mark is no logo: it stands on the veil.
+                if hides && def.part.is_none() && kind == Layout::Quote {
+                    let mut decor = def.decor.clone();
+                    for shape in &mut decor {
+                        if let ShapeKind::Text(t) = &mut shape.kind {
+                            recolor(&mut t.text, self.accent_on(ink));
+                        }
+                    }
+                    shapes.splice(0..0, decor);
+                }
+                let veil = veil(&shapes, (cover, shade), design);
                 shapes.insert(0, veil);
             }
         }

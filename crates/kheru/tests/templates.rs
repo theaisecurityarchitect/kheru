@@ -680,7 +680,7 @@ fn pictures_of_a_template_show_their_changed_colours() {
         .into_iter()
         .find(|p| text(&pkg, p).contains(r#"type="titleOnly""#))
         .unwrap();
-    let behind = layouts.behind(&part, None, 480, TIME).unwrap();
+    let behind = layouts.behind(&part, None, None, 480, TIME).unwrap();
     // Grey 100 is as bright as 0.392 of white.
     assert_eq!(behind.at(50.0, 50.0), Some([100, 0, 0]));
     let lighter = behind.at(150.0, 50.0).unwrap()[0];
@@ -695,7 +695,9 @@ fn pictures_of_a_template_show_their_changed_colours() {
     assert_eq!(behind.at(550.0, 50.0), None);
     assert_eq!(behind.at(-1.0, 50.0), None);
     // Another colour behind it all.
-    let green = layouts.behind(&part, Some([0, 200, 0]), 480, TIME).unwrap();
+    let green = layouts
+        .behind(&part, Some([0, 200, 0]), None, 480, TIME)
+        .unwrap();
     assert_eq!(green.at(800.0, 200.0), Some([0, 200, 0]));
     assert_eq!(green.at(450.0, 50.0), Some([0, 200, 0]));
 }
@@ -801,10 +803,16 @@ fn what_is_drawn_of_a_layout_has_limits() {
     // Without time nothing is drawn; that does not end the time of others.
     assert!(
         layouts
-            .behind(&part, None, 480, std::time::Duration::ZERO)
+            .behind(&part, None, None, 480, std::time::Duration::ZERO)
             .is_err()
     );
-    assert!(layouts.behind(&part, None, 480, TIME).unwrap().bytes() >= 480 * 270 * 4);
+    assert!(
+        layouts
+            .behind(&part, None, None, 480, TIME)
+            .unwrap()
+            .bytes()
+            >= 480 * 270 * 4
+    );
     // A slide of 1 by 56 inches is drawn narrow, not endlessly high.
     let mut tall = pkg;
     change(&mut tall, "/ppt/presentation.xml", |xml| {
@@ -817,7 +825,13 @@ fn what_is_drawn_of_a_layout_has_limits() {
         )
     });
     let layouts = kheru_view::Layouts::new(&tall, &limits).unwrap();
-    assert!(layouts.behind(&part, None, 480, TIME).unwrap().bytes() < 480 * 1000 * 4);
+    assert!(
+        layouts
+            .behind(&part, None, None, 480, TIME)
+            .unwrap()
+            .bytes()
+            < 480 * 1000 * 4
+    );
 }
 
 #[test]
@@ -929,4 +943,45 @@ fn text_in_tables_and_charts_is_checked_against_what_is_behind_it() {
     // The fill of the cell itself counts.
     let cell = r##"{"type": "cell", "content": "d", "color": "#EEEEEE", "fill": "#222222"}"##;
     assert_eq!(warnings(&table(80, cell)), []);
+}
+
+#[test]
+fn a_slide_that_is_turned_is_checked_with_the_template_as_it_is_then() {
+    let place = at(0, 0, 960, 540);
+    let warned = |fill: &str| {
+        let pkg = decorated(&block("Paper", &place, fill));
+        let json = r#"{"kheru": 1, "template": "company.pptx", "slides": [
+            {"title": "Words", "bullets": ["One"], "tone": "dark"}]}"#;
+        let assets = with(pkg.write().unwrap());
+        let out =
+            render(json.as_bytes(), &assets, &Limits::default()).unwrap_or_else(|f| panic!("{f}"));
+        out.warnings.iter().any(|w| w.message.contains("contrast"))
+    };
+    // A colour of the theme turns with the slide, another one stays light.
+    assert!(!warned(
+        r#"<a:solidFill><a:schemeClr val="bg1"/></a:solidFill>"#
+    ));
+    assert!(warned(
+        r#"<a:solidFill><a:srgbClr val="F5F5F5"/></a:solidFill>"#
+    ));
+}
+
+#[test]
+fn a_logo_does_not_shine_through_a_veil() {
+    let pkg = decorated(&picture("Company logo", &at(800, 420, 90, 60), ""));
+    let mut assets = with(pkg.write().unwrap());
+    let dark = kheru_ooxml::image::solid_png(64, 36, [10, 14, 30, 255]);
+    assets.insert("dark.png".into(), dark);
+    let hidden = |shade: &str| {
+        let json = format!(
+            r#"{{"kheru": 1, "template": "company.pptx", "slides": [{{"title": "Words",
+                "bullets": ["One"], "tone": "dark",
+                "background_picture": {{"src": "dark.png"{shade}}}}}]}}"#
+        );
+        let out =
+            render(json.as_bytes(), &assets, &Limits::default()).unwrap_or_else(|f| panic!("{f}"));
+        text(&sound(&out.pptx), "/ppt/slides/slide1.xml").contains("showMasterSp=\"0\"")
+    };
+    assert!(hidden(""));
+    assert!(!hidden(r#", "shade": 0"#));
 }

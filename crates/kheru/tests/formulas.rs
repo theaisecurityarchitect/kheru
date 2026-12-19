@@ -770,6 +770,8 @@ fn data_does_not_become_notation_by_a_detour() {
     refused("{{f}}", f("x {{a | lower}}"), json!({"a": "\\FRAC{1}{2}"}));
     refused("{{f | lower}}", f("x {{a}}"), json!({"a": "\\FRAC{1}{2}"}));
     refused("{{f}}", f("x {{a | upper}}"), json!({"a": "y^{abc}"}));
+    // Two apostrophes are two primes.
+    refused("{{f}}", f("x{{a}}"), json!({"a": "''"}));
     // The whole formula lies somewhere else in the data.
     refused(
         "{{f}}",
@@ -800,11 +802,11 @@ fn formulas_and_values_that_are_meant_stay() {
     assert!(good("{{f}}", json!("\\frac{ {{n}} }{2}"), whole.clone()).contains("<m:f>"));
     assert!(
         good(
-            "{{f | default:'\\frac{1}{2}'}}",
+            "{{f | default:'\\\\frac{1}{2}'}}",
             json!("{{none | default:''}}"),
             json!({"none": ""})
         )
-        .contains("frac")
+        .contains("<m:f>")
     );
     // Another text with a gap in it, of which this is none.
     let doc = json!({"kheru": 1, "data": {"rows": [{"tex": "\\frac{1}{2} + 3", "first": "A", "last": "B"}]},

@@ -191,11 +191,13 @@ impl<'a> Layouts<'a> {
 
     /// What the layout in this part puts behind its slides, on its own
     /// background or on a colour instead: up to `width` pixels wide and
-    /// twice as high, drawn within `time`.
+    /// twice as high, drawn within `time`. `map` is an element with other
+    /// meanings for the colours, as a slide may have it.
     pub fn behind(
         &self,
         part: &str,
         color: Option<[u8; 3]>,
+        map: Option<&kheru_ooxml::Element>,
         width: usize,
         time: Duration,
     ) -> Result<Behind, String> {
@@ -203,7 +205,7 @@ impl<'a> Layouts<'a> {
         // A tall slide is drawn narrower, so that its height has a limit.
         let (w, h) = self.0.size;
         let width = (width as f64).min(2.0 * width as f64 * w / h) as usize;
-        let (page, marks) = slide::Page::behind(&self.0, part, color, width.clamp(16, 2000))?;
+        let (page, marks) = slide::Page::behind(&self.0, part, color, map, width.clamp(16, 2000))?;
         if page.canvas.late() {
             return Err("drawing took too long".into());
         }

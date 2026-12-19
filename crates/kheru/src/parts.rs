@@ -307,7 +307,7 @@ impl Builder<'_> {
                 self.warn(
                     path,
                     "programs that cannot show SVG, such as PowerPoint before 2016, show nothing here",
-                    Some(if path.ends_with("/background_picture") {
+                    Some(if path.contains("/background_picture") {
                         "use a PNG or JPEG as the background if that matters"
                     } else {
                         "add \"fallback\" with a PNG or JPEG of the picture"

@@ -192,9 +192,11 @@ impl Pixels {
         }
     }
 
-    /// The mean colours of so many parts across and down, on white.
-    pub fn means(&self, across: usize, down: usize) -> Option<Vec<[u8; 3]>> {
-        if across == 0 || down == 0 {
+    /// The colours of so many parts across and down, on white: of each the
+    /// mean of what is darker than its middle, and of what is lighter. A fine
+    /// pattern would be a plain grey otherwise.
+    pub fn parts(&self, across: usize, down: usize) -> Option<Vec<[[u8; 3]; 2]>> {
+        if across == 0 || down == 0 || self.width == 0 || self.height == 0 {
             return None;
         }
         // From one pixel up to the next part, but at least one.
@@ -202,22 +204,35 @@ impl Pixels {
             let from = (i * size / n).min(size - 1);
             from..((i + 1) * size / n).clamp(from + 1, size)
         };
+        let on_white =
+            |p: &[u8; 4]| [p[0], p[1], p[2]].map(|v| u64::from(v) + u64::from(255 - p[3]));
+        let light = |c: &[u64; 3]| 3 * c[0] + 6 * c[1] + c[2];
         let mut out = Vec::with_capacity(across * down);
         for j in 0..down {
             for i in 0..across {
-                let (mut sum, mut count) = ([0u64; 3], 0u64);
-                for y in part(j, down, self.height) {
-                    let columns = part(i, across, self.width);
-                    for p in
-                        &self.data[y * self.width + columns.start..y * self.width + columns.end]
-                    {
-                        for (s, v) in sum.iter_mut().zip(p) {
-                            *s += u64::from(*v) + u64::from(255 - p[3]);
-                        }
-                        count += 1;
+                let columns = part(i, across, self.width);
+                let pixels = || {
+                    let columns = columns.clone();
+                    part(j, down, self.height).flat_map(move |y| {
+                        self.data[y * self.width + columns.start..y * self.width + columns.end]
+                            .iter()
+                            .map(on_white)
+                    })
+                };
+                let (all, count) = pixels().fold((0, 0), |(sum, n), c| (sum + light(&c), n + 1));
+                let middle = all / u64::max(count, 1);
+                let mut sums = [([0u64; 3], 0u64); 2];
+                for c in pixels() {
+                    let half = &mut sums[usize::from(light(&c) > middle)];
+                    for (s, v) in half.0.iter_mut().zip(c) {
+                        *s += v;
                     }
+                    half.1 += 1;
                 }
-                out.push(sum.map(|s| (s / count.max(1)).min(255) as u8));
+                let [dark, bright] = sums
+                    .map(|(sum, n)| (n > 0).then(|| sum.map(|s| (s / n.max(1)).min(255) as u8)));
+                let one = dark.or(bright).unwrap_or([255; 3]);
+                out.push([dark.unwrap_or(one), bright.unwrap_or(one)]);
             }
         }
         Some(out)

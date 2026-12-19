@@ -1375,7 +1375,7 @@ impl Builder<'_> {
     /// The colour for what is to stand out: the accent colour, or the
     /// colour of the text on a slide with a coloured background.
     pub(crate) fn accent_on(&self, ink: Color) -> Color {
-        self.accent_over(ink, self.ground_rgb(), 2.0)
+        self.accent_over(ink, self.ground_rgb(), 3.0)
     }
 
     /// The accent colour for large text on a card.

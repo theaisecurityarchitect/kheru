@@ -251,6 +251,24 @@ fn formats_belong_to_what_is_shown() {
         "{}",
         book(&pkg)
     );
+    // A sign that is there already is not doubled, wherever it stands.
+    for (format, label) in [
+        ("\"+\"0", "+10"),
+        ("\\+0", "+10"),
+        ("$ +0", "$ +10"),
+        ("+$0", "+$10"),
+    ] {
+        let (pkg, _) = with(format).unwrap();
+        let chart = text(&pkg, "/ppt/charts/chart1.xml");
+        assert!(
+            chart.contains(&format!("<a:t>{label}</a:t>")),
+            "{format}: {chart}"
+        );
+        assert!(
+            chart.contains(&format!("<a:t>{}</a:t>", label.replace("+10", "-3"))),
+            "{format}: {chart}"
+        );
+    }
     let (pkg, _) = with("0\"a;b\"").unwrap();
     assert!(text(&pkg, "/ppt/charts/chart1.xml").contains("<a:t>+10a;b</a:t>"));
     for bad in ["0\"a", "[Red0", "0]", "0;0;0;0;0", "0\\"] {
