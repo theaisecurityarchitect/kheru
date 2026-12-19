@@ -190,6 +190,8 @@ pub struct PictureShape {
     pub effects: Option<Effects>,
     /// The placeholder the picture fills, if any.
     pub ph: Option<Ph>,
+    /// The sound or film the picture stands for.
+    pub play: Option<Box<crate::media::Play>>,
 }
 
 /// A cell of a table.

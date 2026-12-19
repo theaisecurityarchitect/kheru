@@ -41,7 +41,8 @@ brackets say how far an open item is.
       (the LaTeX notation of Medu, in lines of text, titles, tables and as elements. Looked at in PowerPoint for Mac with about sixty formulas, which PowerPoint also saved again; `examples/technical.json`. The room a formula takes is an estimate, as PowerPoint draws it. Not yet: numbers for formulas; how other programs than PowerPoint for Mac show them)
 - [x] Icons
       (181 of Kheru's own, drawn for it, under 451 names; as elements, on cards, figures and steps of a timeline; each one shape that can be recoloured. All of them looked at in PowerPoint; `examples/icons.json`. Not yet: icons in a line of text, as marks of a list and on people and status lines; icons of the author's own by a name, which `curve` draws from their path for now)
-- [ ] Sound and video handed over by the caller
+- [x] Sound and video handed over by the caller
+      (MP4, MOV, MP3, M4A, WAV; start by a click on it, by the next click, with or after an effect; parts of a file, fading, loop, volume, full screen, sound over several slides. PowerPoint writes the timelines back unchanged, and a film it exported plays the chosen part by itself. `examples/media.json`. Not yet: subtitles, bookmarks, films on the web)
 
 ## 4. Presenting
 - [x] Speaker notes, slide numbers, date, footer, sections

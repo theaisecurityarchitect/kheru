@@ -270,11 +270,21 @@ pub fn base64(s: &str) -> Option<Vec<u8>> {
 
 /// Writes a PNG of one colour, for tests and placeholders.
 pub fn solid_png(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
+    let (width, height) = (width.clamp(1, 4096), height.clamp(1, 4096));
+    draw_png(width, height, |_, _| rgba)
+}
+
+/// Writes a PNG whose pixels a function gives, up to 4096 by 4096.
+pub fn draw_png(width: u32, height: u32, pixel: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {
     use crate::zip::crc32;
     let (width, height) = (width.clamp(1, 4096), height.clamp(1, 4096));
-    let mut row = vec![0u8];
-    row.extend(std::iter::repeat_n(rgba, width as usize).flatten());
-    let raw = row.repeat(height as usize);
+    let mut raw = Vec::with_capacity((width as usize * 4 + 1) * height as usize);
+    for y in 0..height {
+        raw.push(0);
+        for x in 0..width {
+            raw.extend(pixel(x, y));
+        }
+    }
     let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
     let mut chunk = |kind: &[u8; 4], body: &[u8]| {
         out.extend_from_slice(&(body.len() as u32).to_be_bytes());

@@ -7,6 +7,7 @@
 //! bytes for the same input.
 
 pub mod chart;
+pub mod clip;
 pub mod color;
 pub mod docprops;
 pub mod drawing;

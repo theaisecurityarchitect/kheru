@@ -8,6 +8,7 @@ use kheru_ooxml::image::{Format, base64, sniff};
 use kheru_ooxml::units::Emu;
 
 use crate::layout::{Builder, MIN_SCALE, fill_of, line_of, rounded};
+use crate::media::Play;
 use crate::model::{
     Align, AxisChoice, AxisSpec, Block, Cards, ChartEl, ChartKind, Inline, LabelPos, LabelSpec,
     LegendPos, Mask, Member, NumberItem, Picture, PictureFit, Quote, Span, Stacking, State, Status,
@@ -82,9 +83,37 @@ impl Builder<'_> {
         if let Some(i) = self.media_index.get(src) {
             return (*i != FAILED).then_some(*i);
         }
-        let key = src.to_owned();
-        self.media_index.insert(key.clone(), FAILED);
-        self.tried.push(key.clone());
+        self.media_index.insert(src.to_owned(), FAILED);
+        self.tried.push(src.to_owned());
+        let most = self.limits.max_picture_bytes;
+        let data = self.bytes(src, path, most, "a picture", "data:image/png")?;
+        self.keep(src, data, path)
+    }
+
+    /// Draws a picture unless it was drawn before, and remembers it under a
+    /// name no file can have.
+    pub(crate) fn drawn(
+        &mut self,
+        key: &str,
+        path: &str,
+        draw: impl FnOnce() -> Vec<u8>,
+    ) -> Option<usize> {
+        if let Some(i) = self.media_index.get(key) {
+            return (*i != FAILED).then_some(*i);
+        }
+        self.keep(key, draw(), path)
+    }
+
+    /// The bytes of a file that was handed over, or of a `data:` address.
+    pub(crate) fn bytes(
+        &mut self,
+        src: &str,
+        path: &str,
+        most: u64,
+        what: &str,
+        address: &str,
+    ) -> Option<Vec<u8>> {
+        let too_large = format!("{what} is at most {most} bytes");
         let data: Vec<u8> = if let Some(rest) = src.strip_prefix("data:") {
             let Some((meta, body)) = rest.split_once(',') else {
                 self.error(path, "the data address has no content", None);
@@ -94,19 +123,12 @@ impl Builder<'_> {
                 self.error(
                     path,
                     "a data address must be base64",
-                    Some("data:image/png;base64,..."),
+                    Some(&format!("{address};base64,...")),
                 );
                 return None;
             }
-            if body.len() as u64 / 4 * 3 > self.limits.max_picture_bytes.saturating_add(16) {
-                self.error(
-                    path,
-                    format!(
-                        "a picture is at most {} bytes",
-                        self.limits.max_picture_bytes
-                    ),
-                    None,
-                );
+            if body.len() as u64 / 4 * 3 > most.saturating_add(16) {
+                self.error(path, too_large, None);
                 return None;
             }
             match base64(body) {
@@ -118,15 +140,8 @@ impl Builder<'_> {
             }
         } else {
             match self.assets.get(src) {
-                Some(d) if d.len() as u64 > self.limits.max_picture_bytes => {
-                    self.error(
-                        path,
-                        format!(
-                            "a picture is at most {} bytes",
-                            self.limits.max_picture_bytes
-                        ),
-                        None,
-                    );
+                Some(d) if d.len() as u64 > most => {
+                    self.error(path, too_large, None);
                     return None;
                 }
                 Some(d) => d.clone(),
@@ -151,39 +166,43 @@ impl Builder<'_> {
                 }
             }
         };
-        if data.len() as u64 > self.limits.max_picture_bytes {
-            self.error(
-                path,
-                format!(
-                    "a picture is at most {} bytes",
-                    self.limits.max_picture_bytes
-                ),
-                None,
-            );
+        if data.len() as u64 > most {
+            self.error(path, too_large, None);
             return None;
         }
-        if self.media_bytes.saturating_add(data.len() as u64) > self.limits.max_media_bytes {
+        Some(data)
+    }
+
+    /// Whether there is room for another file of that size.
+    pub(crate) fn make_room(&mut self, bytes: usize, path: &str) -> Option<()> {
+        if self.media_bytes.saturating_add(bytes as u64) > self.limits.max_media_bytes {
             self.error(
                 path,
                 format!(
-                    "all pictures together are at most {} bytes",
+                    "all pictures, sounds and films together are at most {} bytes",
                     self.limits.max_media_bytes
                 ),
                 None,
             );
             return None;
         }
-        if self.media.len() >= self.limits.max_pictures {
+        if self.media.len() + self.clips.len() >= self.limits.max_pictures {
             self.error(
                 path,
                 format!(
-                    "a presentation has at most {} different pictures",
+                    "a presentation has at most {} different pictures, sounds and films",
                     self.limits.max_pictures
                 ),
                 None,
             );
             return None;
         }
+        Some(())
+    }
+
+    /// Checks a picture and remembers it under a name.
+    fn keep(&mut self, key: &str, data: Vec<u8>, path: &str) -> Option<usize> {
+        self.make_room(data.len(), path)?;
         let info = match sniff(&data, self.limits.max_picture_side, &self.limits.package) {
             Ok(i) => i,
             Err(e) => {
@@ -195,7 +214,7 @@ impl Builder<'_> {
         self.media_bytes += data.len() as u64;
         self.media.push(Media { data, info });
         let index = self.media.len() - 1;
-        self.media_index.insert(key, index);
+        self.media_index.insert(key.to_owned(), index);
         Some(index)
     }
 
@@ -265,12 +284,42 @@ impl Builder<'_> {
         ph: Option<Ph>,
         out: &mut Vec<Shape>,
     ) {
+        self.picture_of(e, None, frame, path, ph, out);
+    }
+
+    /// A picture, or the film or sound it stands for with the proportions
+    /// of that.
+    pub(crate) fn picture_of(
+        &mut self,
+        e: &Picture,
+        play: Option<(Play, f64)>,
+        frame: Rect,
+        path: &str,
+        ph: Option<Ph>,
+        out: &mut Vec<Shape>,
+    ) {
         let Some(index) = self.load(&e.src, &format!("{path}/src")) else {
             return;
         };
         let fallback = self.load_fallback(index, e.fallback.as_deref(), path);
         let info = self.media[index].info;
-        let aspect = f64::from(info.width) / f64::from(info.height);
+        let aspect = play
+            .as_ref()
+            .map_or(f64::from(info.width) / f64::from(info.height), |p| p.1);
+        let (name, missing) = match play.as_ref().map(|(p, _)| p.video) {
+            None => (
+                "Picture",
+                "add \"alt\" with a sentence that says what the picture shows, or \"alt\": \"\" for decoration",
+            ),
+            Some(true) => (
+                "Video",
+                "add \"alt\" with a sentence that says what the film shows",
+            ),
+            Some(false) => (
+                "Sound",
+                "add \"alt\" with a sentence that says what is to be heard",
+            ),
+        };
         let s = self.scale();
         let caption_h = if e.caption.is_empty() { 0.0 } else { 26.0 * s };
         let mut area = Rect::new(frame.x, frame.y, frame.w, (frame.h - caption_h).max(1.0));
@@ -313,7 +362,8 @@ impl Builder<'_> {
         }
         // A bitmap shown much larger than it is looks blurred.
         let shown_px = area.w * (1.0 - crop[0] - crop[2]).max(0.01);
-        if info.format != Format::Svg
+        if play.is_none()
+            && info.format != Format::Svg
             && f64::from(info.width) / (area.w / 72.0) < 60.0
             && shown_px > 0.0
         {
@@ -335,7 +385,7 @@ impl Builder<'_> {
             None => 1.0,
         };
         let mut shape = Shape::new(
-            "Picture",
+            name,
             area,
             ShapeKind::Picture(PictureShape {
                 media: index,
@@ -349,6 +399,7 @@ impl Builder<'_> {
                     .map(|st| line_of(st, Color::scheme(SchemeColor::Tx1).with_alpha(0.3), 1.0)),
                 effects: self.finish(&e.finish, area, path),
                 ph,
+                play: play.map(|p| Box::new(p.0)),
             }),
         );
         shape.path = path.to_owned();
@@ -359,8 +410,8 @@ impl Builder<'_> {
             }
             None => self.warn(
                 path,
-                "the picture has no description",
-                Some("add \"alt\" with a sentence that says what the picture shows, or \"alt\": \"\" for decoration"),
+                format!("the {} has no description", name.to_lowercase()),
+                Some(missing),
             ),
         }
         if let Some(r) = e.place.rotate.filter(|r| r.is_finite()) {

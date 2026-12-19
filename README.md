@@ -6,7 +6,7 @@ Write PowerPoint presentations from JSON.
 *maa-kheru*, true of voice.
 
 An AI agent, or any other program, describes a presentation as JSON: slides,
-layouts, text, pictures, charts, notes. Kheru checks it, says exactly what is
+layouts, text, pictures, films, charts, notes. Kheru checks it, says exactly what is
 wrong and what does not fit on a slide, and writes a PPTX file that people can
 go on editing in PowerPoint.
 

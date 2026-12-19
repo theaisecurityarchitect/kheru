@@ -15,6 +15,7 @@ use kheru_ooxml::xml::{Attr, Element, Node, XmlWriter};
 use kheru_ooxml::{Error, ns};
 
 use crate::design::{Design, LayoutDef, PhDef};
+use crate::media::Play;
 use crate::model::{Info, Mask, VAlign};
 use crate::scene::{
     Comment, Media, Ph, PhKind, PictureShape, Rect, Remark, SceneSlide, Shape, ShapeKind,
@@ -63,6 +64,8 @@ pub struct Scene<'a> {
     pub slides: &'a [SceneSlide],
     /// The pictures the slides use.
     pub media: &'a [Media],
+    /// The sounds and films.
+    pub clips: &'a [crate::media::Clip],
     /// Information about the presentation.
     pub info: &'a Info,
     /// The language.
@@ -434,6 +437,7 @@ struct Writer<'a> {
     pkg: Package,
     /// The part of each picture, once it is used.
     media_parts: Vec<Option<String>>,
+    clip_parts: Vec<Option<String>>,
     /// The part of each layout of the design.
     layout_parts: Vec<String>,
     /// The part of the notes master.
@@ -454,6 +458,47 @@ struct Writer<'a> {
     formulas: bool,
 }
 
+/// Writes which sound or film a picture stands for, and how it is cut.
+fn write_clip(w: &mut XmlWriter, link: &str, media: &str, play: &Play) {
+    w.start(if play.video {
+        "a:videoFile"
+    } else {
+        "a:audioFile"
+    })
+    .attr("r:link", link)
+    .end();
+    w.start("p:extLst");
+    w.start("p:ext")
+        .attr("uri", "{DAA4B4D4-6D71-4841-9C94-3DE7FCFB9230}");
+    w.start("p14:media")
+        .attr(
+            "xmlns:p14",
+            "http://schemas.microsoft.com/office/powerpoint/2010/main",
+        )
+        .attr("r:embed", media);
+    if play.trim != [0, 0] {
+        w.start("p14:trim");
+        for (name, millis) in [("st", play.trim[0]), ("end", play.trim[1])] {
+            if millis > 0 {
+                w.attr(name, millis);
+            }
+        }
+        w.end();
+    }
+    if play.fade != [0, 0] {
+        w.start("p14:fade");
+        for (name, millis) in [("in", play.fade[0]), ("out", play.fade[1])] {
+            if millis > 0 {
+                w.attr(name, millis);
+            }
+        }
+        w.end();
+    }
+    w.end();
+    w.end();
+    w.end();
+}
+
 impl Writer<'_> {
     fn media_part(&mut self, index: usize) -> Result<String, Error> {
         if let Some(name) = &self.media_parts[index] {
@@ -468,6 +513,34 @@ impl Writer<'_> {
             .put(&name, media.info.format.content_type(), media.data.clone())?;
         self.media_parts[index] = Some(name.clone());
         Ok(name)
+    }
+
+    /// The relationships of a part to a sound or film: the one every
+    /// program follows, and the one PowerPoint plays from.
+    fn clip_rels(&mut self, part: &str, play: &Play) -> Result<(String, String), Error> {
+        let name = match &self.clip_parts[play.clip] {
+            Some(name) => name.clone(),
+            None => {
+                let clip = &self.scene.clips[play.clip];
+                let kind = clip.info.kind;
+                let name = self
+                    .pkg
+                    .free_name("/ppt/media/media", &format!(".{}", kind.extension()));
+                self.pkg
+                    .put(&name, kind.content_type(), clip.data.clone())?;
+                self.clip_parts[play.clip] = Some(name.clone());
+                name
+            }
+        };
+        let kind = if play.video {
+            ns::rel::VIDEO
+        } else {
+            ns::rel::AUDIO
+        };
+        Ok((
+            self.pkg.relate(part, kind, &name),
+            self.pkg.relate(part, ns::rel::MEDIA, &name),
+        ))
     }
 
     /// The relationships of a part to a picture: to the picture every program
@@ -565,7 +638,12 @@ impl Writer<'_> {
         if let Some(alt) = shape.alt.as_deref().filter(|a| !a.is_empty()) {
             w.attr("descr", alt);
         }
-        if let Some(target) = &shape.link {
+        if shape.play().is_some() {
+            w.start("a:hlinkClick")
+                .attr("r:id", "")
+                .attr("action", "ppaction://media")
+                .end();
+        } else if let Some(target) = &shape.link {
             match target {
                 LinkTarget::Url(url) => {
                     let id = self.pkg.relate_external(part, ns::rel::HYPERLINK, url);
@@ -672,6 +750,10 @@ impl Writer<'_> {
         part: &str,
     ) -> Result<(), Error> {
         let (rel_id, svg_rel_id) = self.picture_rels(part, p.media, p.fallback)?;
+        let clip = match &p.play {
+            Some(play) => Some((self.clip_rels(part, play)?, play)),
+            None => None,
+        };
         w.start("p:pic");
         w.start("p:nvPicPr");
         self.c_nv_pr(w, shape, id, part);
@@ -681,6 +763,9 @@ impl Writer<'_> {
         w.start("p:nvPr");
         if let Some(ph) = p.ph {
             write_ph(w, ph);
+        }
+        if let Some(((link, media), play)) = clip {
+            write_clip(w, &link, &media, play);
         }
         w.end();
         w.end();
@@ -1636,6 +1721,7 @@ pub fn write(scene: &Scene, package: Option<Package>) -> Result<Vec<u8>, Error> 
         scene,
         pkg: Package::new(),
         media_parts: vec![None; scene.media.len()],
+        clip_parts: vec![None; scene.clips.len()],
         layout_parts: (0..scene.design.layouts.len()).map(layout_name).collect(),
         notes_master: NOTES_MASTER.to_owned(),
         slide_parts: (0..scene.slides.len()).map(slide_name).collect(),
@@ -2205,6 +2291,7 @@ fn write_into(
             }
             parts
         },
+        clip_parts: vec![None; scene.clips.len()],
         layout_parts,
         slide_parts,
         fresh: false,

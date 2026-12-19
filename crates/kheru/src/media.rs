@@ -1,0 +1,555 @@
+//! Sound and video: which file plays when, how it looks while it does not
+//! play, and the timeline entries that start it.
+
+use kheru_ooxml::clip::{self, Info};
+use kheru_ooxml::color::{Color, Rgb, SchemeColor};
+use kheru_ooxml::image;
+
+use crate::layout::Builder;
+use crate::model::{Align, AudioEl, ClipStart, Mask, Picture, Playing, Slides, VideoEl};
+use crate::motion::{Effect, Start};
+use crate::scene::{Rect, Shape, ShapeKind};
+use crate::values::Paint;
+
+/// A sound or video file, checked and ready to embed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Clip {
+    /// The bytes.
+    pub data: Vec<u8>,
+    /// What it is.
+    pub info: Info,
+}
+
+/// How a clip plays on a slide.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Play {
+    /// The file, as an index into the scene's clips.
+    pub clip: usize,
+    /// Whether there is something to see.
+    pub video: bool,
+    /// How loud, in thousandths of a percent.
+    pub volume: u32,
+    /// Without sound.
+    pub muted: bool,
+    /// From the beginning again until it is stopped.
+    pub looped: bool,
+    /// Back to the first picture at the end.
+    pub rewind: bool,
+    /// What is left out at the beginning and at the end, in thousandths of
+    /// a second.
+    pub trim: [u32; 2],
+    /// How long it takes to become as loud or as bright as it is, and to
+    /// fade away, in thousandths of a second.
+    pub fade: [u32; 2],
+    /// How long it plays once, if that is known.
+    pub millis: Option<u32>,
+    /// A video that fills the screen while it plays.
+    pub full_screen: bool,
+    /// On how many slides a sound goes on.
+    pub slides: u32,
+    /// Whether the slide starts it, and not only a click on it.
+    pub started: bool,
+    /// Not to be seen while the slide is presented.
+    pub hidden: bool,
+}
+
+/// The number that stands for all slides that follow.
+const ALL_SLIDES: u32 = 999;
+
+/// The longest side of a picture Kheru draws for a film, and the side of
+/// the one it draws for a sound.
+const POSTER_SIDE: u32 = 960;
+const SOUND_SIDE: u32 = 256;
+
+/// The part of an edge a pixel covers, from how far inside it lies.
+fn cover(inside: f64) -> f64 {
+    (inside + 0.5).clamp(0.0, 1.0)
+}
+
+fn mix(a: Rgb, b: Rgb, t: f64) -> Rgb {
+    [0, 1, 2].map(|i| (f64::from(a[i]) * (1.0 - t) + f64::from(b[i]) * t).round() as u8)
+}
+
+/// How far a point lies inside a triangle or another outline whose corners
+/// turn clockwise; less than zero outside.
+fn inside(corners: &[(f64, f64)], x: f64, y: f64) -> f64 {
+    (0..corners.len())
+        .map(|i| {
+            let (a, b) = (corners[i], corners[(i + 1) % corners.len()]);
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            (dx * (y - a.1) - dy * (x - a.0)) / dx.hypot(dy).max(1.0e-9)
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// A dark picture with the sign for playing, in the proportions of a film.
+fn film_picture(width: u32, height: u32, dark: Rgb, light: Rgb) -> Vec<u8> {
+    let (w, h) = clip::fitted(width, height, POSTER_SIDE);
+    let (cx, cy) = (f64::from(w) / 2.0, f64::from(h) / 2.0);
+    let r = (cx.min(cy) * 0.34).max(1.0);
+    let sign = [(-0.3, -0.48), (0.52, 0.0), (-0.3, 0.48)].map(|(x, y)| (x * r, y * r));
+    image::draw_png(w, h, |x, y| {
+        let (dx, dy) = (f64::from(x) + 0.5 - cx, f64::from(y) + 0.5 - cy);
+        let round = cover(r - dx.hypot(dy));
+        let play = cover(inside(&sign, dx, dy));
+        let [r, g, b] = mix(mix(dark, light, round), dark, play);
+        [r, g, b, 255]
+    })
+}
+
+/// A loudspeaker on a ground of one colour.
+fn sound_picture(ground: Rgb, ink: Rgb) -> Vec<u8> {
+    let unit = f64::from(SOUND_SIDE) / 24.0;
+    let thick = 0.75;
+    // Drawn in a field of 24 by 24.
+    let body = [(6.6, 10.0), (9.2, 10.0), (9.2, 14.0), (6.6, 14.0)];
+    let cone = [(8.6, 10.2), (12.2, 7.2), (12.2, 16.8), (8.6, 13.8)];
+    image::draw_png(SOUND_SIDE, SOUND_SIDE, |px, py| {
+        let (x, y) = ((f64::from(px) + 0.5) / unit, (f64::from(py) + 0.5) / unit);
+        let wave = |r: f64| {
+            let (dx, dy) = (x - 12.4, y - 12.0);
+            let far = dx.hypot(dy);
+            // An eighth of a turn up and down, with round ends.
+            if dx > 0.0 && dy.abs() <= dx {
+                thick - (far - r).abs()
+            } else {
+                let end = r * std::f64::consts::FRAC_1_SQRT_2;
+                thick - (dx - end).hypot(dy.abs() - end)
+            }
+        };
+        let in_it = inside(&body, x, y)
+            .max(inside(&cone, x, y))
+            .max(wave(2.6))
+            .max(wave(5.4));
+        let [r, g, b] = mix(ground, ink, cover(in_it * unit));
+        [r, g, b, 255]
+    })
+}
+
+/// The codes of encodings every PowerPoint of today plays.
+fn plays_everywhere(codec: &str) -> bool {
+    matches!(codec, "avc1" | "avc3" | "mp4a" | "mp3" | "pcm")
+}
+
+impl Builder<'_> {
+    /// Finds a sound or video file among the files handed over, checks it
+    /// and remembers it.
+    fn load_clip(&mut self, src: &str, path: &str) -> Option<usize> {
+        // No name of a file holds such a character.
+        let key = format!("clip\0{src}");
+        if let Some(i) = self.media_index.get(&key) {
+            return (*i != crate::parts::FAILED).then_some(*i);
+        }
+        self.media_index.insert(key.clone(), crate::parts::FAILED);
+        self.tried.push(key.clone());
+        let most = self.limits.max_clip_bytes;
+        let data = self.bytes(src, path, most, "a sound or video file", "data:video/mp4")?;
+        self.make_room(data.len(), path)?;
+        let info = match clip::sniff(&data) {
+            Ok(info) => info,
+            Err(e) => {
+                let hint = image::sniff(&data, self.limits.max_picture_side, &self.limits.package)
+                    .is_ok()
+                    .then_some("this is a picture: use {\"type\": \"picture\"}");
+                self.error(path, e.to_string(), hint);
+                return None;
+            }
+        };
+        self.media_bytes += data.len() as u64;
+        self.clips.push(Clip { data, info });
+        let index = self.clips.len() - 1;
+        self.media_index.insert(key, index);
+        Some(index)
+    }
+
+    /// The proportions of a film, if it can be loaded. Problems are
+    /// reported when it is placed.
+    pub(crate) fn film_aspect(&mut self, src: &str) -> Option<f64> {
+        let index = self.trial(|b| b.load_clip(src, ""));
+        let info = &self.clips.get(index?)?.info;
+        (info.width > 0).then(|| f64::from(info.width) / f64::from(info.height.max(1)))
+    }
+
+    /// Reads a number of seconds.
+    fn second(&mut self, value: Option<f64>, key: &str, path: &str) -> Option<u32> {
+        let value = value?;
+        if (0.0..=86_400.0).contains(&value) {
+            return Some((value * 1000.0).round() as u32);
+        }
+        self.error(
+            &format!("{path}/{key}"),
+            "this is a number of seconds, from 0 to a day",
+            None,
+        );
+        None
+    }
+
+    /// Puts together how a clip plays.
+    fn play_of(&mut self, clip: usize, p: &Playing, path: &str) -> Play {
+        let info = self.clips[clip].info.clone();
+        let odd: Vec<&str> = info
+            .codecs
+            .iter()
+            .map(String::as_str)
+            .filter(|c| !plays_everywhere(c))
+            .collect();
+        if !odd.is_empty() {
+            self.warn(
+                &format!("{path}/src"),
+                format!(
+                    "the file is encoded as \"{}\", which some computers do not play",
+                    odd.join("\", \"")
+                ),
+                Some(if info.kind.is_video() {
+                    "H.264 with AAC sound in an MP4 file plays everywhere"
+                } else {
+                    "MP3, or AAC in an M4A file, plays everywhere"
+                }),
+            );
+        }
+        let volume = match p.volume {
+            Some(v) if (0.0..=100.0).contains(&v) => v,
+            Some(_) => {
+                self.error(
+                    &format!("{path}/volume"),
+                    "the volume goes from 0 to 100",
+                    None,
+                );
+                80.0
+            }
+            None => 80.0,
+        };
+        let from = self.second(p.from, "from", path).unwrap_or(0);
+        let to = self.second(p.to, "to", path);
+        let mut trim = [from, 0];
+        let mut millis = info.millis;
+        match info.millis {
+            Some(all) => {
+                // The file may be a little shorter than its name says.
+                let end = match to {
+                    Some(t) if t > all.saturating_add(500) => {
+                        self.warn(
+                            &format!("{path}/to"),
+                            format!(
+                                "the file plays for {:.1} seconds only",
+                                f64::from(all) / 1000.0
+                            ),
+                            None,
+                        );
+                        all
+                    }
+                    Some(t) => t.min(all),
+                    None => all,
+                };
+                if from >= end {
+                    self.error(
+                        &format!("{path}/{}", if p.from.is_some() { "from" } else { "to" }),
+                        format!(
+                            "nothing is left to play: from {:.1} to {:.1} seconds",
+                            f64::from(from) / 1000.0,
+                            f64::from(end) / 1000.0
+                        ),
+                        None,
+                    );
+                    trim = [0, 0];
+                } else {
+                    trim[1] = all - end;
+                    millis = Some(end - from);
+                }
+            }
+            None if to.is_some() => self.error(
+                &format!("{path}/to"),
+                "the file does not say how long it plays, so its end cannot be cut off",
+                None,
+            ),
+            None => {}
+        }
+        let fade = [
+            self.second(p.fade_in, "fade_in", path).unwrap_or(0),
+            self.second(p.fade_out, "fade_out", path).unwrap_or(0),
+        ];
+        if millis.is_some_and(|m| fade[0].saturating_add(fade[1]) > m) {
+            self.error(
+                &format!(
+                    "{path}/{}",
+                    if p.fade_in.is_some() {
+                        "fade_in"
+                    } else {
+                        "fade_out"
+                    }
+                ),
+                "fading in and out takes longer than the clip plays",
+                None,
+            );
+        }
+        Play {
+            clip,
+            video: info.kind.is_video(),
+            volume: (volume * 1000.0).round() as u32,
+            muted: false,
+            looped: p.again.0,
+            rewind: p.rewind,
+            trim,
+            fade,
+            millis,
+            full_screen: false,
+            slides: 1,
+            started: p.start != ClipStart::Press,
+            hidden: false,
+        }
+    }
+
+    fn not_in_a_group(&mut self, path: &str) -> bool {
+        if self.group_depth > 0 {
+            self.error(
+                path,
+                "sound and video cannot lie in a group",
+                Some("place them beside the group"),
+            );
+        }
+        self.group_depth == 0
+    }
+
+    /// Places a film.
+    pub(crate) fn video(&mut self, e: &VideoEl, frame: Rect, path: &str, out: &mut Vec<Shape>) {
+        let at = format!("{path}/src");
+        let Some(index) = self
+            .not_in_a_group(path)
+            .then(|| self.load_clip(&e.src, &at))
+            .flatten()
+        else {
+            return;
+        };
+        let info = self.clips[index].info.clone();
+        if !info.kind.is_video() {
+            self.error(
+                &at,
+                "the file holds sound only",
+                Some("use {\"type\": \"audio\"}"),
+            );
+            return;
+        }
+        let aspect = f64::from(info.width) / f64::from(info.height.max(1));
+        let poster = match &e.poster {
+            Some(src) => {
+                let at = format!("{path}/poster");
+                let Some(i) = self.load(src, &at) else { return };
+                let p = self.media[i].info;
+                if p.format == image::Format::Svg {
+                    self.error(
+                        &at,
+                        "the picture of a film cannot be an SVG",
+                        Some("use a PNG or JPEG"),
+                    );
+                    return;
+                }
+                let other = f64::from(p.width) / f64::from(p.height);
+                if (other / aspect - 1.0).abs() > 0.03 {
+                    self.warn(
+                        &at,
+                        format!(
+                            "the picture has other proportions than the film ({}x{}) and will be distorted",
+                            info.width, info.height
+                        ),
+                        None,
+                    );
+                }
+                src.clone()
+            }
+            None => {
+                let (w, h) = clip::fitted(info.width, info.height, POSTER_SIDE);
+                let key = format!("film\0{w}x{h}");
+                // Dark in every design, with a touch of its own colour.
+                let accent = self.design.rgb(&Color::scheme(SchemeColor::Accent(1)));
+                let dark = mix([18, 20, 26], accent, 0.14);
+                if self
+                    .drawn(&key, path, || film_picture(w, h, dark, [255; 3]))
+                    .is_none()
+                {
+                    return;
+                }
+                key
+            }
+        };
+        let mut play = self.play_of(index, &e.playing, path);
+        play.muted = e.muted;
+        play.full_screen = e.full_screen;
+        let picture = Picture {
+            src: poster,
+            fallback: None,
+            alt: e.alt.clone(),
+            fit: e.fit,
+            mask: e.mask,
+            opacity: None,
+            stroke: e.stroke.clone(),
+            caption: e.caption.clone(),
+            place: e.place.clone(),
+            finish: e.finish.clone(),
+        };
+        self.picture_of(&picture, Some((play, aspect)), frame, path, None, out);
+    }
+
+    /// The side of the sign a sound has when nothing limits it.
+    pub(crate) fn sound_side(&self, e: &AudioEl) -> f64 {
+        let (sw, sh) = (self.design.size.width, self.design.size.height);
+        let w = e.place.width.map(|d| d.resolve(sw));
+        let h = e.place.height.map(|d| d.resolve(sh));
+        match (w, h) {
+            (Some(w), Some(h)) => w.min(h),
+            (Some(side), None) | (None, Some(side)) => side,
+            (None, None) => 48.0 * self.scale(),
+        }
+        .max(1.0)
+    }
+
+    /// Places a sound: a loudspeaker to click on, or nothing to be seen.
+    pub(crate) fn audio(
+        &mut self,
+        e: &AudioEl,
+        room: Rect,
+        ink: Color,
+        path: &str,
+        out: &mut Vec<Shape>,
+    ) {
+        let at = format!("{path}/src");
+        let Some(index) = self
+            .not_in_a_group(path)
+            .then(|| self.load_clip(&e.src, &at))
+            .flatten()
+        else {
+            return;
+        };
+        if self.clips[index].info.kind.is_video() {
+            self.error(
+                &at,
+                "the file holds a film",
+                Some("use {\"type\": \"video\"}"),
+            );
+            return;
+        }
+        let mut play = self.play_of(index, &e.playing, path);
+        play.slides = match e.slides {
+            Some(Slides::All) => ALL_SLIDES,
+            Some(Slides::Number(n)) => n,
+            None => 1,
+        };
+        play.hidden = e.hidden;
+        if e.hidden && !play.started {
+            self.warn(
+                &format!("{path}/hidden"),
+                "nobody can start a sound that is not to be seen",
+                Some("add \"start\": \"after\" to let it start by itself"),
+            );
+        }
+        let ground = e
+            .color
+            .map_or_else(|| self.accent_on(ink), |Paint(color)| color);
+        let mark = self.ink_on(&ground);
+        let slide = self.design.slot(SchemeColor::Bg1);
+        let (ground, mark) = (self.design.rgb_over(&ground, slide), self.design.rgb(&mark));
+        let [r, g, b] = ground;
+        let key = format!("sound\0{r:02x}{g:02x}{b:02x}");
+        if self
+            .drawn(&key, path, || sound_picture(ground, mark))
+            .is_none()
+        {
+            return;
+        }
+        let grid = e.place.area.is_some() && e.place.width.is_none() && e.place.height.is_none();
+        let frame = if e.hidden {
+            // Above the slide: in the file, but not in the picture.
+            let side = self.sound_side(e);
+            Rect::new(0.0, -side - 12.0 * self.scale(), side, side)
+        } else {
+            let most = room.w.min(room.h);
+            let side = if grid {
+                most
+            } else {
+                self.sound_side(e).min(most)
+            };
+            let x = match e.align {
+                Some(Align::Center) => room.x + (room.w - side) / 2.0,
+                Some(Align::Right) => room.right() - side,
+                _ => room.x,
+            };
+            Rect::new(x, room.y + (room.h - side) / 2.0, side, side)
+        };
+        let picture = Picture {
+            src: key,
+            alt: e.alt.clone(),
+            mask: Mask::Circle,
+            place: e.place.clone(),
+            finish: e.finish.clone(),
+            ..Picture::default()
+        };
+        let before = out.len();
+        self.picture_of(&picture, Some((play, 1.0)), frame, path, None, out);
+        if e.hidden {
+            for shape in &mut out[before..] {
+                shape.unseen = true;
+            }
+        }
+    }
+
+    /// Lets the slide start a clip: an entry among the effects, after those
+    /// the element itself has.
+    pub(crate) fn start_clip(&mut self, start: ClipStart, shapes: &mut [Shape]) {
+        let start = match start {
+            ClipStart::Press => return,
+            ClipStart::Click => Start::Click,
+            ClipStart::With => Start::With,
+            ClipStart::After => Start::After,
+        };
+        let Some(shape) = shapes.iter_mut().find(|s| s.play().is_some()) else {
+            return;
+        };
+        self.effect_seq += 1;
+        let order = shape.effects.iter().map(|e| e.order).max().unwrap_or(0);
+        let duration = shape
+            .play()
+            .filter(|p| !p.looped && !p.hidden && p.slides == 1)
+            .and_then(|p| p.millis)
+            .unwrap_or(0);
+        shape.effects.push(Effect {
+            play: true,
+            start,
+            duration,
+            order,
+            seq: self.effect_seq,
+            ..Effect::none()
+        });
+    }
+}
+
+impl Shape {
+    /// How the shape plays, if it is a sound or a film.
+    pub fn play(&self) -> Option<&Play> {
+        match &self.kind {
+            ShapeKind::Picture(p) => p.play.as_deref(),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pictures_show_what_they_stand_for() {
+        let limits = kheru_ooxml::Limits::default();
+        let film = film_picture(1920, 1080, [10, 10, 10], [250, 250, 250]);
+        let info = image::sniff(&film, 4096, &limits).unwrap();
+        assert_eq!((info.width, info.height), (960, 540));
+        let sound = sound_picture([0, 0, 200], [255, 255, 255]);
+        assert!(image::sniff(&sound, 4096, &limits).is_ok());
+        assert!(film.len() < 40_000 && sound.len() < 20_000);
+    }
+
+    #[test]
+    fn inside_is_positive_within() {
+        let square = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
+        assert!((inside(&square, 5.0, 2.0) - 2.0).abs() < 1.0e-9);
+        assert!(inside(&square, 12.0, 5.0) < 0.0);
+    }
+}

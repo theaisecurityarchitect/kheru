@@ -88,15 +88,29 @@ fn read_bounded(mut from: impl Read, max: u64, what: &str) -> Result<Vec<u8>, St
 }
 
 /// The names of files the JSON refers to.
-fn wanted(value: &serde_json::Value, depth: usize, out: &mut Vec<String>) {
+///
+/// `clips` takes the names of sounds and films, which may be larger.
+fn wanted(value: &serde_json::Value, depth: usize, out: &mut Vec<String>, clips: &mut Vec<String>) {
     if depth > 200 || out.len() > 10_000 {
         return;
     }
     match value {
-        serde_json::Value::Array(items) => items.iter().for_each(|v| wanted(v, depth + 1, out)),
+        serde_json::Value::Array(items) => {
+            items.iter().for_each(|v| wanted(v, depth + 1, out, clips))
+        }
         serde_json::Value::Object(map) => {
+            let plays = matches!(
+                map.get("type").and_then(|t| t.as_str()),
+                Some("video" | "audio")
+            );
             for (key, v) in map {
                 match v {
+                    serde_json::Value::String(s) if plays && key == "src" => {
+                        if !s.starts_with("data:") {
+                            out.push(s.clone());
+                            clips.push(s.clone());
+                        }
+                    }
                     // New pictures for shapes of a file: shape name to file name.
                     serde_json::Value::Object(pictures) if key == "pictures" => {
                         for picture in pictures.values() {
@@ -104,21 +118,26 @@ fn wanted(value: &serde_json::Value, depth: usize, out: &mut Vec<String>) {
                                 Some(src) if !src.starts_with("data:") => out.push(src.to_owned()),
                                 Some(_) => {}
                                 // An object with "src" and "alt".
-                                None => wanted(picture, depth + 1, out),
+                                None => wanted(picture, depth + 1, out, clips),
                             }
                         }
                     }
                     serde_json::Value::String(s)
                         if matches!(
                             key.as_str(),
-                            "src" | "fallback" | "background_picture" | "template" | "edit"
+                            "src"
+                                | "poster"
+                                | "fallback"
+                                | "background_picture"
+                                | "template"
+                                | "edit"
                         ) =>
                     {
                         if !s.starts_with("data:") {
                             out.push(s.clone());
                         }
                     }
-                    _ => wanted(v, depth + 1, out),
+                    _ => wanted(v, depth + 1, out, clips),
                 }
             }
         }
@@ -134,8 +153,8 @@ fn load_assets(value: &serde_json::Value, dir: &Path, limits: &Limits) -> Assets
     let Ok(root) = dir.canonicalize() else {
         return assets;
     };
-    let mut names = Vec::new();
-    wanted(value, 0, &mut names);
+    let (mut names, mut clips) = (Vec::new(), Vec::new());
+    wanted(value, 0, &mut names, &mut clips);
     let templates: Vec<String> = ["template", "edit"]
         .iter()
         .filter_map(|key| value.get(key).and_then(|t| t.as_str()))
@@ -159,11 +178,13 @@ fn load_assets(value: &serde_json::Value, dir: &Path, limits: &Limits) -> Assets
         let Ok(file) = fs::File::open(&full) else {
             continue;
         };
-        // A template may be as large as an archive may be; anything else
-        // is a picture.
+        // A template may be as large as an archive may be, a film larger
+        // than a picture.
         let is_template = templates.contains(&name);
         let most = if is_template {
             limits.package.max_archive_bytes
+        } else if clips.contains(&name) {
+            limits.max_clip_bytes
         } else {
             limits.max_picture_bytes
         };
@@ -175,7 +196,7 @@ fn load_assets(value: &serde_json::Value, dir: &Path, limits: &Limits) -> Assets
             total += data.len() as u64;
             if total > limits.max_media_bytes {
                 eprintln!(
-                    "kheru: the pictures are larger together than {} bytes; \"{}\" and what follows were not read",
+                    "kheru: the pictures, sounds and films are larger together than {} bytes; \"{}\" and what follows were not read",
                     limits.max_media_bytes,
                     one_line(&name)
                 );

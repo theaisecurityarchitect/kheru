@@ -1,0 +1,23 @@
+{
+  "kheru": 1,
+  "info": {"title": "Sound and video"},
+  "lang": "en",
+  "slides": [
+    {"title": "A film among the text",
+     "left": ["Films are stored in the file, so nothing is missing when it is passed on.",
+              "A click on the picture plays it, another one stops it for a while."],
+     "right": [{"type": "video", "src": "colours.mp4", "poster": "colours.jpg", "mask": "rounded",
+                "alt": "Colours that flow into each other", "caption": "Six seconds of colour"}]},
+    {"title": "Only a part of it, and by itself",
+     "content": [{"type": "video", "src": "colours.mp4", "start": "after", "from": 1, "to": 4.5,
+                  "fade_in": 0.5, "fade_out": 0.5, "muted": true, "loop": true,
+                  "alt": "The same colours, from the first second on"}]},
+    {"title": "Sounds",
+     "left": [{"type": "heading", "text": "To click on"},
+              {"type": "audio", "src": "chime.mp3", "alt": "A chime", "volume": 60},
+              "The loudspeaker takes the accent colour of the theme, or one you name."],
+     "right": [{"type": "heading", "text": "With the next click"},
+               {"type": "audio", "src": "chime.mp3", "alt": "The same chime", "start": "click",
+                "color": "#B45309", "width": 72}]}
+  ]
+}

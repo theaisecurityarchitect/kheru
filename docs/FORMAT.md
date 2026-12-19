@@ -168,6 +168,7 @@ one paragraph made of pieces.
 | `enum` | A numbered list: `items`, `numbering` (`1.`, `1)`, `a.`, `a)`, `A.`, `i.`, `I.`), `start`. |
 | `text` | A box of text: `content`, `fill`, `stroke`, `radius`, `inset`, `shadow`, `valign`, `columns` (text flows through up to four), `fit`. |
 | `picture` | See [Pictures](#pictures). |
+| `video`, `audio` | A film or a sound, see [Sound and video](#sound-and-video). |
 | `table` | See [Tables](#tables). |
 | `diagram` | A diagram in the Mermaid notation, drawn with shapes: `source`, `alt`, see [Diagrams](#diagrams). |
 | `code` | Program code in the colours of its language, see [Code](#code). Among other text it stands in the line. |
@@ -428,7 +429,7 @@ with an `animate` of its own keeps it and plays it when its turn comes.
 
 Every effect is written the way PowerPoint writes it when it is chosen
 there, so the animation pane shows it under its own name and it can be
-changed afterwards. Not yet: sounds, effects started by a click on a
+changed afterwards. Not yet: sounds that belong to an effect, effects started by a click on a
 shape, a chart that comes series by series, text by word or letter, and
 changing the movement of a file that is edited.
 
@@ -494,6 +495,52 @@ out of the picture (an `image` inside may carry a PNG, JPEG or GIF as a
 that ask for too much work and no parts that use each other without end or
 come to millions of shapes. It has to say
 how large it is, with a `viewBox` or with `width` and `height`.
+
+## Sound and video
+
+```json
+{"type": "video", "src": "tour.mp4", "poster": "tour.jpg", "alt": "A walk through the plant"},
+{"type": "video", "src": "tour.mp4", "alt": "The new hall", "start": "after",
+ "from": 12, "to": 20.5, "muted": true, "loop": true},
+{"type": "audio", "src": "greeting.mp3", "alt": "The greeting of the board"},
+{"type": "audio", "src": "music.m4a", "alt": "", "hidden": true, "start": "with", "slides": "all"}
+```
+
+`src` is the name of a file handed over, or a `data:` address. Films are
+MP4 or MOV, sounds MP3, M4A or WAV; the kind is told from the content. The
+file is stored in the presentation, once, however often it plays. Kheru
+does not decode or convert it: a film in H.264 with AAC sound plays
+everywhere, and other encodings get a warning. A film that points to other
+files is refused. Sound and video cannot lie in a `group`.
+
+| Property | What it does |
+|---|---|
+| `start` | What starts it: `press` (a click on it, the default), `click` (the next click, like an effect), `with` (together with the effect before it) or `after` (by itself, once the effects before it are over). |
+| `volume` | From 0 to 100; 80 by default. |
+| `from`, `to` | The seconds at which it begins and ends, counted from the beginning of the file. The rest stays in the file but is not played. |
+| `fade_in`, `fade_out` | How many seconds it takes to fade. |
+| `loop` | Plays from the beginning again until the slide is left. |
+| `rewind` | Goes back to the beginning when it is over. |
+
+Among the effects of a slide it has the place the element has in the JSON.
+What is to play as soon as the slide appears therefore stands before
+everything that waits for a click. With `build` a film appears first and
+plays then.
+
+A `video` also has `poster`, `muted`, `full_screen`, `fit` (`contain`,
+`cover` or `stretch`), `mask`, `stroke` and `caption`, as a picture does.
+The poster is a PNG or JPEG in the proportions of the film, shown until it
+plays. Kheru cannot take a picture out of the film; without a poster it
+draws a dark one with a sign to play.
+
+An `audio` shows a round sign with a loudspeaker; `color` gives its colour,
+`align` its place and `width` its size. The colour is part of a picture and
+does not follow when the theme is changed in PowerPoint. `hidden` puts the
+sign above the slide, where it is not seen. `slides` lets the sound go on
+over so many slides, or over `"all"` that follow.
+
+Not yet: subtitles, bookmarks in a film, films on the web, and effects that
+stop or pause a clip.
 
 ## Tables
 
@@ -940,6 +987,6 @@ text, pictures without a description, words that have no effect.
 Input is treated as hostile, so everything is limited: the size of the
 JSON (16 MB) and the number of values in it, slides (500), elements,
 shapes on a slide, the effects a slide plays (1000), paragraphs, comments,
-pictures and their size, the rows and columns of tables, the values of charts, the size of the file written, and
+pictures (32 MB each), sounds and films (200 MB each, 240 MB with all pictures), the rows and columns of tables, the values of charts, the size of the file written, and
 the time the work may take (60 seconds). Reaching a limit is an error that
 names the limit. A library caller can set each one (`Limits`).

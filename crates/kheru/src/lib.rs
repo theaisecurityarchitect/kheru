@@ -28,6 +28,7 @@ mod highlight;
 mod icons;
 pub mod layout;
 mod math;
+pub mod media;
 mod metrics;
 pub mod model;
 pub mod motion;
@@ -75,11 +76,13 @@ pub struct Limits {
     pub max_paragraphs: usize,
     /// The most pieces of differently formatted text in the whole presentation.
     pub max_runs: usize,
-    /// The most pictures, counting each file once.
+    /// The most pictures, sounds and films, counting each file once.
     pub max_pictures: usize,
     /// The largest single picture in bytes.
     pub max_picture_bytes: u64,
-    /// The most bytes of all pictures together.
+    /// The largest single sound or video file in bytes.
+    pub max_clip_bytes: u64,
+    /// The most bytes of all pictures, sounds and films together.
     pub max_media_bytes: u64,
     /// The longest side of a picture in pixels.
     pub max_picture_side: u32,
@@ -127,7 +130,8 @@ impl Default for Limits {
             max_runs: 300_000,
             max_pictures: 2_000,
             max_picture_bytes: 32 << 20,
-            max_media_bytes: 256 << 20,
+            max_clip_bytes: 200 << 20,
+            max_media_bytes: 240 << 20,
             max_picture_side: 16_384,
             max_table_columns: 40,
             max_table_rows: 200,
@@ -200,6 +204,8 @@ pub struct Laid {
     pub slides: Vec<SceneSlide>,
     /// The pictures.
     pub media: Vec<Media>,
+    /// The sounds and films.
+    pub clips: Vec<media::Clip>,
     /// Things worth a look.
     pub warnings: Vec<Problem>,
     /// The template the design was read from, or the file that is changed.
@@ -593,7 +599,7 @@ fn lay_out_raw(
     if !problems.is_empty() {
         return Err(Failure { problems });
     }
-    let (slides, plan, media, errors, mut warnings) = {
+    let (slides, plan, media, clips, errors, mut warnings) = {
         let mut builder = layout::Builder::new(&design, &document, assets, limits);
         builder.deadline = limits.max_time.map(|t| started + t);
         builder.values = values.map(serde_json::Value::Object);
@@ -618,6 +624,7 @@ fn lay_out_raw(
             slides,
             plan,
             builder.media,
+            builder.clips,
             builder.errors,
             builder.warnings,
         )
@@ -649,6 +656,7 @@ fn lay_out_raw(
         design,
         slides,
         media,
+        clips,
         warnings,
         template,
         plan,
@@ -704,6 +712,7 @@ fn render_from(
         design: &laid.design,
         slides: &laid.slides,
         media: &laid.media,
+        clips: &laid.clips,
         info: &laid.document.info,
         lang: laid.document.lang.as_deref(),
         template: laid.template.as_ref(),

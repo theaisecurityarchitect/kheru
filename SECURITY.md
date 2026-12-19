@@ -6,6 +6,8 @@ an AI agent that has been taken over.
 - Nothing in a document is executed.
 - Kheru opens no network connection, and no file a document names unless the
   caller handed it over.
+- Sounds and films are not decoded. Their headers are read with every length
+  checked, and films that point to other files are refused.
 - Size, nesting, the number of slides, elements, paragraphs, pictures and
   chart values, image dimensions and time are limited; so is the size of the
   file that is written. Reaching a limit is an error, not a crash. The time

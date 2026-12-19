@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use crate::curve::{CurvePath, PathItem};
 use crate::decode::{Cx, Decode, Defs, object, words};
 use crate::layout::Builder;
+use crate::media::Play;
 use crate::scene::{PhKind, Shape, ShapeKind};
 use crate::values::OneOrMany;
 
@@ -435,6 +436,9 @@ pub struct Shift {
 /// An effect on a shape, checked and ready to write.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Effect {
+    /// Whether it plays the sound or the film of the shape; then the kind
+    /// means nothing.
+    pub play: bool,
     /// What happens.
     pub kind: EffectKind,
     /// The side it comes from, goes to or starts at.
@@ -466,6 +470,27 @@ pub struct Effect {
 }
 
 impl Effect {
+    /// An effect that does nothing yet.
+    pub(crate) fn none() -> Self {
+        Self {
+            play: false,
+            kind: EffectKind::Appear,
+            edge: Edge::Left,
+            vertical: false,
+            inward: false,
+            amount: 0.0,
+            path: String::new(),
+            start: Start::Click,
+            delay: 0,
+            duration: 0,
+            repeat: 1,
+            reverse: false,
+            paragraphs: false,
+            order: 0,
+            seq: 0,
+        }
+    }
+
     /// How long the effect keeps the slide busy.
     fn length(&self) -> u64 {
         let once = u64::from(self.duration) * if self.reverse { 2 } else { 1 };
@@ -800,6 +825,7 @@ impl Builder<'_> {
         }
         Some((
             Effect {
+                play: false,
                 kind,
                 edge: given.unwrap_or(usual),
                 vertical: e.orientation != Some(Orientation::Horizontal),
@@ -935,7 +961,7 @@ impl Builder<'_> {
     /// What has one plays it when its turn comes.
     pub(crate) fn build_up(&mut self, spec: &EffectSpec, shapes: &mut [Shape], path: &str) {
         let built = |s: &Shape| {
-            s.effects.is_empty()
+            untouched(s)
                 && !s.unseen
                 && !frame_of_the_slide(s)
                 && (!s.decorative || s.part_of.is_some() || is_line(s))
@@ -989,7 +1015,7 @@ impl Builder<'_> {
         // Whether anything came before, also by an effect of its own.
         let mut played = false;
         for (_, _, i) in order {
-            if !shapes[i].effects.is_empty() {
+            if !built(&shapes[i]) {
                 played = true;
                 for e in &mut shapes[i].effects {
                     let next = &mut self.effect_seq;
@@ -1009,7 +1035,12 @@ impl Builder<'_> {
             e.seq = self.effect_seq;
             e.start = follow(effect.start, first, !joins);
             e.paragraphs = by == By::Paragraph && has_paragraphs(&shapes[i]);
-            shapes[i].effects.push(e);
+            // What the slide plays by itself plays once it is there.
+            for own in &mut shapes[i].effects {
+                self.effect_seq += 1;
+                own.seq = self.effect_seq;
+            }
+            shapes[i].effects.insert(0, e);
             if !is_quiet_line(&shapes[i]) {
                 last = Some(i);
             }
@@ -1057,7 +1088,7 @@ impl Builder<'_> {
         for shape in shapes.iter() {
             let mut seen = true;
             let mut first = true;
-            let mut order: Vec<&Effect> = shape.effects.iter().collect();
+            let mut order: Vec<&Effect> = shape.effects.iter().filter(|e| !e.play).collect();
             order.sort_by_key(|e| (e.order, e.seq));
             for e in order {
                 if e.kind.enters() {
@@ -1087,6 +1118,7 @@ impl Builder<'_> {
         let mut written: Vec<(&Effect, &Shape)> = shapes
             .iter()
             .flat_map(|s| s.effects.iter().map(move |e| (e, s)))
+            .filter(|(e, _)| !e.play)
             .collect();
         if written.iter().all(|(e, _)| e.order == 0) {
             return;
@@ -1125,6 +1157,11 @@ impl Builder<'_> {
             }
         }
     }
+}
+
+/// Whether nobody has said yet how the shape comes.
+fn untouched(s: &Shape) -> bool {
+    s.effects.iter().all(|e| e.play)
 }
 
 fn is_line(s: &Shape) -> bool {
@@ -1439,6 +1476,146 @@ impl Timeline<'_> {
         self.w.end();
     }
 
+    /// Tells a sound or a film what to do.
+    fn call(&mut self, shape: u32, what: &str, millis: u32) {
+        let id = self.id();
+        self.w.start("p:cmd").attr("type", "call").attr("cmd", what);
+        self.w.start("p:cBhvr");
+        self.w
+            .start("p:cTn")
+            .attr("id", id)
+            .attr("dur", millis.max(1))
+            .attr("fill", "hold")
+            .end();
+        self.target(Target {
+            shape,
+            part: Part::All,
+        });
+        self.w.end();
+        self.w.end();
+    }
+
+    /// A moment at which a click on a shape counts.
+    fn on_click(&mut self, list: &str, shape: u32) {
+        self.w.start(list);
+        self.w
+            .start("p:cond")
+            .attr("evt", "onClick")
+            .attr("delay", 0);
+        self.target(Target {
+            shape,
+            part: Part::All,
+        });
+        self.w.end();
+        self.w.end();
+    }
+
+    /// What a click on a sound or a film does: it plays, or it pauses.
+    fn pressed(&mut self, shape: u32, play: &Play) {
+        let id = self.id();
+        self.w
+            .start("p:seq")
+            .attr("concurrent", 1)
+            .attr("nextAc", "seek");
+        self.w
+            .start("p:cTn")
+            .attr("id", id)
+            .attr("restart", "whenNotActive")
+            .attr("fill", "hold")
+            .attr("evtFilter", "cancelBubble")
+            .attr("nodeType", "interactiveSeq");
+        self.on_click("p:stCondLst", shape);
+        self.w
+            .start("p:endSync")
+            .attr("evt", "end")
+            .attr("delay", 0);
+        self.w.start("p:rtn").attr("val", "all").end();
+        self.w.end();
+        for _ in 0..2 {
+            self.w.start("p:childTnLst");
+            let id = self.id();
+            self.w.start("p:par");
+            self.w.start("p:cTn").attr("id", id).attr("fill", "hold");
+            self.delay(0);
+        }
+        self.w.start("p:childTnLst");
+        let id = self.id();
+        self.w.start("p:par");
+        self.w
+            .start("p:cTn")
+            .attr("id", id)
+            .attr("presetID", if play.video { 2 } else { 1 })
+            .attr("presetClass", "mediacall")
+            .attr("presetSubtype", 0)
+            .attr("fill", "hold")
+            .attr("nodeType", "clickEffect");
+        self.delay(0);
+        self.w.start("p:childTnLst");
+        if play.video {
+            self.call(shape, "togglePause", 1);
+        } else {
+            self.call(shape, "playFrom(0.0)", play.millis.unwrap_or(1));
+        }
+        self.w.end();
+        for _ in 0..3 {
+            // The time node, what holds it, and the list it is in.
+            self.w.end();
+            self.w.end();
+            self.w.end();
+        }
+        self.w.end();
+        self.on_click("p:nextCondLst", shape);
+        self.w.end();
+    }
+
+    /// The player of a sound or a film.
+    fn player(&mut self, shape: u32, play: &Play) {
+        self.w.start(if play.video { "p:video" } else { "p:audio" });
+        if play.full_screen {
+            self.w.attr("fullScrn", 1);
+        }
+        self.w.start("p:cMediaNode").attr("vol", play.volume);
+        if play.muted {
+            self.w.attr("mute", 1);
+        }
+        if play.slides > 1 {
+            self.w.attr("numSld", play.slides);
+        }
+        if play.hidden {
+            self.w.attr("showWhenStopped", 0);
+        }
+        let id = self.id();
+        self.w.start("p:cTn").attr("id", id);
+        if play.looped {
+            self.w.attr("repeatCount", "indefinite");
+        }
+        self.w
+            .attr("fill", if play.rewind { "remove" } else { "hold" })
+            .attr("display", 0);
+        self.w.start("p:stCondLst");
+        self.w.start("p:cond").attr("delay", "indefinite").end();
+        self.w.end();
+        if !play.video {
+            self.w.start("p:endCondLst");
+            self.w
+                .start("p:cond")
+                .attr("evt", "onStopAudio")
+                .attr("delay", 0);
+            self.w.start("p:tgtEl");
+            self.w.start("p:sldTgt").end();
+            self.w.end();
+            self.w.end();
+            self.w.end();
+        }
+        self.w.end();
+        self.target(Target {
+            shape,
+            part: Part::All,
+        });
+        self.w.end();
+        self.w.end();
+    }
+
     /// Sets a property at a moment.
     fn set(&mut self, t: Target, name: &str, value: &str, at: u32) {
         let id = self.id();
@@ -1557,6 +1734,9 @@ impl Timeline<'_> {
     /// What the effect does, as PowerPoint writes it.
     fn behaviours(&mut self, t: Target, e: &Effect) {
         use EffectKind as K;
+        if e.play {
+            return self.call(t.shape, "playFrom(0.0)", e.duration);
+        }
         let d = e.duration.max(2);
         let last = d - 1;
         match e.kind {
@@ -1851,6 +2031,9 @@ fn preset(e: &Effect) -> (u32, &'static str, u32) {
         (false, false) => 42,
     };
     let float = if e.edge == Edge::Top { 47 } else { 42 };
+    if e.play {
+        return (1, "mediacall", 0);
+    }
     match e.kind {
         K::Appear => (1, "entr", 0),
         K::Fade => (10, "entr", 0),
@@ -1925,7 +2108,11 @@ pub fn write_timing(w: &mut XmlWriter, shapes: &[(u32, &Shape)]) {
             }
         }
     }
-    if items.is_empty() {
+    let players: Vec<(u32, &Play)> = shapes
+        .iter()
+        .filter_map(|(id, s)| s.play().map(|p| (*id, p)))
+        .collect();
+    if items.is_empty() && players.is_empty() {
         return;
     }
     items.sort_by_key(|i| (i.effect.order, i.effect.seq));
@@ -1945,7 +2132,7 @@ pub fn write_timing(w: &mut XmlWriter, shapes: &[(u32, &Shape)]) {
             },
         }
     }
-    let by_itself = items[0].start != Start::Click;
+    let by_itself = items.first().is_some_and(|i| i.start != Start::Click);
 
     let mut t = Timeline { w, next: 2 };
     t.w.start("p:timing");
@@ -1957,101 +2144,112 @@ pub fn write_timing(w: &mut XmlWriter, shapes: &[(u32, &Shape)]) {
         .attr("restart", "never")
         .attr("nodeType", "tmRoot");
     t.w.start("p:childTnLst");
-    t.w.start("p:seq")
-        .attr("concurrent", 1)
-        .attr("nextAc", "seek");
-    t.w.start("p:cTn")
-        .attr("id", 2)
-        .attr("dur", "indefinite")
-        .attr("nodeType", "mainSeq");
-    t.w.start("p:childTnLst");
-    for (c, click) in clicks.iter().enumerate() {
-        let id = t.id();
-        t.w.start("p:par");
-        t.w.start("p:cTn").attr("id", id).attr("fill", "hold");
-        t.w.start("p:stCondLst");
-        t.w.start("p:cond").attr("delay", "indefinite").end();
-        if c == 0 && by_itself {
-            t.w.start("p:cond").attr("evt", "onBegin").attr("delay", 0);
-            t.w.start("p:tn").attr("val", 2).end();
-            t.w.end();
-        }
-        t.w.end();
+    if clicks.is_empty() {
+        // Only what is clicked on plays.
+        t.next = 1;
+    } else {
+        t.w.start("p:seq")
+            .attr("concurrent", 1)
+            .attr("nextAc", "seek");
+        t.w.start("p:cTn")
+            .attr("id", 2)
+            .attr("dur", "indefinite")
+            .attr("nodeType", "mainSeq");
         t.w.start("p:childTnLst");
-        let mut at: u64 = 0;
-        for moment in click {
+        for (c, click) in clicks.iter().enumerate() {
             let id = t.id();
             t.w.start("p:par");
             t.w.start("p:cTn").attr("id", id).attr("fill", "hold");
             t.w.start("p:stCondLst");
-            // A thousand effects of an hour each still fit the file's
-            // 32 bits of thousandths of a second.
-            t.w.start("p:cond")
-                .attr("delay", at.min(u64::from(u32::MAX)))
-                .end();
+            t.w.start("p:cond").attr("delay", "indefinite").end();
+            if c == 0 && by_itself {
+                t.w.start("p:cond").attr("evt", "onBegin").attr("delay", 0);
+                t.w.start("p:tn").attr("val", 2).end();
+                t.w.end();
+            }
             t.w.end();
             t.w.start("p:childTnLst");
-            for (n, item) in moment.iter().enumerate() {
-                let e = item.effect;
-                let (preset_id, class, subtype) = preset(e);
+            let mut at: u64 = 0;
+            for moment in click {
                 let id = t.id();
                 t.w.start("p:par");
-                t.w.start("p:cTn")
-                    .attr("id", id)
-                    .attr("presetID", preset_id)
-                    .attr("presetClass", class)
-                    .attr("presetSubtype", subtype);
-                if e.repeat > 1 {
-                    t.w.attr("repeatCount", u64::from(e.repeat) * 1000);
-                }
-                if e.kind == EffectKind::Move {
-                    t.w.attr("accel", 50_000).attr("decel", 50_000);
-                }
-                if e.reverse {
-                    t.w.attr("autoRev", "1");
-                }
-                if e.kind != EffectKind::Transparency {
-                    t.w.attr("fill", "hold");
-                }
-                if let Some(g) = item.group {
-                    t.w.attr("grpId", g);
-                }
-                t.w.attr(
-                    "nodeType",
-                    match (n, item.start) {
-                        (0, Start::Click) => "clickEffect",
-                        (0, Start::After) => "afterEffect",
-                        _ => "withEffect",
-                    },
-                );
-                t.delay(e.delay);
+                t.w.start("p:cTn").attr("id", id).attr("fill", "hold");
+                t.w.start("p:stCondLst");
+                // A thousand effects of an hour each still fit the file's
+                // 32 bits of thousandths of a second.
+                t.w.start("p:cond")
+                    .attr("delay", at.min(u64::from(u32::MAX)))
+                    .end();
+                t.w.end();
                 t.w.start("p:childTnLst");
-                t.behaviours(item.target, e);
+                for (n, item) in moment.iter().enumerate() {
+                    let e = item.effect;
+                    let (preset_id, class, subtype) = preset(e);
+                    let id = t.id();
+                    t.w.start("p:par");
+                    t.w.start("p:cTn")
+                        .attr("id", id)
+                        .attr("presetID", preset_id)
+                        .attr("presetClass", class)
+                        .attr("presetSubtype", subtype);
+                    if e.repeat > 1 {
+                        t.w.attr("repeatCount", u64::from(e.repeat) * 1000);
+                    }
+                    if e.kind == EffectKind::Move {
+                        t.w.attr("accel", 50_000).attr("decel", 50_000);
+                    }
+                    if e.reverse {
+                        t.w.attr("autoRev", "1");
+                    }
+                    if e.kind != EffectKind::Transparency {
+                        t.w.attr("fill", "hold");
+                    }
+                    if let Some(g) = item.group {
+                        t.w.attr("grpId", g);
+                    }
+                    t.w.attr(
+                        "nodeType",
+                        match (n, item.start) {
+                            (0, Start::Click) => "clickEffect",
+                            (0, Start::After) => "afterEffect",
+                            _ => "withEffect",
+                        },
+                    );
+                    t.delay(e.delay);
+                    t.w.start("p:childTnLst");
+                    t.behaviours(item.target, e);
+                    t.w.end();
+                    t.w.end();
+                    t.w.end();
+                }
                 t.w.end();
                 t.w.end();
                 t.w.end();
+                at += moment.iter().map(|i| i.effect.length()).max().unwrap_or(0);
             }
             t.w.end();
             t.w.end();
             t.w.end();
-            at += moment.iter().map(|i| i.effect.length()).max().unwrap_or(0);
         }
-        t.w.end();
-        t.w.end();
-        t.w.end();
+        t.w.end(); // p:childTnLst
+        t.w.end(); // p:cTn
+        for (list, evt) in [("p:prevCondLst", "onPrev"), ("p:nextCondLst", "onNext")] {
+            t.w.start(list);
+            t.w.start("p:cond").attr("evt", evt).attr("delay", 0);
+            t.w.start("p:tgtEl");
+            t.w.start("p:sldTgt").end();
+            t.w.end();
+            t.w.end();
+            t.w.end();
+        }
+        t.w.end(); // p:seq
     }
-    t.w.end(); // p:childTnLst
-    t.w.end(); // p:cTn
-    for (list, evt) in [("p:prevCondLst", "onPrev"), ("p:nextCondLst", "onNext")] {
-        t.w.start(list);
-        t.w.start("p:cond").attr("evt", evt).attr("delay", 0);
-        t.w.start("p:tgtEl");
-        t.w.start("p:sldTgt").end();
-        t.w.end();
-        t.w.end();
-        t.w.end();
+    for (shape, play) in players {
+        if play.video || !play.started {
+            t.pressed(shape, play);
+        }
+        t.player(shape, play);
     }
-    t.w.end(); // p:seq
     t.w.end(); // p:childTnLst
     t.w.end(); // p:cTn
     t.w.end(); // p:par

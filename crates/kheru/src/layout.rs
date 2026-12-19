@@ -38,6 +38,8 @@ pub struct Builder<'a> {
     pub limits: &'a Limits,
     /// Pictures used so far.
     pub media: Vec<Media>,
+    /// Sounds and films used so far.
+    pub clips: Vec<crate::media::Clip>,
     /// The values that were filled into the document, if it asked for data:
     /// the placeholders of a file that is changed are filled from them.
     pub values: Option<serde_json::Value>,
@@ -293,6 +295,7 @@ impl<'a> Builder<'a> {
             assets,
             limits,
             media: Vec::new(),
+            clips: Vec::new(),
             values: None,
             fill_work: 0,
             media_index: BTreeMap::new(),
@@ -1413,6 +1416,23 @@ impl<'a> Builder<'a> {
                     grows: false,
                 }
             }
+            Block::Video(e) => {
+                let aspect = self.film_aspect(&e.src);
+                let caption = if e.caption.is_empty() { 0.0 } else { 26.0 * s };
+                Want {
+                    min: 60.0 * s + caption,
+                    pref: width / aspect.unwrap_or(1.6) + caption,
+                    grows: false,
+                }
+            }
+            Block::Audio(e) => {
+                let side = self.sound_side(e).min(width);
+                Want {
+                    min: side.min(24.0 * s),
+                    pref: side,
+                    grows: false,
+                }
+            }
             Block::Diagram(e) => {
                 let h = self.diagram_height(e, width);
                 Want {
@@ -1593,9 +1613,24 @@ impl<'a> Builder<'a> {
                 _ => {}
             }
         }
-        let Some(animate) = animate.filter(|a| !a.list.is_empty()) else {
-            return;
-        };
+        if let Some(animate) = animate.filter(|a| !a.list.is_empty()) {
+            self.animate_element(animate, before, out, path);
+        }
+        match block {
+            Block::Video(e) => self.start_clip(e.playing.start, &mut out[before..]),
+            Block::Audio(e) => self.start_clip(e.playing.start, &mut out[before..]),
+            _ => {}
+        }
+    }
+
+    /// Gives the shapes of an element the effects it asks for.
+    fn animate_element(
+        &mut self,
+        animate: &crate::motion::Animate,
+        before: usize,
+        out: &mut [Shape],
+        path: &str,
+    ) {
         let at = format!("{path}/animate");
         if self.group_depth > 0 {
             self.error(
@@ -1651,6 +1686,8 @@ impl<'a> Builder<'a> {
             Block::Icon(e) => self.icon_el(e, frame, ink, path, out),
             Block::Group(e) => self.group_el(e, ink, path, out),
             Block::Picture(e) => self.picture(e, frame, path, ph, out),
+            Block::Video(e) => self.video(e, frame, path, out),
+            Block::Audio(e) => self.audio(e, frame, ink, path, out),
             Block::Table(e) => self.table(e, frame, ink, path, ph, out),
             Block::Chart(e) => self.chart(e, frame, ink, path, ph, out),
             Block::Diagram(e) => self.diagram(e, frame, ink, path, out),
@@ -1745,6 +1782,20 @@ impl<'a> Builder<'a> {
             Block::Icon(e) => {
                 let side = self.icon_side(e);
                 (side, side)
+            }
+            Block::Audio(e) => {
+                let side = self.sound_side(e);
+                (side, side)
+            }
+            Block::Video(e) => {
+                let aspect = self.film_aspect(&e.src).unwrap_or(1.6);
+                let w = place.width.map(|d| d.resolve(self.design.size.width));
+                let h = place.height.map(|d| d.resolve(self.design.size.height));
+                match (w, h) {
+                    (Some(w), None) => (w, w / aspect),
+                    (None, Some(h)) => (h * aspect, h),
+                    _ => (content.w / 2.0, content.w / 2.0 / aspect),
+                }
             }
             Block::Picture(p) => {
                 let aspect = self.aspect(&p.src).unwrap_or(1.5);

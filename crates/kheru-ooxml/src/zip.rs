@@ -279,12 +279,18 @@ impl Writer {
         }
         let too_big = || limit("bytes in the archive", u64::from(u32::MAX));
         let size = u32::try_from(data.len()).map_err(|_| too_big())?;
-        let packed = if data.is_empty() {
+        // Pictures and films are packed already: where the beginning does not
+        // get smaller the rest is not tried.
+        const TRIED: usize = 1 << 16;
+        let packed_already = data.len() > 4 * TRIED
+            && compress_to_vec(&data[..TRIED], 6).len() > TRIED / 100 * 98
+            && compress_to_vec(&data[data.len() / 2..][..TRIED], 6).len() > TRIED / 100 * 98;
+        let packed = if data.is_empty() || packed_already {
             Vec::new()
         } else {
             compress_to_vec(data, 6)
         };
-        let (method, body): (u16, &[u8]) = if !data.is_empty() && packed.len() < data.len() {
+        let (method, body): (u16, &[u8]) = if !packed.is_empty() && packed.len() < data.len() {
             (8, &packed)
         } else {
             (0, data)

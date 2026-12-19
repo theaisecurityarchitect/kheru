@@ -866,6 +866,149 @@ object! {
     required(src)
 }
 
+words! {
+    /// What starts a sound or a film.
+    pub enum ClipStart {
+        /// Somebody clicks on it.
+        Press = "press",
+        /// The next click, like an effect.
+        Click = "click",
+        /// The slide, together with the effect before it.
+        With = "with",
+        /// The slide by itself, once the effects before it are over.
+        After = "after",
+    }
+}
+
+/// Whether a clip plays again and again. Written as "loop", which is a word
+/// of its own in Rust.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Again(pub bool);
+
+impl crate::decode::Object for Again {
+    const NAME: &'static str = "Again";
+    const DOC: &'static str = "Whether a clip plays again and again.";
+    const REQUIRED: &'static [&'static str] = &[];
+
+    fn set(&mut self, key: &str, v: &Value, cx: &mut Cx) -> bool {
+        if key == "loop" {
+            self.0 = bool::decode(v, cx).unwrap_or_default();
+        }
+        key == "loop"
+    }
+
+    fn keys(out: &mut Vec<&'static str>) {
+        out.push("loop");
+    }
+
+    fn properties(defs: &mut Defs, out: &mut Map<String, Value>) {
+        out.insert(
+            "loop".to_owned(),
+            crate::decode::described(
+                bool::schema(defs),
+                "Plays from the beginning again until it is stopped or the slide is left.",
+            ),
+        );
+    }
+}
+
+object! {
+    /// How a sound or a film plays.
+    pub struct Playing {
+        /// What starts it: "press", a click on it, by default.
+        pub start: ClipStart,
+        /// How loud it is, from 0 to 100. 80 by default.
+        pub volume: Option<f64>,
+        /// The second at which it begins, such as 2.5.
+        pub from: Option<f64>,
+        /// The second at which it ends, counted from the beginning of the file.
+        pub to: Option<f64>,
+        /// How many seconds it takes to fade in.
+        pub fade_in: Option<f64>,
+        /// How many seconds it takes to fade out.
+        pub fade_out: Option<f64>,
+        /// Goes back to the beginning when it is over.
+        pub rewind: bool,
+    }
+    flatten(again: Again)
+}
+
+object! {
+    /// A film that plays on the slide. It is stored in the presentation.
+    pub struct VideoEl {
+        /// The name of an MP4 or MOV file among the files handed over, or a
+        /// `data:` address. H.264 with AAC sound plays everywhere.
+        pub src: String,
+        /// The picture that is shown until the film plays, named like
+        /// `src`. Without one Kheru draws a dark one with a sign to play.
+        pub poster: Option<String>,
+        /// What the film shows, for people who cannot see it.
+        pub alt: Option<String>,
+        /// Plays without sound.
+        pub muted: bool,
+        /// Fills the whole screen while it plays.
+        pub full_screen: bool,
+        /// How the film fills its frame. "contain" by default.
+        pub fit: PictureFit,
+        /// The outline the film is cut to.
+        pub mask: Mask,
+        /// A border.
+        pub stroke: Option<StrokeSpec>,
+        /// A caption below the film.
+        pub caption: Inline,
+    }
+    flatten(playing: Playing, place: Place, finish: Finish)
+    required(src)
+}
+
+/// On how many slides a sound goes on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Slides {
+    /// This one and all that follow.
+    All,
+    /// So many, with this one.
+    Number(u32),
+}
+
+impl Decode for Slides {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        match (v.as_str(), v.as_u64()) {
+            (Some("all"), _) => Some(Self::All),
+            (_, Some(n @ 1..=998)) => Some(Self::Number(n as u32)),
+            _ => {
+                cx.expected("a number of slides from 1 to 998, or \"all\"", v);
+                None
+            }
+        }
+    }
+    fn schema(_: &mut Defs) -> Value {
+        json!({ "anyOf": [{ "const": "all" }, { "type": "integer", "minimum": 1, "maximum": 998 }] })
+    }
+}
+
+object! {
+    /// A sound. It is stored in the presentation.
+    pub struct AudioEl {
+        /// The name of an MP3, M4A or WAV file among the files handed over,
+        /// or a `data:` address.
+        pub src: String,
+        /// What is to be heard, for people who cannot hear it or see the
+        /// sign.
+        pub alt: Option<String>,
+        /// On how many slides it goes on, counting this one, or "all".
+        pub slides: Option<Slides>,
+        /// Shows no loudspeaker. The sound then needs a "start".
+        pub hidden: bool,
+        /// The colour of the round sign with the loudspeaker. The accent
+        /// colour by default.
+        pub color: Option<Paint>,
+        /// Where the sign stands in a wider room: "left" by default.
+        pub align: Option<Align>,
+    }
+    flatten(playing: Playing, place: Place, finish: Finish)
+    required(src)
+}
+
 object! {
     /// A cell of a table with its own settings. A cell without settings is
     /// written as its text alone.
@@ -1361,6 +1504,8 @@ pub const ELEMENT_KINDS: &[&str] = &[
     "text",
     "picture",
     "image",
+    "video",
+    "audio",
     "table",
     "chart",
     "diagram",
@@ -1396,6 +1541,10 @@ pub enum Block {
     Text(Box<TextBox>),
     /// A picture.
     Picture(Box<Picture>),
+    /// A film.
+    Video(Box<VideoEl>),
+    /// A sound.
+    Audio(Box<AudioEl>),
     /// A table.
     Table(Box<TableEl>),
     /// A chart.
@@ -1452,6 +1601,8 @@ impl Block {
             Self::Line(_) | Self::Group(_) => true,
             Self::Curve(e) => e.view.is_none() && free(&e.place),
             Self::Polygon(e) => e.sides.is_none() && free(&e.place),
+            // A sound without a sign takes no room.
+            Self::Audio(e) => e.hidden,
             _ => false,
         }
     }
@@ -1461,6 +1612,8 @@ impl Block {
         Some(match self {
             Self::Text(e) => &e.place,
             Self::Picture(e) => &e.place,
+            Self::Video(e) => &e.place,
+            Self::Audio(e) => &e.place,
             Self::Table(e) => &e.place,
             Self::Chart(e) => &e.place,
             Self::Diagram(e) => &e.place,
@@ -1511,6 +1664,8 @@ impl Block {
                 "enum" => Self::Enum(decode_map(m, cx, t)),
                 "text" => Self::Text(Box::new(decode_map(m, cx, t))),
                 "picture" | "image" => Self::Picture(Box::new(decode_map(m, cx, t))),
+                "video" => Self::Video(Box::new(decode_map(m, cx, t))),
+                "audio" => Self::Audio(Box::new(decode_map(m, cx, t))),
                 "table" => Self::Table(Box::new(decode_map(m, cx, t))),
                 "chart" => Self::Chart(Box::new(decode_map(m, cx, t))),
                 "diagram" => Self::Diagram(Box::new(decode_map(m, cx, t))),
@@ -1649,6 +1804,8 @@ impl Decode for Content {
                 tagged_schema::<Enum>(defs, "enum", &[]),
                 tagged_schema::<TextBox>(defs, "text", &[]),
                 tagged_schema::<Picture>(defs, "picture", &[]),
+                tagged_schema::<VideoEl>(defs, "video", &[]),
+                tagged_schema::<AudioEl>(defs, "audio", &[]),
                 tagged_schema::<TableEl>(defs, "table", &[]),
                 tagged_schema::<ChartEl>(defs, "chart", &[]),
                 tagged_schema::<DiagramEl>(defs, "diagram", &[]),
