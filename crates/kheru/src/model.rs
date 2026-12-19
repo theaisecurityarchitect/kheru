@@ -2332,11 +2332,11 @@ object! {
         /// The categories along the axis, or the slices of a pie. Left out,
         /// they stay.
         pub categories: Option<Vec<String>>,
-        /// The series in their order: the first takes the look of the first
+        /// The series in the order of the legend: the first takes the look of the first
         /// one of the chart, and so on. A series of the chart that is not
         /// listed goes; one more is drawn like the last, in another colour.
         /// Left out, all stay.
-        pub series: Vec<SeriesData>,
+        pub series: Option<Vec<SeriesData>>,
         /// Another title, where the chart has one.
         pub title: Option<String>,
         /// A new description for people who cannot see the chart.

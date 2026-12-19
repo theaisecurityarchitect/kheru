@@ -1,10 +1,10 @@
 //! New data for charts and tables that a file already holds. How they look
 //! stays; what they show is exchanged.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use kheru_ooxml::ns;
-use kheru_ooxml::workbook::{self, CellValue, SHEET_NAME, column_name, number};
+use kheru_ooxml::workbook::{self, Book, CellValue, SHEET_NAME, column_name, number};
 use kheru_ooxml::xml::{Attr, Element, Node};
 
 use crate::format::Date;
@@ -29,13 +29,19 @@ pub struct Most {
 
 /// What came of a chart.
 pub struct Reworked {
-    /// The rows of its workbook.
-    pub sheet: Vec<Vec<CellValue>>,
+    /// What its workbook has to hold; nothing, if the data stays.
+    pub book: Option<Book>,
     /// Values it shows now.
     pub points: usize,
-    /// What did not stay, in words.
-    pub lost: Vec<&'static str>,
+    /// What the author has to know, a sentence each.
+    pub notes: Vec<String>,
 }
+
+/// The most bytes the names of categories take in all series together.
+const MAX_NAMES: usize = 8_000_000;
+
+/// The most points that get a colour of their own.
+const MAX_COLOURED: usize = 200;
 
 /// The categories of a chart.
 enum Names {
@@ -65,6 +71,15 @@ struct Row {
     sizes: Vec<Option<f64>>,
     /// The formats of the numbers: values, x, sizes.
     formats: [String; 3],
+    /// What the file names by a reference without saying what is there:
+    /// values, x, sizes, the name.
+    unknown: [bool; 4],
+    /// Its place in the order of the legend, as the file has it.
+    order: usize,
+    /// Whether the chart it is in is one of stocks.
+    stock: bool,
+    /// How many points it had.
+    had: usize,
 }
 
 fn c<'e>(e: &'e Element, name: &str) -> Option<&'e Element> {
@@ -75,12 +90,29 @@ fn val<'e>(e: &'e Element, name: &str) -> Option<&'e str> {
     c(e, name)?.attr("val")
 }
 
-/// The points a chart remembers below an element, and their format.
-fn points(el: Option<&Element>, most: usize) -> (Vec<Option<String>>, String) {
+/// The points a chart remembers below an element.
+#[derive(Default)]
+struct Points {
+    texts: Vec<Option<String>>,
+    format: String,
+    /// There is a reference, but not what was found there.
+    unknown: bool,
+    /// There are more than may be.
+    more: bool,
+}
+
+fn points(el: Option<&Element>, most: usize) -> Points {
     let mut out: Vec<Option<String>> = Vec::new();
     let mut format = "General".to_owned();
-    let Some(el) = el else { return (out, format) };
+    let (mut more, mut caches, mut refers) = (false, 0usize, false);
+    let Some(el) = el else {
+        return Points {
+            format,
+            ..Points::default()
+        };
+    };
     el.walk(&mut |e| {
+        refers |= e.is(ns::C, "f");
         if !e.is(ns::C, "numCache")
             && !e.is(ns::C, "strCache")
             && !e.is(ns::C, "numLit")
@@ -88,37 +120,51 @@ fn points(el: Option<&Element>, most: usize) -> (Vec<Option<String>>, String) {
         {
             return;
         }
+        caches += 1;
         if let Some(f) = c(e, "formatCode") {
             format = f.text().chars().take(200).collect();
         }
         let count = val(e, "ptCount")
             .and_then(|v| v.parse::<usize>().ok())
-            .unwrap_or(0)
-            .min(most);
+            .unwrap_or(0);
+        more |= count > most;
+        let count = count.min(most);
         if out.len() < count {
             out.resize(count, None);
         }
         for pt in e.children_named(ns::C, "pt") {
-            let Some(i) = pt
-                .attr("idx")
-                .and_then(|v| v.parse::<usize>().ok())
-                .filter(|i| *i < most)
-            else {
+            let Some(i) = pt.attr("idx").and_then(|v| v.parse::<usize>().ok()) else {
                 continue;
             };
+            if i >= most {
+                more = true;
+                continue;
+            }
             if out.len() <= i {
                 out.resize(i + 1, None);
             }
             out[i] = c(pt, "v").map(Element::text);
         }
     });
-    (out, format)
+    Points {
+        texts: out,
+        format,
+        unknown: refers && caches == 0,
+        more,
+    }
 }
 
-fn numbers(el: Option<&Element>, most: usize) -> (Vec<Option<f64>>, String) {
-    let (texts, format) = points(el, most);
-    let read = |t: Option<String>| t?.trim().parse::<f64>().ok().filter(|v| v.is_finite());
-    (texts.into_iter().map(read).collect(), format)
+fn numbers(texts: &[Option<String>]) -> Vec<Option<f64>> {
+    texts
+        .iter()
+        .map(|t| {
+            t.as_deref()?
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite())
+        })
+        .collect()
 }
 
 /// The day a spreadsheet counts for a date: days since the end of 1899.
@@ -263,29 +309,169 @@ fn recolour(e: &mut Element, old: &Element, new: &Element) {
     }
 }
 
+/// Where every point has a colour of its own, as the slices of a pie, new
+/// points get one too.
+fn colour_points(ser: &mut Element, had: usize, n: usize) {
+    let own: Vec<&Element> = ser.children_named(ns::C, "dPt").collect();
+    let fills: Vec<Option<Element>> = own.iter().map(|p| main_fill(p)).collect();
+    if had < 2 || n <= had || own.len() != had || fills[0] == fills[1] {
+        return;
+    }
+    let (Some(like), Some(Some(old))) = (own.last(), fills.last()) else {
+        return;
+    };
+    let mut new = Vec::new();
+    for i in had..n.min(MAX_COLOURED) {
+        let mut point = (*like).clone();
+        point
+            .children
+            .retain(|n| !matches!(n, Node::Element(e) if e.local() == "extLst"));
+        if let Some(e) = point.child_mut(ns::C, "idx") {
+            e.set_attr("val", i.to_string());
+        }
+        recolour(&mut point, old, &accent(old, i));
+        new.push(Node::Element(point));
+    }
+    let last = ser
+        .children
+        .iter()
+        .rposition(|n| matches!(n, Node::Element(e) if e.is(ns::C, "dPt")));
+    if let Some(at) = last {
+        ser.children.splice(at + 1..at + 1, new);
+    }
+}
+
+/// The fill `old` in the colour that comes at a place.
+fn accent(old: &Element, place: usize) -> Element {
+    let mut color = Element::new("a:schemeClr", ns::A);
+    color.attrs.push(Attr {
+        name: "xmlns:a".into(),
+        ns: None,
+        value: ns::A.into(),
+    });
+    color.set_attr("val", format!("accent{}", place % 6 + 1));
+    let mut fill = old.clone();
+    fill.children = vec![Node::Element(color)];
+    fill
+}
+
+/// The smallest numbers that are not taken yet.
+fn free(taken: &mut BTreeSet<usize>) -> usize {
+    let n = (0..).find(|n| !taken.contains(n)).unwrap_or(0);
+    taken.insert(n);
+    n
+}
+
+/// Whether a label takes its text from cells of the old sheet.
+fn from_cells(label: &Element) -> bool {
+    let mut found = false;
+    label.walk(&mut |e| {
+        found |= e.local() == "dlblFieldTable"
+            || e.local() == "fld"
+                && e.attr("type")
+                    .is_some_and(|t| t.eq_ignore_ascii_case("CELLRANGE") || t.starts_with('['));
+    });
+    found
+}
+
+/// A title that shows a cell becomes one with the same text of its own: the
+/// cell is gone with the old workbook.
+fn free_titles(e: &mut Element, prefix: &str) {
+    for child in e.elements_mut() {
+        free_titles(child, prefix);
+    }
+    if !e.is(ns::C, "title") {
+        return;
+    }
+    let linked = c(e, "tx").filter(|t| c(t, "strRef").is_some());
+    let Some(text) = linked.map(|t| points(Some(t), 1).texts.into_iter().flatten().next()) else {
+        return;
+    };
+    // The look of a linked title stands beside it.
+    let mut rich = c(e, "txPr").cloned().unwrap_or_else(|| {
+        let mut made = Element::new("txPr", ns::C);
+        for name in ["a:bodyPr", "a:p"] {
+            let mut e = Element::new(name, ns::A);
+            e.attrs.push(Attr {
+                name: "xmlns:a".into(),
+                ns: None,
+                value: ns::A.into(),
+            });
+            made.children.push(Node::Element(e));
+        }
+        made
+    });
+    rich.name = format!("{prefix}rich");
+    set_run(&mut rich, &text.unwrap_or_default());
+    if let Some(tx) = e.child_mut(ns::C, "tx") {
+        tx.children = vec![Node::Element(rich)];
+    }
+    e.children
+        .retain(|n| !matches!(n, Node::Element(e) if e.is(ns::C, "txPr")));
+}
+
+/// What the values of a chart reach over on an axis: from the lowest to the
+/// highest, those that are stacked added up.
+fn widen(range: &mut Option<(f64, f64)>, v: f64) {
+    let (lo, hi) = range.unwrap_or((v, v));
+    *range = Some((lo.min(v), hi.max(v)));
+}
+
+/// Ends of axes that were set at zero go where the new values cross it;
+/// other ends that cut off values are told.
+fn fit_axes(
+    area: &mut Element,
+    ranges: &BTreeMap<String, Option<(f64, f64)>>,
+    notes: &mut Vec<String>,
+) {
+    for axis in area.elements_mut().filter(|e| e.is(ns::C, "valAx")) {
+        let range = val(axis, "axId").and_then(|id| ranges.get(id)).copied();
+        let Some((lo, hi)) = range.flatten() else {
+            continue;
+        };
+        let Some(scaling) = axis.child_mut(ns::C, "scaling") else {
+            continue;
+        };
+        let end = |name: &str| val(scaling, name).and_then(|v| v.parse::<f64>().ok());
+        let (min, max) = (end("min"), end("max"));
+        let gone = [
+            ("min", min == Some(0.0) && lo < 0.0),
+            ("max", max == Some(0.0) && hi > 0.0),
+        ];
+        for (name, _) in gone.iter().filter(|g| g.1) {
+            scaling
+                .children
+                .retain(|n| !matches!(n, Node::Element(e) if e.is(ns::C, name)));
+        }
+        if min.is_some_and(|m| m != 0.0 && lo < m) || max.is_some_and(|m| m != 0.0 && hi > m) {
+            let show = |v: Option<f64>| v.map_or("…".to_owned(), number);
+            notes.push(format!(
+                "an axis of the chart is set from {} to {} and cuts off some of the new values",
+                show(min),
+                show(max)
+            ));
+        }
+    }
+}
+
 /// A series that looks like another one, but in the next colour.
-fn another(like: &Element, index: usize) -> Element {
+fn another(like: &Element, index: usize, place: usize) -> Element {
     let mut new = like.clone();
     new.children.retain(|n| match n {
         Node::Element(e) => !matches!(e.local(), "dPt" | "extLst" | "errBars" | "trendline"),
         Node::Text(_) => true,
     });
-    for (name, value) in [("idx", index), ("order", index)] {
-        if let Some(e) = new.child_mut(ns::C, name) {
-            e.set_attr("val", value.to_string());
-        }
+    // What single points are called belongs to their values.
+    if let Some(labels) = new.child_mut(ns::C, "dLbls") {
+        labels
+            .children
+            .retain(|n| !matches!(n, Node::Element(e) if e.is(ns::C, "dLbl")));
+    }
+    if let Some(e) = new.child_mut(ns::C, "idx") {
+        e.set_attr("val", index.to_string());
     }
     if let Some(old) = main_fill(like) {
-        let mut color = Element::new("a:schemeClr", ns::A);
-        color.attrs.push(Attr {
-            name: "xmlns:a".into(),
-            ns: None,
-            value: ns::A.into(),
-        });
-        color.set_attr("val", format!("accent{}", index % 6 + 1));
-        let mut fill = old.clone();
-        fill.children = vec![Node::Element(color)];
-        recolour(&mut new, &old, &fill);
+        recolour(&mut new, &old, &accent(&old, place));
     }
     new
 }
@@ -309,6 +495,28 @@ pub fn chart(root: &mut Element, data: &ChartData, most: &Most) -> Result<Rework
             .rsplit_once(':')
             .map_or(String::new(), |(p, _)| format!("{p}:")),
     };
+    if data.series.as_ref().is_some_and(Vec::is_empty) {
+        return wrong(
+            "/series",
+            "the list is empty; a chart needs a series",
+            Some("leave \"series\" out to keep the old ones, or remove the slide"),
+        );
+    }
+    if data.categories.as_ref().is_some_and(Vec::is_empty) {
+        return wrong("/categories", "a chart needs a category", None);
+    }
+    if data.series.is_none() && data.categories.is_none() {
+        // The numbers stay, and so does the workbook.
+        if let Some(title) = &data.title {
+            set_title(root, title, &make.prefix)?;
+        }
+        return Ok(Reworked {
+            book: None,
+            points: 0,
+            notes: Vec::new(),
+        });
+    }
+    let given = data.series.as_deref().unwrap_or_default();
     let from_1904 =
         c(root, "date1904").is_some_and(|e| !matches!(e.attr("val"), Some("0" | "false")));
     let Some(area) = root.path(ns::C, &["chart", "plotArea"]) else {
@@ -322,6 +530,15 @@ pub fn chart(root: &mut Element, data: &ChartData, most: &Most) -> Result<Rework
     let mut stepped = false;
     let (mut xy, mut other, mut bubbles, mut pie) = (false, false, false, false);
     let mut used = BTreeSet::new();
+    let mut notes: Vec<String> = Vec::new();
+    let too_many = || {
+        wrong(
+            "",
+            format!("the chart has more than {} values", most.points),
+            None,
+        )
+    };
+    let mut unnamed = false;
     let mut total = 0usize;
     for plot in area.elements().filter(|e| e.ns.as_ref() == ns::C) {
         for ser in plot.children_named(ns::C, "ser") {
@@ -342,47 +559,65 @@ pub fn chart(root: &mut Element, data: &ChartData, most: &Most) -> Result<Rework
             if let Some(i) = val(ser, "idx").and_then(|v| v.parse::<usize>().ok()) {
                 used.insert(i);
             }
-            let name = c(ser, "tx").and_then(|t| {
-                points(Some(t), 1)
-                    .0
+            let name = points(c(ser, "tx"), 1);
+            let mut row = Row {
+                name: name
+                    .texts
                     .into_iter()
                     .next()
                     .flatten()
-                    .or_else(|| c(t, "v").map(Element::text))
-            });
-            let mut row = Row {
-                name,
+                    .or_else(|| c(ser, "tx").and_then(|t| c(t, "v")).map(Element::text)),
+                order: val(ser, "order")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(rows.len()),
+                stock: plot.local() == "stockChart",
                 ..Row::default()
             };
             let y = c(ser, "val").or_else(|| c(ser, "yVal"));
             if y.is_none() {
                 return wrong("", "a series of the chart has no values", None);
             }
-            (row.values, row.formats[0]) = numbers(y, most.points);
-            (row.x, row.formats[1]) = numbers(c(ser, "xVal"), most.points);
-            (row.sizes, row.formats[2]) = numbers(c(ser, "bubbleSize"), most.points);
+            let [y, x, size] =
+                [y, c(ser, "xVal"), c(ser, "bubbleSize")].map(|e| points(e, most.points));
+            if y.more || x.more || size.more {
+                return too_many();
+            }
+            row.unknown = [y.unknown, x.unknown, size.unknown, name.unknown];
+            row.values = numbers(&y.texts);
+            row.had = y.texts.len();
+            row.x = numbers(&x.texts);
+            row.sizes = numbers(&size.texts);
+            // Where x is a word, a program counts the points instead.
+            if x.texts
+                .iter()
+                .zip(&row.x)
+                .any(|(t, n)| t.is_some() && n.is_none())
+            {
+                row.x = (1..=row.x.len()).map(|i| Some(i as f64)).collect();
+                if !given.get(rows.len()).is_some_and(|g| g.x.is_some()) {
+                    notes.push(
+                        "\"x\" was words in the file; the points are counted 1, 2, 3 now".into(),
+                    );
+                }
+            }
+            row.formats = [y.format, x.format, size.format];
             total += row.values.len() + row.x.len() + row.sizes.len();
             if total > most.points.saturating_mul(3) {
-                return wrong(
-                    "",
-                    format!("the chart has more than {} values", most.points),
-                    None,
-                );
+                return too_many();
             }
             if let Some(cat) = c(ser, "cat")
                 && matches!(names, Names::None)
             {
                 stepped = c(cat, "multiLvlStrRef").is_some();
+                let found = points(Some(cat), most.points);
+                if found.more {
+                    return too_many();
+                }
+                unnamed = found.unknown;
                 names = if c(cat, "numRef").is_some() || c(cat, "numLit").is_some() {
-                    let (mut n, f) = numbers(Some(cat), most.points);
-                    if from_1904 && dates {
-                        for v in n.iter_mut().flatten() {
-                            *v += 1462.0;
-                        }
-                    }
-                    Names::Numbers(n, f, dates)
+                    Names::Numbers(numbers(&found.texts), found.format, dates)
                 } else {
-                    Names::Texts(points(Some(cat), most.points).0)
+                    Names::Texts(found.texts)
                 };
             }
             rows.push(row);
@@ -399,6 +634,18 @@ pub fn chart(root: &mut Element, data: &ChartData, most: &Most) -> Result<Rework
         );
     }
     let before = rows.len();
+    // Series are named in the order the legend shows, which need not be the
+    // one they have in the file. `places[i]` is where the i-th of the file
+    // stands.
+    let mut sorted: Vec<usize> = (0..before).collect();
+    sorted.sort_by_key(|i| rows[*i].order);
+    let mut stands = vec![0usize; before];
+    for (place, i) in sorted.iter().enumerate() {
+        stands[*i] = place;
+    }
+    let mut by_file: Vec<Option<Row>> = rows.into_iter().map(Some).collect();
+    let mut rows: Vec<Row> = sorted.iter().filter_map(|i| by_file[*i].take()).collect();
+    let stocks = rows.iter().filter(|r| r.stock).count();
 
     // The new data over it.
     let long = |t: &str| t.chars().count() > most.label;
@@ -419,7 +666,8 @@ pub fn chart(root: &mut Element, data: &ChartData, most: &Most) -> Result<Rework
         }
         names = match names {
             Names::Numbers(_, format, dates) if dates => {
-                let days: Vec<Option<f64>> = new.iter().map(|t| serial(t)).collect();
+                let shift = if from_1904 { 1462.0 } else { 0.0 };
+                let days: Vec<Option<f64>> = new.iter().map(|t| Some(serial(t)? - shift)).collect();
                 if let Some(i) = days.iter().position(Option::is_none) {
                     return wrong(
                         &format!("/categories/{i}"),
@@ -445,18 +693,25 @@ pub fn chart(root: &mut Element, data: &ChartData, most: &Most) -> Result<Rework
             Some("give \"categories\" with one name for each"),
         );
     }
-    if !data.series.is_empty() {
-        if data.series.len() > most.series {
+    if !given.is_empty() {
+        if stocks > 0 && given.len() != before {
+            return wrong(
+                "/series",
+                format!("a chart of stocks keeps the number of its series: {before}"),
+                None,
+            );
+        }
+        if given.len() > most.series {
             return wrong(
                 "/series",
                 format!("a chart has up to {} series", most.series),
                 None,
             );
         }
-        if pie && before == 1 && data.series.len() > 1 {
+        if pie && before == 1 && given.len() > 1 {
             return wrong("/series", "a pie shows one series", None);
         }
-        for (i, new) in data.series.iter().enumerate() {
+        for (i, new) in given.iter().enumerate() {
             let at = format!("/series/{i}");
             if i >= rows.len() {
                 let formats = rows.last().map(|r| r.formats.clone()).unwrap_or_default();
@@ -511,22 +766,75 @@ pub fn chart(root: &mut Element, data: &ChartData, most: &Most) -> Result<Rework
                 row.sizes.clone_from(v);
             }
         }
-        rows.truncate(data.series.len());
+        rows.truncate(given.len());
+    }
+    // What the file does not hold cannot be kept.
+    for (i, row) in rows.iter().enumerate().take(before) {
+        let new = given.get(i);
+        for (k, key) in ["values", "x", "sizes", "name"].into_iter().enumerate() {
+            let there = new.is_some_and(|n| match k {
+                0 => n.values.is_some(),
+                1 => n.x.is_some(),
+                2 => n.sizes.is_some(),
+                _ => n.name.is_some(),
+            });
+            if row.unknown[k] && !there {
+                return wrong(
+                    &format!("/series/{i}"),
+                    format!("the file does not say what the \"{key}\" of the series are"),
+                    Some("give them as well"),
+                );
+            }
+        }
+    }
+    if unnamed && data.categories.is_none() {
+        return wrong(
+            "/categories",
+            "the file does not say what the categories are",
+            Some("give them as well"),
+        );
     }
     // A series with fewer values than there are categories is written in the
     // file without those at the end; new data has to fit exactly.
-    let count = names
-        .len()
-        .unwrap_or_else(|| rows.iter().map(|r| r.values.len()).max().unwrap_or(0));
+    // Where the file names fewer categories than it has values, none of
+    // the values goes.
+    let longest = rows
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| names.len().is_none() || given.get(*i).is_none_or(|g| g.values.is_none()))
+        .map(|(_, r)| r.values.len())
+        .max()
+        .unwrap_or(0);
+    let count = match names.len() {
+        Some(n) if data.categories.is_some() => n,
+        Some(n) => n.max(longest),
+        None => longest,
+    };
+    match &mut names {
+        Names::None => {}
+        Names::Texts(t) => t.resize(count, None),
+        Names::Numbers(n, ..) => n.resize(count, None),
+    }
+    if count == 0 {
+        return wrong("/series", "a chart needs a value", None);
+    }
+    // Every series repeats the names of the categories.
+    let long = match &names {
+        Names::Texts(t) => t.iter().flatten().map(String::len).sum::<usize>(),
+        _ => 0,
+    };
+    if long.saturating_mul(rows.len()) > MAX_NAMES {
+        return wrong("", "the names of the categories are too long", None);
+    }
     for (i, row) in rows.iter_mut().enumerate() {
         let at = format!("/series/{i}");
-        let given = data.series.get(i);
+        let new_one = given.get(i);
         let have = row.values.len();
         if xy {
             for (key, list) in [("x", &row.x), ("sizes", &row.sizes)] {
-                let needed = key == "x" && (!list.is_empty() || data.series.get(i).is_some())
+                let needed = key == "x" && (!list.is_empty() || new_one.is_some())
                     || key == "sizes" && bubbles;
-                if needed && list.len() != have && given.is_some() {
+                if needed && list.len() != have && new_one.is_some() {
                     return wrong(
                         &at,
                         format!("there are {have} \"values\" but {} \"{key}\"", list.len()),
@@ -539,7 +847,7 @@ pub fn chart(root: &mut Element, data: &ChartData, most: &Most) -> Result<Rework
                 row.sizes.resize(have, None);
             }
         } else if have != count {
-            let new = given.is_some_and(|g| g.values.is_some());
+            let new = new_one.is_some_and(|g| g.values.is_some());
             if new || data.categories.is_some() {
                 return wrong(
                     &at,
@@ -562,6 +870,7 @@ pub fn chart(root: &mut Element, data: &ChartData, most: &Most) -> Result<Rework
     // The sheet, and where each series stands in it.
     let number_cell = |v: &Option<f64>| v.map_or(CellValue::Empty, CellValue::Number);
     let mut columns: Vec<Vec<CellValue>> = Vec::new();
+    let mut formats: Vec<String> = Vec::new();
     let mut places: Vec<(usize, usize, usize)> = Vec::new();
     if !xy {
         let mut first = vec![CellValue::Empty];
@@ -578,23 +887,28 @@ pub fn chart(root: &mut Element, data: &ChartData, most: &Most) -> Result<Rework
             Names::Numbers(n, ..) => first.extend(n.iter().map(number_cell)),
         }
         columns.push(first);
+        formats.push(match &names {
+            Names::Numbers(_, f, false) => f.clone(),
+            _ => String::new(),
+        });
     }
     for row in &rows {
         let head = row.name.clone().map_or(CellValue::Empty, CellValue::Text);
-        let mut add = |head: CellValue, values: &[Option<f64>]| {
+        let mut add = |head: CellValue, values: &[Option<f64>], format: &str| {
+            formats.push(format.to_owned());
             let mut column = vec![head];
             column.extend(values.iter().map(number_cell));
             columns.push(column);
             columns.len() - 1
         };
         let x = if xy {
-            add(CellValue::Text("X".into()), &row.x)
+            add(CellValue::Text("X".into()), &row.x, &row.formats[1])
         } else {
             0
         };
-        let y = add(head, &row.values);
+        let y = add(head, &row.values, &row.formats[0]);
         let size = if bubbles {
-            add(CellValue::Text("Size".into()), &row.sizes)
+            add(CellValue::Text("Size".into()), &row.sizes, &row.formats[2])
         } else {
             0
         };
@@ -611,15 +925,10 @@ pub fn chart(root: &mut Element, data: &ChartData, most: &Most) -> Result<Rework
         .collect();
 
     // Back into the chart.
-    let mut lost = Vec::new();
-    let mut next = used.iter().max().map_or(0, |m| m.saturating_add(1));
-    if next > 100_000 {
-        next = rows.len();
-    }
-    if let Some(e) = root.child_mut(ns::C, "date1904") {
-        e.set_attr("val", "0");
-    }
+    // The row of each series, in the order of the file.
+    let mut which: Vec<usize> = Vec::new();
     drop_stale(root);
+    free_titles(root, &make.prefix);
     let Some(area) = root
         .child_mut(ns::C, "chart")
         .and_then(|e| e.child_mut(ns::C, "plotArea"))
@@ -633,22 +942,23 @@ pub fn chart(root: &mut Element, data: &ChartData, most: &Most) -> Result<Rework
         for node in std::mem::take(&mut plot.children) {
             match node {
                 Node::Element(e) if e.is(ns::C, "ser") => {
-                    if index < rows.len() {
-                        kept.push(Node::Element(e));
-                    }
+                    let place = stands[index];
                     index += 1;
-                    // New series follow the last one of the file.
-                    if index == before {
-                        while index < rows.len() {
-                            let Some(Node::Element(like)) = kept.last() else {
-                                break;
-                            };
-                            let new = another(like, next);
-                            next += 1;
-                            index += 1;
-                            kept.push(Node::Element(new));
-                        }
+                    if place >= rows.len() {
+                        continue;
                     }
+                    // New series follow the last one and look like it.
+                    let more: Vec<Element> = if place + 1 == before {
+                        (before..rows.len())
+                            .map(|i| another(&e, free(&mut used), i))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    which.push(place);
+                    which.extend(before..before + more.len());
+                    kept.push(Node::Element(e));
+                    kept.extend(more.into_iter().map(Node::Element));
                 }
                 other => kept.push(other),
             }
@@ -662,18 +972,79 @@ pub fn chart(root: &mut Element, data: &ChartData, most: &Most) -> Result<Rework
         }
         Node::Text(_) => true,
     });
+    // Nor are axes nothing is drawn on.
+    let on: BTreeSet<String> = area
+        .elements()
+        .filter(|e| e.local().ends_with("Chart"))
+        .flat_map(|p| p.children_named(ns::C, "axId"))
+        .filter_map(|a| a.attr("val").map(str::to_owned))
+        .collect();
+    area.children.retain(|n| match n {
+        Node::Element(e) => {
+            !(e.ns.as_ref() == ns::C && e.local().ends_with("Ax"))
+                || val(e, "axId").is_none_or(|id| on.contains(id))
+        }
+        Node::Text(_) => true,
+    });
+    // How far the values reach on each axis.
+    let mut ranges: BTreeMap<String, Option<(f64, f64)>> = BTreeMap::new();
+    let mut next = 0;
+    for plot in area.elements().filter(|e| e.local().ends_with("Chart")) {
+        let mine = plot.children_named(ns::C, "ser").count();
+        let shown = &which[next.min(which.len())..(next + mine).min(which.len())];
+        next += mine;
+        let ids: Vec<&str> = plot
+            .children_named(ns::C, "axId")
+            .filter_map(|a| a.attr("val"))
+            .collect();
+        let stacked = matches!(val(plot, "grouping"), Some("stacked"));
+        let shares = matches!(val(plot, "grouping"), Some("percentStacked"));
+        for (k, id) in ids.iter().enumerate() {
+            let range = ranges.entry((*id).to_owned()).or_default();
+            if stacked || shares {
+                for i in 0..count {
+                    let (mut down, mut up) = (0.0, 0.0);
+                    for v in shown.iter().filter_map(|r| *rows[*r].values.get(i)?) {
+                        if v < 0.0 { down += v } else { up += v }
+                    }
+                    let all = (up - down).max(f64::MIN_POSITIVE);
+                    let by = if shares { all } else { 1.0 };
+                    widen(range, down / by);
+                    widen(range, up / by);
+                }
+                continue;
+            }
+            for r in shown {
+                let list = if xy && k == 0 {
+                    &rows[*r].x
+                } else {
+                    &rows[*r].values
+                };
+                list.iter().flatten().for_each(|v| widen(range, *v));
+            }
+        }
+    }
+    fit_axes(area, &ranges, &mut notes);
+
     let all = area
         .elements_mut()
         .filter(|e| e.ns.as_ref() == ns::C)
         .flat_map(|p| p.elements_mut().filter(|e| e.is(ns::C, "ser")));
-    for ((ser, row), (x, y, size)) in all.zip(&rows).zip(&places) {
+    let (mut errors, mut told, mut own_text) = (false, false, false);
+    for (ser, place) in all.zip(&which) {
+        let (row, (x, y, size)) = (&rows[*place], &places[*place]);
         let n = row.values.len();
+        // New series and old ones are counted through as the legend has them.
+        if rows.len() > before
+            && let Some(e) = ser.child_mut(ns::C, "order")
+        {
+            e.set_attr("val", place.to_string());
+        }
         let beyond = |e: &Element| {
             val(e, "idx")
                 .and_then(|v| v.parse::<usize>().ok())
                 .is_some_and(|i| i >= n)
         };
-        let mut errors = false;
         ser.children.retain(|node| match node {
             Node::Element(e) if e.is(ns::C, "dPt") => !beyond(e),
             Node::Element(e) if e.is(ns::C, "errBars") => {
@@ -683,13 +1054,21 @@ pub fn chart(root: &mut Element, data: &ChartData, most: &Most) -> Result<Rework
             }
             _ => true,
         });
-        if errors && !lost.contains(&"error bars with values of their own") {
-            lost.push("error bars with values of their own");
-        }
+        colour_points(ser, row.had, n);
         if let Some(labels) = ser.child_mut(ns::C, "dLbls") {
-            labels.children.retain(
-                |node| !matches!(node, Node::Element(e) if e.is(ns::C, "dLbl") && beyond(e)),
-            );
+            labels.children.retain(|node| match node {
+                Node::Element(e) if e.is(ns::C, "dLbl") => {
+                    let cells = from_cells(e);
+                    told |= cells;
+                    !cells && !beyond(e)
+                }
+                _ => true,
+            });
+            for label in labels.elements_mut().filter(|e| e.is(ns::C, "dLbl")) {
+                drop_stale(label);
+                own_text |= c(label, "tx").is_some()
+                    && given.get(*place).is_some_and(|g| g.values.is_some());
+            }
             drop_stale(labels);
         }
         drop_stale(ser);
@@ -772,18 +1151,41 @@ pub fn chart(root: &mut Element, data: &ChartData, most: &Most) -> Result<Rework
             &["shape", "smooth", "extLst"],
         );
     }
-    if let Some(title) = &data.title {
-        set_title(root, title)?;
+    for (on, note) in [
+        (errors, "error bars with values of their own do not stay"),
+        (told, "labels that took their text from cells do not stay"),
+        (
+            own_text,
+            "some labels have a text of their own, which stays; it may not fit the new values",
+        ),
+    ] {
+        if on {
+            notes.push(note.into());
+        }
     }
+    if let Some(title) = &data.title {
+        set_title(root, title, &make.prefix)?;
+    }
+    notes.dedup();
     Ok(Reworked {
-        sheet,
+        book: Some(Book {
+            rows: sheet,
+            formats,
+            from_1904,
+        }),
         points: shown_points,
-        lost,
+        notes,
     })
 }
 
 /// Another title for a chart that has one, in the format of the old one.
-fn set_title(root: &mut Element, text: &str) -> Result<(), Wrong> {
+fn set_title(root: &mut Element, text: &str, prefix: &str) -> Result<(), Wrong> {
+    if let Some(title) = root
+        .child_mut(ns::C, "chart")
+        .and_then(|e| e.child_mut(ns::C, "title"))
+    {
+        free_titles(title, prefix);
+    }
     let para = root
         .child_mut(ns::C, "chart")
         .and_then(|e| e.child_mut(ns::C, "title"))
@@ -796,13 +1198,23 @@ fn set_title(root: &mut Element, text: &str) -> Result<(), Wrong> {
             None,
         );
     };
+    if set_run(rich, text) {
+        Ok(())
+    } else {
+        wrong("/title", "the title of the chart cannot be read", None)
+    }
+}
+
+/// Leaves one paragraph with one run, which says the text in the format of
+/// what was there.
+fn set_run(rich: &mut Element, text: &str) -> bool {
     let mut first = true;
     rich.children.retain(|n| match n {
         Node::Element(e) if e.is(ns::A, "p") => std::mem::take(&mut first),
         _ => true,
     });
     let Some(para) = rich.child_mut(ns::A, "p") else {
-        return wrong("/title", "the title of the chart cannot be read", None);
+        return false;
     };
     let prefix = para
         .name
@@ -828,7 +1240,7 @@ fn set_title(root: &mut Element, text: &str) -> Result<(), Wrong> {
         .position(|n| matches!(n, Node::Element(e) if e.is(ns::A, "endParaRPr")))
         .unwrap_or(para.children.len());
     para.children.insert(at, Node::Element(run));
-    Ok(())
+    true
 }
 
 /// Makes the chart name its workbook by this relationship.
@@ -857,8 +1269,8 @@ pub fn name_workbook(root: &mut Element, rel: &str) -> Option<String> {
 }
 
 /// The workbook with the data of a chart.
-pub fn book(sheet: &[Vec<CellValue>]) -> Result<Vec<u8>, String> {
-    workbook::write(sheet).map_err(|e| e.to_string())
+pub fn book(book: &Book) -> Result<Vec<u8>, String> {
+    workbook::write_book(book).map_err(|e| e.to_string())
 }
 
 /// Where the rows of a table lie: how many at the top name the columns and
@@ -868,6 +1280,8 @@ pub struct Zones {
     pub head: usize,
     /// Rows at the bottom.
     pub foot: usize,
+    /// Columns the table had before.
+    pub columns: usize,
 }
 
 /// The value of a switch of a table.
@@ -889,6 +1303,17 @@ fn is_merged(cell: &Element) -> bool {
 fn lines_below(row: &Element) -> Vec<Option<Element>> {
     row.children_named(ns::A, "tc")
         .map(|c| c.path(ns::A, &["tcPr", "lnB"]).cloned())
+        .collect()
+}
+
+/// The lines above the cells of a row, as they would stand below some.
+fn line_above(row: &Element) -> Vec<Option<Element>> {
+    row.children_named(ns::A, "tc")
+        .map(|c| {
+            let mut line = c.path(ns::A, &["tcPr", "lnT"])?.clone();
+            line.name = line.name.replace("lnT", "lnB");
+            Some(line)
+        })
         .collect()
 }
 
@@ -932,6 +1357,8 @@ pub struct Wanted {
     pub footer: usize,
     /// Cells in every row that is given.
     pub columns: Option<usize>,
+    /// The most rows a table may have.
+    pub most_rows: usize,
 }
 
 /// Gives a table the rows and columns that are wanted; new ones look like
@@ -950,17 +1377,20 @@ pub fn table(
     if grid == 0 || count == 0 {
         return wrong("", "the table has no rows or columns", None);
     }
+    // A single row may be said to be the first and the last one.
+    let head = if wanted.header > 0 {
+        wanted.header
+    } else {
+        usize::from(is_on(table, "firstRow") && !(count == 1 && wanted.footer == 1))
+    };
     let zones = Zones {
-        head: if wanted.header > 0 {
-            wanted.header
-        } else {
-            usize::from(is_on(table, "firstRow"))
-        },
+        head,
         foot: if wanted.footer > 0 {
             wanted.footer
         } else {
-            usize::from(is_on(table, "lastRow"))
+            usize::from(is_on(table, "lastRow") && !(count == 1 && head == 1))
         },
+        columns: grid,
     };
     if zones.head + zones.foot > count {
         return wrong(
@@ -1009,6 +1439,17 @@ pub fn table(
             None,
         );
     }
+    let after = zones.head + rows + zones.foot;
+    if after > wanted.most_rows && after > count {
+        return wrong(
+            "/rows",
+            format!(
+                "the table gets {after} rows with those that stay; {} is the most",
+                wanted.most_rows
+            ),
+            None,
+        );
+    }
     if zones.head + rows + zones.foot == 0 {
         return wrong("/rows", "a table needs a row", None);
     }
@@ -1045,6 +1486,7 @@ pub fn table(
                 new.children.retain(
                     |n| !matches!(n, Node::Element(e) if e.local() == "extLst" && name == "gridCol"),
                 );
+                empty(&mut new);
                 if !spend(crate::edit::size(&new).saturating_mul(extra)) {
                     return wrong("", SPENT, None);
                 }
@@ -1096,7 +1538,23 @@ pub fn table(
         let closing = lines(table, at.last());
         let between = match at.len().checked_sub(2) {
             Some(i) => lines(table, at.get(i)),
-            None => vec![None; closing.len()],
+            // A single row does not tell whether its line is one between rows
+            // or the last one. It is the former if the header has the same.
+            None => {
+                let mut trs = table.children_named(ns::A, "tr");
+                let head = zones.head.checked_sub(1).and_then(|i| trs.nth(i));
+                let same = head.is_some_and(|h| lines_below(h) == closing);
+                // Otherwise the line above it is the one between rows.
+                let above = match at.last().map(|i| &table.children[*i]) {
+                    Some(Node::Element(e)) => line_above(e),
+                    _ => Vec::new(),
+                };
+                if zones.foot == 0 && same {
+                    closing.clone()
+                } else {
+                    above
+                }
+            }
         };
         if let Some(Node::Element(e)) = at.last().map(|i| &mut table.children[*i]) {
             set_lines_below(e, &between);
@@ -1110,6 +1568,7 @@ pub fn table(
                         let mut e = e.clone();
                         e.children
                             .retain(|n| !matches!(n, Node::Element(e) if e.local() == "extLst"));
+                        empty(&mut e);
                         Some(e)
                     }
                     Node::Text(_) => None,
@@ -1140,7 +1599,28 @@ pub fn table(
             set_lines_below(row, &closing);
         }
     }
+    // A cell reaches no further down than the table.
+    let trs = table.elements_mut().filter(|e| e.is(ns::A, "tr"));
+    for (i, row) in trs.enumerate() {
+        let room = after.saturating_sub(i).max(1);
+        for cell in row.elements_mut().filter(|e| e.is(ns::A, "tc")) {
+            let span = cell.attr("rowSpan").and_then(|v| v.parse::<usize>().ok());
+            if span.is_some_and(|s| s > room) {
+                cell.set_attr("rowSpan", room.to_string());
+            }
+        }
+    }
     Ok((zones, fresh))
+}
+
+/// Takes the text out of what is copied for its look.
+fn empty(e: &mut Element) {
+    if e.is(ns::A, "t") {
+        e.children.clear();
+    }
+    for child in e.elements_mut() {
+        empty(child);
+    }
 }
 
 #[cfg(test)]

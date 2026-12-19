@@ -6,12 +6,15 @@ use std::rc::Rc;
 
 use iteru::font::Fonts;
 use kheru_ooxml::Element;
+use kheru_ooxml::xml::Node;
 
 use crate::canvas::{Matrix, Outline, Rgba, Step};
 use crate::text::{self, Span};
 
 /// The most signs and the deepest nesting of one formula.
 const MAX_SIGNS: usize = 5000;
+/// The most cells of a line.
+const MAX_CELLS: usize = 100;
 const MAX_DEPTH: usize = 40;
 
 /// The height above the baseline at which fractions and operators stand.
@@ -506,9 +509,8 @@ impl Reader<'_> {
         let mut out = Formula::default();
         if on(props, "nor") {
             (span.italic, span.bold) = (false, style.span.bold);
-            for piece in text.split('&') {
-                out.add(self.word(piece, &span));
-            }
+            let text: String = text.chars().filter(|c| *c != '&').take(self.left).collect();
+            out.add(self.word(&text, &span));
             return out;
         }
         let upright = matches!(value(props, "sty"), Some("p" | "b"));
@@ -523,7 +525,7 @@ impl Reader<'_> {
                 word.clear();
             }
         };
-        for c in text.chars().filter(|c| *c != '&').take(MAX_SIGNS) {
+        for c in text.chars().filter(|c| *c != '&').take(self.left) {
             let (p, heavy, slanted) = plain(c);
             let changed = p != c;
             let italic = if changed {
@@ -765,21 +767,44 @@ impl Reader<'_> {
         for e in el.elements().filter(|e| e.local() == "e").take(200) {
             let mut cells = vec![Formula::default()];
             for item in e.elements() {
+                if self.left == 0 {
+                    break;
+                }
                 let text = part(item, "t").map(Element::text).unwrap_or_default();
                 if item.local() == "r" && text.contains('&') {
-                    for (i, piece) in text.split('&').enumerate() {
+                    // The run without its text, which comes piece by piece.
+                    let bare = |e: &Element, children: Vec<Node>| Element {
+                        name: e.name.clone(),
+                        ns: e.ns.clone(),
+                        attrs: e.attrs.clone(),
+                        children,
+                    };
+                    let rest = item
+                        .children
+                        .iter()
+                        .filter(|c| !matches!(c, Node::Element(e) if e.local() == "t"))
+                        .cloned()
+                        .collect();
+                    let mut run = bare(item, rest);
+                    let holder = part(item, "t").map(|t| bare(t, Vec::new()));
+                    for (i, piece) in text
+                        .split('&')
+                        .take(MAX_CELLS.saturating_sub(cells.len()) + 1)
+                        .enumerate()
+                    {
                         if i > 0 {
                             cells.push(Formula::default());
                         }
-                        let mut run = item.clone();
-                        for t in run.elements_mut().filter(|t| t.local() == "t") {
-                            t.children = vec![kheru_ooxml::xml::Node::Text(piece.to_owned())];
-                        }
+                        run.children.extend(holder.clone().map(|mut t| {
+                            t.children = vec![Node::Text(piece.to_owned())];
+                            Node::Element(t)
+                        }));
                         let next = self.signs(&run, style, i == 0 && cells.len() == 1);
                         if let Some(cell) = cells.last_mut() {
                             cell.add(before(&run, cell, style));
                             cell.add(next);
                         }
+                        run.children.pop();
                     }
                     continue;
                 }

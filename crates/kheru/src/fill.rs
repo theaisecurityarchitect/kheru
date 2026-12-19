@@ -1700,7 +1700,15 @@ impl<'a> Expander<'a> {
                             // of a file are only read as values again.
                             let hands = key == "with"
                                 && map.contains_key("slide")
-                                && self.path.first().is_some_and(|p| p == "changes");
+                                && self.path.first().is_some_and(|p| p == "changes")
+                                // A change itself, not something in it that
+                                // is called like one.
+                                && self.path[1..].iter().all(|p| {
+                                    p == "content"
+                                        || p == "else"
+                                        || p == "empty"
+                                        || p.bytes().all(|b| b.is_ascii_digit())
+                                });
                             self.handing += usize::from(hands);
                             let filled = self.at(key, |e| e.value(value));
                             self.handing -= usize::from(hands);

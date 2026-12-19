@@ -22,6 +22,9 @@ use std::time::Duration;
 
 use kheru_ooxml::Package;
 
+/// The most pixels of a sheet.
+const MAX_SHEET: usize = 180_000_000;
+
 /// What is drawn at most.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Limits {
@@ -37,8 +40,8 @@ pub struct Limits {
     pub max_shapes: usize,
     /// The longest side of a picture in the file, in pixels.
     pub max_side: u32,
-    /// The most pixels of all pictures in the file that are read.
-    pub max_pixels_read: u64,
+    /// The most pixels of pictures of the file that are kept in memory.
+    pub max_pixels_kept: u64,
     /// How long drawing may take altogether.
     pub max_time: Duration,
 }
@@ -52,7 +55,7 @@ impl Default for Limits {
             max_slides: 500,
             max_shapes: 20_000,
             max_side: 20_000,
-            max_pixels_read: 200_000_000,
+            max_pixels_kept: 64_000_000,
             max_time: Duration::from_secs(120),
         }
     }
@@ -138,13 +141,13 @@ pub fn draw_each(
             limits.max_width, limits.max_pixels
         ));
     }
+    if let Some(number) = all.iter().find(|n| **n == 0 || **n > deck.slides.len()) {
+        return Err(format!(
+            "there is no slide {number}; the presentation has {}",
+            deck.slides.len()
+        ));
+    }
     for number in all {
-        if number == 0 || number > deck.slides.len() {
-            return Err(format!(
-                "there is no slide {number}; the presentation has {}",
-                deck.slides.len()
-            ));
-        }
         if deck.late() {
             return Err(format!(
                 "drawing took too long and ended before slide {number}"
@@ -181,34 +184,84 @@ pub fn draw(pptx: &[u8], options: &Options, limits: &Limits) -> Result<Vec<Pictu
 
 /// Puts pictures of slides side by side on one, `columns` in a row.
 pub fn sheet(pictures: &[Picture], columns: usize) -> Option<Picture> {
-    let first = pictures.first()?;
-    let columns = columns.clamp(1, pictures.len());
-    let gap = (first.width / 40).max(4);
-    let rows = pictures.len().div_ceil(columns);
-    let width = columns * (first.width + gap) + gap;
-    let height = rows * (first.height + gap) + gap;
-    let mut pixels: Vec<u8> = [120, 124, 130, 255].repeat(width.checked_mul(height)?);
-    for (i, p) in pictures.iter().enumerate() {
-        let (x, y) = (
-            gap + i % columns * (first.width + gap),
-            gap + i / columns * (first.height + gap),
-        );
-        let wide = p.width.min(first.width) * 4;
-        for (r, row) in p
-            .pixels
-            .chunks_exact(p.width * 4)
-            .take(first.height)
-            .enumerate()
-        {
-            let at = ((y + r) * width + x) * 4;
-            pixels[at..at + wide].copy_from_slice(&row[..wide]);
+    let mut out = Sheet::new(pictures.len(), columns);
+    for p in pictures {
+        out.add(p).ok()?;
+    }
+    out.done()
+}
+
+/// One picture that takes the pictures of slides one after the other, so
+/// that they need not lie in memory all at once.
+#[derive(Debug, Clone)]
+pub struct Sheet {
+    count: usize,
+    columns: usize,
+    added: usize,
+    /// The size of one slide, as the first one has it.
+    slide: (usize, usize),
+    whole: Option<Picture>,
+}
+
+impl Sheet {
+    /// A sheet for so many slides, `columns` in a row.
+    pub fn new(count: usize, columns: usize) -> Self {
+        Self {
+            count,
+            columns: columns.clamp(1, count.max(1)),
+            added: 0,
+            slide: (0, 0),
+            whole: None,
         }
     }
-    Some(Picture {
-        number: first.number,
-        width,
-        height,
-        pixels,
-        notes: Vec::new(),
-    })
+
+    /// Puts the next slide on it.
+    pub fn add(&mut self, p: &Picture) -> Result<(), String> {
+        if self.added >= self.count {
+            return Err("the sheet is full".into());
+        }
+        if self.whole.is_none() {
+            self.slide = (p.width, p.height);
+        }
+        let (w, h) = self.slide;
+        let gap = (w / 40).max(4);
+        let whole = match &mut self.whole {
+            Some(s) => s,
+            empty => {
+                let width = self.columns * (w + gap) + gap;
+                let height = self.count.div_ceil(self.columns) * (h + gap) + gap;
+                if width.saturating_mul(height) > MAX_SHEET {
+                    return Err("the sheet is too large; draw fewer slides or smaller ones".into());
+                }
+                empty.insert(Picture {
+                    number: p.number,
+                    width,
+                    height,
+                    pixels: [120, 124, 130, 255].repeat(width * height),
+                    notes: Vec::new(),
+                })
+            }
+        };
+        let (x, y) = (
+            gap + self.added % self.columns * (w + gap),
+            gap + self.added / self.columns * (h + gap),
+        );
+        let wide = p.width.min(w) * 4;
+        for (r, row) in p
+            .pixels
+            .chunks_exact((p.width * 4).max(1))
+            .take(h)
+            .enumerate()
+        {
+            let at = ((y + r) * whole.width + x) * 4;
+            whole.pixels[at..at + wide].copy_from_slice(&row[..wide]);
+        }
+        self.added += 1;
+        Ok(())
+    }
+
+    /// The finished sheet; nothing, if no slide was put on it.
+    pub fn done(self) -> Option<Picture> {
+        self.whole
+    }
 }

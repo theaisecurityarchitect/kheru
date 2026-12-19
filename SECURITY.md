@@ -38,8 +38,9 @@ an AI agent that has been taken over.
     its old slides in the properties and the preview picture go.
   - What the changes may add is counted for one request: the text that
     replacing adds, the places at which text is replaced, and the
-    formatting copied for new text, the bytes of copied slides with their
-    charts, the points and series of charts, the rows and columns of tables.
+    formatting copied for new text, the bytes and parts of copied slides and
+    charts with what they refer to, the points, series and names of charts,
+    the rows and columns of tables.
     One slide is held in memory at a time.
 - An SVG may only draw. Elements and addresses are let through by a list;
   scripts, links, animations and everything outside the picture are refused,
@@ -63,7 +64,8 @@ an AI agent that has been taken over.
 - Slides are drawn as pictures from the file alone. Nothing is loaded from
   outside it and nothing is executed. The width and the pixels of a picture,
   the shapes of a slide, the pixels of pictures in the file, their nesting,
-  the characters of a text and the time are limited; numbers that make no
+  the characters of a text and the time are limited, and the time is also
+  looked at within a shape, a text and a chart; numbers that make no
   sense are cut to a range or left out. Tests draw files with values
   damaged at random.
 - No `unsafe` code in Kheru's own crates.

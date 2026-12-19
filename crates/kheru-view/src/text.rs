@@ -8,7 +8,9 @@ use std::rc::Rc;
 
 use iteru::font::{ASCENT, DESCENT, Fonts, PathSink, SLANT};
 
-use crate::canvas::{Canvas, Matrix, Outline, Paint, Rgba, Step};
+use zeno::{Cap, Join};
+
+use crate::canvas::{Canvas, Matrix, Outline, Paint, Pen, Rgba, Step};
 use crate::math::Formula;
 
 /// Stands in the text where a formula is.
@@ -16,6 +18,8 @@ pub const OBJECT: &str = "\u{FFFC}";
 
 /// The most characters of one frame that are drawn.
 const MAX_CHARS: usize = 100_000;
+/// The most characters that are drawn in one go.
+const MAX_RUN: usize = 2000;
 
 /// A stretch of text that looks the same.
 #[derive(Debug, Clone)]
@@ -32,6 +36,8 @@ pub struct Span {
     pub raise: f64,
     pub tracking: f64,
     pub face: Face,
+    /// A line around the letters: its width and colour.
+    pub edge: Option<(f64, Rgba)>,
     /// A formula instead of the text, which is [`OBJECT`] then.
     pub formula: Option<Rc<Formula>>,
 }
@@ -160,6 +166,8 @@ pub struct Laid {
     pub height: f64,
     /// The widest line with its margins.
     pub width: f64,
+    /// Whether there was too much text, and the rest of it is missing.
+    pub cut: bool,
 }
 
 fn is_wide(c: char) -> bool {
@@ -232,6 +240,7 @@ fn words(text: &str) -> Vec<&str> {
 pub fn lay(paras: &[Para], width: Option<f64>, scale: f64, less: f64) -> Laid {
     let mut rows: Vec<Row> = Vec::new();
     let mut left = MAX_CHARS;
+    let mut too_long = false;
     for (p, para) in paras.iter().enumerate() {
         let avail = width.map(|w| (w - para.margin - para.right).max(1.0));
         let first = para.indent;
@@ -261,7 +270,7 @@ pub fn lay(paras: &[Para], width: Option<f64>, scale: f64, less: f64) -> Laid {
                 last,
             });
         };
-        for (s, span) in para.spans.iter().enumerate() {
+        'spans: for (s, span) in para.spans.iter().enumerate() {
             for (n, line) in span.text.split('\n').enumerate() {
                 if n > 0 {
                     close(&mut pieces, x - open, true);
@@ -270,7 +279,8 @@ pub fn lay(paras: &[Para], width: Option<f64>, scale: f64, less: f64) -> Laid {
                 for (w, word) in words(line).into_iter().enumerate() {
                     let count = word.chars().count();
                     if left < count {
-                        break;
+                        too_long = true;
+                        break 'spans;
                     }
                     left -= count;
                     if word == "\t" {
@@ -335,17 +345,20 @@ pub fn lay(paras: &[Para], width: Option<f64>, scale: f64, less: f64) -> Laid {
                         && x + solid > avail + 0.05
                         && pieces.is_empty()
                     {
-                        while width_of(span, rest.trim_end_matches(' ')) > avail - x + 0.05 {
+                        loop {
+                            // Only what fits is measured, not all that is
+                            // left each time.
+                            let bare = rest.trim_end_matches(' ').len();
                             let mut used = 0.0;
                             let mut cut = 0;
-                            for (i, c) in rest.char_indices() {
+                            for (i, c) in rest[..bare].char_indices() {
                                 used += width_of(span, c.encode_utf8(&mut [0; 4]));
-                                if used > avail - x && cut > 0 {
+                                if used > avail - x + 0.05 && cut > 0 {
                                     break;
                                 }
                                 cut = i + c.len_utf8();
                             }
-                            if cut >= rest.len() {
+                            if cut >= bare {
                                 break;
                             }
                             let (head, tail) = rest.split_at(cut);
@@ -438,7 +451,7 @@ pub fn lay(paras: &[Para], width: Option<f64>, scale: f64, less: f64) -> Laid {
                 row.height += side(para.after);
             }
         }
-        if left == 0 {
+        if too_long {
             break;
         }
     }
@@ -454,6 +467,7 @@ pub fn lay(paras: &[Para], width: Option<f64>, scale: f64, less: f64) -> Laid {
         rows,
         height,
         width,
+        cut: too_long,
     }
 }
 
@@ -599,7 +613,23 @@ pub fn draw_span(
         }
         return !f.missing;
     }
-    let paint = Paint::Solid(span.color);
+    // A very long line is drawn piece by piece.
+    if let Some((i, _)) = text.char_indices().nth(MAX_RUN) {
+        let (mut x, mut whole, mut rest) = (x, true, text);
+        let mut cut = Some(i);
+        while !rest.is_empty() && !canvas.late() {
+            let (head, tail) = rest.split_at(cut.unwrap_or(rest.len()));
+            whole &= draw_span(canvas, m, span, head, (x, y), extra);
+            x += width_of(span, head) + extra * head.matches(' ').count() as f64;
+            rest = tail;
+            cut = rest.char_indices().nth(MAX_RUN).map(|(i, _)| i);
+        }
+        return whole;
+    }
+    let paint = Paint::Solid(match span.edge {
+        Some((_, c)) if span.color[3] == 0 => c,
+        _ => span.color,
+    });
     let spaces = text.chars().filter(|c| *c == ' ').count() as f64;
     let width = width_of(span, text) + extra * spaces;
     if let Some(c) = span.highlight {
@@ -612,7 +642,18 @@ pub fn draw_span(
         canvas.fill(&r, m, &Paint::Solid(c));
     }
     let (outline, whole) = outline(span, text, x, y - span.raise * span.size, extra);
-    canvas.fill_text(&outline, m, &paint);
+    canvas.fill_text(&outline, m, &Paint::Solid(span.color));
+    if let Some((width, color)) = span.edge {
+        let pen = Pen {
+            width,
+            dash: Vec::new(),
+            cap: Cap::Butt,
+            join: Join::Miter,
+        };
+        if let Some(c) = canvas.cover(&outline, m, Some(&pen)) {
+            canvas.paint(&c, &Paint::Solid(color), m);
+        }
+    }
     let thick = (span.size * 0.06).max(0.4);
     let mut bar = |y: f64| canvas.fill(&Outline::rect(x, y, width, thick), m, &paint);
     if span.underline {
@@ -675,6 +716,9 @@ impl Laid {
         let mut column = 0usize;
         let mut y = begin;
         for (i, row) in self.rows.iter().enumerate() {
+            if canvas.late() {
+                break;
+            }
             let new = starts.get(column + 1) == Some(&i);
             if new {
                 column += 1;
@@ -762,6 +806,7 @@ pub(crate) mod tests {
             raise: 0.0,
             tracking: 0.0,
             face: Face::ARIAL,
+            edge: None,
             formula: None,
         }
     }
@@ -818,6 +863,43 @@ pub(crate) mod tests {
         // Even where there is no room at all.
         let laid = lay(&p, Some(0.0), 1.0, 0.0);
         assert_eq!(lines(&laid).concat(), word);
+    }
+
+    #[test]
+    fn very_long_text_ends_and_says_so() {
+        let word = "x".repeat(MAX_CHARS - 10);
+        let p = [
+            para(vec![span(&word), span(" and more than that")]),
+            para(vec![span("a")]),
+        ];
+        let start = std::time::Instant::now();
+        let laid = lay(&p, Some(20.0), 1.0, 0.0);
+        assert!(laid.cut && lines(&laid).concat().len() < MAX_CHARS + 20);
+        assert!(start.elapsed().as_secs() < 20);
+        assert!(!lay(&p[1..], Some(20.0), 1.0, 0.0).cut);
+        // A line longer than what is drawn in one go is there to its end.
+        let mut c = Canvas::new(400, 20);
+        let many = "n".repeat(MAX_RUN * 2);
+        let m = Matrix::scale(390.0 / width(&span(&many), &many), 1.0);
+        assert!(draw_span(&mut c, &m, &span(&many), &many, (0.0, 15.0), 0.0));
+        let dark = |x: usize| (0..20).any(|y| c.data[(y * 400 + x) * 4] < 200);
+        assert!(dark(5) && dark(200) && dark(385) && !dark(395));
+    }
+
+    #[test]
+    fn letters_may_be_outlines_alone() {
+        let mut c = Canvas::new(60, 60);
+        let mut s = span("I");
+        (s.size, s.color, s.edge) = (60.0, [0; 4], Some((2.0, [200, 0, 0, 255])));
+        draw_span(&mut c, &Matrix::ONE, &s, "I", (10.0, 55.0), 0.0);
+        let red = c
+            .data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[1] < 100)
+            .count();
+        assert!((100..500).contains(&red), "{red}");
     }
 
     #[test]

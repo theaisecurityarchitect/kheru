@@ -490,10 +490,12 @@ fn mp3(data: &[u8]) -> Result<Info> {
     // Damaged places are passed over; how long the sound is stays open when
     // much of the file could not be followed.
     let mut search = SEARCH;
+    let mut passed = 0usize;
     let known = loop {
         let Some((length, ticks)) = frame(data, at) else {
             match next_frame(data, at, &mut search) {
                 Some(next) if frames > 0 => {
+                    passed += next - at;
                     at = next;
                     continue;
                 }
@@ -522,7 +524,7 @@ fn mp3(data: &[u8]) -> Result<Info> {
         kind: Kind::Mp3,
         millis: u32::try_from(time / 14_112)
             .ok()
-            .filter(|m| *m > 0 && known),
+            .filter(|m| *m > 0 && known && passed < 4096),
         width: 0,
         height: 0,
         codecs: vec!["mp3".to_owned()],
@@ -651,6 +653,8 @@ mod tests {
         let gap = [half.clone(), vec![0; 50], half.clone()].concat();
         assert_eq!(sniff(&gap).unwrap().millis, Some(2612));
         // What cannot be followed leaves the length open.
+        let hole = [half.clone(), vec![0; 900_000], half.clone()].concat();
+        assert_eq!(sniff(&hole).unwrap().millis, None);
         let lost = [half.clone(), vec![7; 50_000]].concat();
         assert_eq!(sniff(&lost).unwrap().millis, None);
         let tagged = [half, b"TAG".to_vec(), vec![b'x'; 125]].concat();

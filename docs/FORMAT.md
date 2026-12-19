@@ -944,11 +944,19 @@ written anew: formulas and notes somebody put into the old one go.
 
 - What is left out stays: `categories`, the `name`, `values`, `x` (scatter
   and bubble charts) and `sizes` (bubble charts) of a series. `null` among
-  the values leaves a gap.
-- `series` lists all series the chart has afterwards, in order; `{}` keeps
-  one as it is. A series that is not listed goes. One more looks like the
-  last one, in the next colour of the theme.
+  the values leaves a gap. If the file itself does not say what is to stay,
+  because it only refers to a sheet, that is an error. A change that gives
+  only `title` or `alt` leaves the sheet alone too.
+- `series` lists all series the chart has afterwards, in the order of the
+  legend; `{}` keeps one as it is. A series that is not listed goes. One
+  more looks like the last one, in the next colour of the theme. A chart of
+  stock prices keeps the number of its series.
 - Colours and labels given to a single point go where that point is gone.
+  Where every point has its own colour, as in a pie, new points get one.
+  Labels that took their text from cells go, and so do error bars with
+  values of their own; a label with a typed text stays. All this is told.
+- An axis that was set to start or end at zero is let go if the new values
+  cross zero. Other fixed ends stay, with a warning if they cut values off.
 - `title` changes the title, where the chart has one of its own. `alt`
   describes the new content; without it, a warning says that the old
   description stayed.
@@ -966,8 +974,9 @@ more or fewer columns and keeps its width. Which rows are header and footer
 is known from what is given; where `header` or `footer` is left out, one row
 counts as such if the table is marked that way ("Header Row" and "Total
 Row" in PowerPoint). For a table with a total that is not marked, or with
-several header rows, give `footer` or `header` as well. In a table with
-merged cells the number of rows or columns they touch has to stay.
+several header rows, give `footer` or `header` as well. If any cells are
+merged the number of columns has to stay, and if some between header and
+footer are, the number of rows has to as well.
 
 ### Copies of a slide
 
@@ -1031,7 +1040,8 @@ that use Kheru as a library call themselves, before or after Kheru.
 `kheru render deck.json -o deck.png` writes pictures of the slides instead
 of a presentation, and `kheru view deck.pptx -o deck.png` draws a file that
 exists, whoever made it. No other program is needed. Several slides become
-`deck-1.png`, `deck-2.png` and so on.
+`deck-1.png`, `deck-2.png` and so on. A picture never replaces a file that
+was read, and it is never encrypted, also if the presentation is.
 
 | Option | What it does |
 |---|---|
@@ -1050,11 +1060,13 @@ slide. They are for looking a deck over, not a replacement for PowerPoint:
   boxes; Arabic is not joined.
 - A slide is shown as it is when every effect has played, without movement.
 - Pictures that are only an SVG, or EMF and WMF, are grey boxes; so is what
-  an object of another program shows. Reflections, bevels and 3-D, error
-  bars and curved trend lines of charts are left out.
+  an object of another program shows. Reflections, bevels and 3-D, shadows
+  of whole groups, bent text, changed colours of pictures, error bars,
+  curved trend lines and data tables of charts are left out.
 
 Where something is not drawn as it would be, a line says so: `note: slide
-3: reflections are not drawn`.
+3: reflections are not drawn`. Such a note is no warning: `--strict` does
+not count it.
 
 A program that uses Kheru as a library calls the crate `kheru-view`.
 

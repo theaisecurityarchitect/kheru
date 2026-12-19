@@ -108,8 +108,12 @@ impl<'a> Guides<'a> {
     }
 }
 
-/// The parts of an `a:custGeom` in a frame, in points.
-pub fn parts(el: &Element, w: f64, h: f64) -> Vec<Part> {
+/// A rectangle: x, y, width and height.
+pub type Area = (f64, f64, f64, f64);
+
+/// The parts of an `a:custGeom` in a frame, in points, and where its text
+/// stands, if it says so.
+pub fn parts(el: &Element, w: f64, h: f64) -> (Vec<Part>, Option<Area>) {
     // The formulas count in units of the file.
     let mut guides = Guides {
         known: HashMap::new(),
@@ -188,7 +192,17 @@ pub fn parts(el: &Element, w: f64, h: f64) -> Vec<Part> {
             stroke: crate::style::yes(path, "stroke").unwrap_or(true),
         });
     }
-    out
+    let room = el.child(ns::A, "rect").map(|r| {
+        let of = |n: &str, usual: &str| guides.get(r.attr(n).unwrap_or(usual)) / 12_700.0;
+        let (x, y) = (of("l", "l"), of("t", "t"));
+        (
+            x,
+            y,
+            (of("r", "r") - x).max(0.0),
+            (of("b", "b") - y).max(0.0),
+        )
+    });
+    (out, room)
 }
 
 #[cfg(test)]
@@ -200,11 +214,12 @@ mod tests {
         let xml = format!(
             r#"<a:custGeom xmlns:a="{}"><a:avLst><a:gd name="adj" fmla="val 25000"/></a:avLst>
             <a:gdLst><a:gd name="x" fmla="*/ w adj 100000"/><a:gd name="y" fmla="+- b 0 hd4"/><a:gd name="bad" fmla="*/ 1 1 0"/></a:gdLst>
-            <a:pathLst><a:path><a:moveTo><a:pt x="x" y="y"/></a:moveTo><a:lnTo><a:pt x="r" y="bad"/></a:lnTo><a:close/></a:path></a:pathLst></a:custGeom>"#,
+            <a:rect l="x" t="0" r="r" b="vc"/><a:pathLst><a:path><a:moveTo><a:pt x="x" y="y"/></a:moveTo><a:lnTo><a:pt x="r" y="bad"/></a:lnTo><a:close/></a:path></a:pathLst></a:custGeom>"#,
             ns::A
         );
         let el = kheru_ooxml::xml::parse(xml.as_bytes(), &Default::default()).unwrap();
-        let parts = parts(&el, 100.0, 40.0);
+        let (parts, room) = parts(&el, 100.0, 40.0);
+        assert_eq!(room, Some((25.0, 0.0, 75.0, 20.0)));
         assert_eq!(
             parts[0].outline.0,
             [Step::Move(25.0, 30.0), Step::Line(100.0, 0.0), Step::Close]

@@ -38,6 +38,7 @@ pub enum Fill {
         inset: [f64; 4],
         opacity: f64,
         tiled: bool,
+        recoloured: bool,
     },
     /// The fill of the group around.
     Group,
@@ -610,7 +611,9 @@ impl Look {
         let Some(list) = own.or_else(themed) else {
             return out;
         };
-        for e in list.elements().take(20) {
+        // Each kind stands there once.
+        let mut seen = BTreeSet::new();
+        for e in list.elements().take(20).filter(|e| seen.insert(e.local())) {
             match e.local() {
                 "outerShdw" | "innerShdw" => {
                     let dist = length(e, "dist").unwrap_or(0.0);
@@ -671,6 +674,12 @@ pub fn picture_fill(el: &Element) -> Option<Fill> {
         })
     };
     let stretch = el.child(ns::A, "stretch");
+    let recoloured = blip.elements().any(|e| {
+        matches!(
+            e.local(),
+            "duotone" | "grayscl" | "biLevel" | "clrChange" | "clrRepl" | "lum" | "hsl" | "tint"
+        )
+    });
     Some(Fill::Picture {
         id,
         crop: sides(el.child(ns::A, "srcRect")),
@@ -681,6 +690,7 @@ pub fn picture_fill(el: &Element) -> Option<Fill> {
             .unwrap_or(1.0)
             .clamp(0.0, 1.0),
         tiled: el.child(ns::A, "tile").is_some(),
+        recoloured,
     })
 }
 

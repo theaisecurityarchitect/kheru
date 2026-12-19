@@ -462,3 +462,252 @@ fn what_is_done_on_every_slide_is_done_on_copies() {
     // The value is not read as a placeholder by the second "fill".
     assert!(text(&pkg, &all[1]).contains("N {{r.name}}"));
 }
+
+/// The base file with one of its parts changed by hand.
+fn patched(part: &str, patch: &dyn Fn(String) -> String) -> Vec<u8> {
+    let mut pkg = Package::read(&base(), &kheru_ooxml::Limits::default()).unwrap();
+    let kind = pkg.get(part).unwrap().content_type.clone();
+    let old = text(&pkg, part);
+    let new = patch(old.clone());
+    assert_ne!(old, new, "nothing was changed");
+    pkg.put_xml(part, &kind, new).unwrap();
+    pkg.write().unwrap()
+}
+
+/// Changes a chart of a file and returns the chart, the package and what
+/// was said about it.
+fn rework(file: Vec<u8>, slide: usize, name: &str, data: Value) -> (String, Package, String) {
+    let (pkg, said) = run(
+        file,
+        &doc(json!([{"slide": slide, "charts": {name: data}}])),
+    )
+    .unwrap_or_else(|p| panic!("{p:?}"));
+    let part = charts(&pkg, &slides(&pkg)[slide - 1])[0].clone();
+    let said: Vec<String> = said.into_iter().map(|p| p.message).collect();
+    (text(&pkg, &part), pkg, said.join("\n"))
+}
+
+fn sales() -> String {
+    let pkg = Package::read(&base(), &kheru_ooxml::Limits::default()).unwrap();
+    charts(&pkg, &slides(&pkg)[0])[0].clone()
+}
+
+#[test]
+fn a_chart_with_a_new_title_keeps_its_workbook() {
+    let before = Package::read(&base(), &kheru_ooxml::Limits::default()).unwrap();
+    let part = sales();
+    let book = |pkg: &Package| {
+        let books = pkg.targets_by_type(&part, kheru_ooxml::ns::rel::PACKAGE);
+        pkg.get(&books[0]).unwrap().data.clone()
+    };
+    let (xml, after, _) = rework(base(), 1, "Sales", json!({"title": "New"}));
+    assert!(xml.contains("<a:t>New</a:t>"));
+    assert_eq!(book(&before), book(&after));
+}
+
+#[test]
+fn empty_lists_are_an_error() {
+    let case = |data: Value| failed(json!([{"slide": 1, "charts": {"Sales": data}}]));
+    let said = case(json!({"series": []}));
+    assert!(said.contains("/series: the list is empty"), "{said}");
+    let said = case(json!({"categories": []}));
+    assert!(said.contains("/categories: "), "{said}");
+}
+
+#[test]
+fn values_the_file_does_not_hold_are_asked_for() {
+    // The names of the categories are gone, only the reference is left.
+    let file = || {
+        patched(&sales(), &|xml| {
+            let mut out = String::new();
+            let mut rest = xml.as_str();
+            while let Some(at) = rest.find("<c:cat>") {
+                let end = at + rest[at..].find("</c:cat>").unwrap();
+                out.push_str(&rest[..at]);
+                out.push_str("<c:cat><c:strRef><c:f>Sheet1!$A$2:$A$3</c:f></c:strRef>");
+                rest = &rest[end..];
+            }
+            out + rest
+        })
+    };
+    let change = |data: Value| json!([{"slide": 1, "charts": {"Sales": data}}]);
+    let some = json!({"series": [{"values": [1, 2]}, {}]});
+    let problems = run(file(), &doc(change(some))).expect_err("it should fail");
+    assert!(
+        problems[0].message.contains("what the categories are"),
+        "{problems:?}"
+    );
+    let all = json!({"categories": ["p", "q"], "series": [{"values": [1, 2]}, {}]});
+    assert!(run(file(), &doc(change(all))).is_ok());
+}
+
+#[test]
+fn an_axis_that_starts_at_zero_makes_room_for_losses() {
+    let file = || {
+        patched(&sales(), &|xml| {
+            let at = xml.find("<c:valAx>").unwrap();
+            let end = at + xml[at..].find("</c:scaling>").unwrap();
+            let start = at + xml[at..].find("<c:scaling>").unwrap();
+            format!(
+                "{}<c:scaling><c:orientation val=\"minMax\"/><c:max val=\"50\"/><c:min val=\"0\"/>{}",
+                &xml[..start],
+                &xml[end..]
+            )
+        })
+    };
+    let data = |v: Value| json!({"series": [{"values": v}, {}]});
+    let (xml, _, said) = rework(file(), 1, "Sales", data(json!([-5, 2])));
+    assert!(
+        !xml.contains("<c:min ") && xml.contains("<c:max val=\"50\"/>"),
+        "{xml}"
+    );
+    assert!(!said.contains("cuts off"), "{said}");
+    let (xml, _, said) = rework(file(), 1, "Sales", data(json!([5, 70])));
+    assert!(xml.contains("<c:min val=\"0\"/>"));
+    assert!(said.contains("set from 0 to 50 and cuts off"), "{said}");
+}
+
+#[test]
+fn series_are_counted_as_the_legend_shows_them() {
+    let file = patched(&sales(), &|xml| {
+        xml.replace("<c:order val=\"0\"/>", "<c:order val=\"9\"/>")
+    });
+    // "B" is the first one now.
+    let data = json!({"series": [{"values": [7, 8]}, {"values": [9, 10]}]});
+    let (xml, pkg, _) = rework(file, 1, "Sales", data);
+    assert!(xml.contains("val=\"9\""));
+    let root = chart(&pkg, &sales());
+    let strings = |v: &[&str]| v.iter().map(ToString::to_string).collect::<Vec<_>>();
+    assert_eq!(
+        shown(&root),
+        [
+            ("A".to_owned(), strings(&["9", "10"])),
+            ("B".to_owned(), strings(&["7", "8"])),
+        ]
+    );
+}
+
+#[test]
+fn numbers_of_the_workbook_look_like_those_of_the_chart() {
+    let file = patched(&sales(), &|xml| {
+        xml.replace(
+            "<c:formatCode>General</c:formatCode>",
+            "<c:formatCode>0.0%</c:formatCode>",
+        )
+    });
+    let data = json!({"series": [{"values": [0.5, 0.25]}, {}]});
+    let (_, pkg, _) = rework(file, 1, "Sales", data);
+    let books = pkg.targets_by_type(&sales(), kheru_ooxml::ns::rel::PACKAGE);
+    let book = Package::read(
+        &pkg.get(&books[0]).unwrap().data,
+        &kheru_ooxml::Limits::default(),
+    )
+    .unwrap();
+    let styles = text(&book, "/xl/styles.xml");
+    assert!(styles.contains("formatCode=\"0.0%\""), "{styles}");
+    assert!(text(&book, "/xl/worksheets/sheet1.xml").contains("r=\"B2\" s=\"2\""));
+}
+
+#[test]
+fn two_frames_with_one_chart_go_apart() {
+    let part = slides(&Package::read(&base(), &kheru_ooxml::Limits::default()).unwrap())[0].clone();
+    let file = patched(&part, &|xml| {
+        let at = xml.find("<p:graphicFrame>").unwrap();
+        let end = xml.find("</p:graphicFrame>").unwrap() + "</p:graphicFrame>".len();
+        let twin = xml[at..end].replace("Sales", "Twin");
+        format!("{}{twin}{}", &xml[..end], &xml[end..])
+    });
+    let data = json!({"series": [{"values": [70, 80]}, {}]});
+    let (pkg, _) = run(file, &doc(json!([{"slide": 1, "charts": {"Twin": data}}]))).unwrap();
+    let slide = slides(&pkg)[0].clone();
+    let parts = charts(&pkg, &slide);
+    assert_eq!(parts.len(), 2);
+    let first = |part: &String| shown(&chart(&pkg, part))[0].1.clone();
+    let mut all: Vec<_> = parts.iter().map(first).collect();
+    all.sort();
+    assert_eq!(all, [vec!["1", "2"], vec!["70", "80"]]);
+    for part in &parts {
+        sheet(&pkg, part);
+    }
+}
+
+#[test]
+fn the_copy_of_a_slide_does_not_name_comments_it_has_not() {
+    let mut pkg = Package::read(&base(), &kheru_ooxml::Limits::default()).unwrap();
+    let slide = slides(&pkg)[1].clone();
+    let kind = pkg.get(&slide).unwrap().content_type.clone();
+    pkg.put_xml(
+        "/ppt/comments/modernComment_1.xml",
+        "application/vnd.ms-powerpoint.comments+xml",
+        "<p188:cmLst xmlns:p188=\"http://schemas.microsoft.com/office/powerpoint/2018/8/main\"/>"
+            .into(),
+    )
+    .unwrap();
+    let rel = "http://schemas.microsoft.com/office/2018/10/relationships/comments";
+    let id = pkg.relate(&slide, rel, "/ppt/comments/modernComment_1.xml");
+    let xml = text(&pkg, &slide).replace(
+        "</p:sld>",
+        &format!(
+            "<p:extLst><p:ext uri=\"{{6950BFC3-D8DA-4A85-94F7-54DA5524770B}}\"><p188:commentRel xmlns:p188=\"http://schemas.microsoft.com/office/powerpoint/2018/8/main\" r:id=\"{id}\"/></p:ext></p:extLst></p:sld>"
+        ),
+    );
+    pkg.put_xml(&slide, &kind, xml).unwrap();
+    let (pkg, _) = run(
+        pkg.write().unwrap(),
+        &doc(json!([{"slide": 2, "copy": true}])),
+    )
+    .unwrap();
+    let all = slides(&pkg);
+    assert!(text(&pkg, &all[1]).contains("commentRel"));
+    let copy = text(&pkg, &all[2]);
+    assert!(
+        !copy.contains("commentRel") && !copy.contains("extLst"),
+        "{copy}"
+    );
+}
+
+#[test]
+fn cells_of_new_columns_are_empty_unless_they_are_given() {
+    let pkg = done(json!([{"slide": 2, "tables": {"Costs": {
+        "header": [["Item", "2025", null]], "rows": [["a", "1", "2"]], "footer": [["Sum", null, null]]}}}]));
+    assert_eq!(
+        table(&pkg, 1),
+        [["Item", "2025", ""], ["a", "1", "2"], ["Sum", "3", ""]]
+    );
+}
+
+#[test]
+fn slices_that_are_new_have_colours_of_their_own() {
+    let pkg = done(
+        json!([{"slide": 3, "charts": {"Pie": {"categories": ["a", "b", "c", "d", "e"],
+        "series": [{"values": [1, 2, 3, 4, 5]}]}}}]),
+    );
+    let slide = slides(&pkg)[2].clone();
+    let xml = charts(&pkg, &slide)
+        .iter()
+        .map(|c| text(&pkg, c))
+        .find(|x| x.contains("pieChart"))
+        .unwrap();
+    assert_eq!(xml.matches("<c:dPt>").count(), 5);
+    assert!(xml.contains("accent4") && xml.contains("accent5"), "{xml}");
+}
+
+#[test]
+fn a_table_with_one_row_grows_without_lines_it_had_not() {
+    let base = r#"{"kheru": 1, "slides": [{"title": "T", "table": {"name": "T",
+        "header": [["a"]], "rows": [["b"]], "footer": [["c"]]}}]}"#;
+    let file = render(base.as_bytes(), &Assets::new(), &Limits::default())
+        .unwrap()
+        .pptx;
+    let change = json!([{"slide": 1, "tables": {"T": {"rows": [["1"], ["2"], ["3"]]}}}]);
+    let (pkg, _) = run(file, &doc(change)).unwrap();
+    let xml = chart(&pkg, &slides(&pkg)[0]);
+    let mut lines = Vec::new();
+    xml.walk(&mut |e| {
+        if e.local() == "lnB" {
+            lines.push(e.attr("w").is_some());
+        }
+    });
+    // Below the header and above the total, and nowhere else.
+    assert_eq!(lines, [true, false, false, true, false]);
+}

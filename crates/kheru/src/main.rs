@@ -30,13 +30,14 @@ filled in. --password-file names a file with a password on its only line:
 render encrypts the presentation with it, and a template or a file to change
 that is encrypted is opened with it. A problem found while filling names its place in the document
 as written, any other its place in the filled document. --strict
-treats warnings as errors.
+treats warnings as errors. An output never replaces a file that was read.
 
 With an output that ends in .png, render draws the slides as pictures; view
 does the same with a presentation that is there already. Several slides
 become out-1.png, out-2.png and so on; --sheet puts them on one picture.
 --width is the width of a slide, 1600 pixels if it is not given and 640 on a
-sheet. What does not look as in PowerPoint is told as a note. Problems are printed one per line as
+sheet. What does not look as in PowerPoint is told as a note, which is no
+warning. Pictures are never encrypted. Problems are printed one per line as
 \"/path/in/json: what is wrong (how to fix it)\".
 
 Exit codes: 0 fine, 1 the presentation has problems, 2 wrong usage or a
@@ -124,6 +125,9 @@ fn slide_list(text: &str) -> Result<Vec<usize>, String> {
         }
         out.extend(a..=b);
     }
+    // A slide that is named twice is drawn once.
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|n| seen.insert(*n));
     Ok(out)
 }
 
@@ -134,21 +138,57 @@ fn is_picture(output: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("png"))
 }
 
-/// Draws the slides of a presentation into PNG files.
-fn draw(pptx: &[u8], output: &Path, args: &Pictures) -> Result<(), String> {
-    let limits = kheru_view::Limits::default();
-    let count = match args.slides.len() {
-        0 => kheru_view::count(pptx, &limits)?,
-        n => n,
+/// Says no to an output that would replace a file that was read.
+fn keep(output: &Path, used: &[PathBuf]) -> Result<(), String> {
+    let Ok(full) = output.canonicalize() else {
+        // There is no such file yet.
+        return Ok(());
     };
+    if used
+        .iter()
+        .any(|u| u.canonicalize().is_ok_and(|u| u == full))
+    {
+        return Err(format!(
+            "{} is one of the files that were read; choose another name for the output",
+            output.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Draws the slides of a presentation into PNG files. `used` are the files
+/// that were read for it.
+fn draw(pptx: &[u8], output: &Path, args: &Pictures, used: &[PathBuf]) -> Result<(), String> {
+    let limits = kheru_view::Limits::default();
+    let numbers = if args.slides.is_empty() {
+        (1..=kheru_view::count(pptx, &limits)?).collect()
+    } else {
+        args.slides.clone()
+    };
+    let count = numbers.len();
     if count == 0 {
         return Err("the presentation has no slides".into());
+    }
+    let stem = output
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let one = count == 1 || args.sheet.is_some();
+    let name = |number: usize| {
+        if one {
+            output.to_path_buf()
+        } else {
+            output.with_file_name(format!("{stem}-{number}.png"))
+        }
+    };
+    for number in &numbers {
+        keep(&name(*number), used)?;
     }
     let options = kheru_view::Options {
         width: args
             .width
             .unwrap_or(if args.sheet.is_some() { 640 } else { 1600 }),
-        slides: args.slides.clone(),
+        slides: numbers,
     };
     let write = |path: &Path, picture: &kheru_view::Picture| {
         fs::write(path, picture.png()?).map_err(|e| format!("{}: {e}", path.display()))
@@ -159,26 +199,19 @@ fn draw(pptx: &[u8], output: &Path, args: &Pictures) -> Result<(), String> {
         }
     };
     if let Some(columns) = args.sheet {
-        let all = kheru_view::draw(pptx, &options, &limits)?;
-        all.iter().for_each(tell);
-        let sheet = kheru_view::sheet(&all, columns).ok_or("there is nothing to draw")?;
+        let mut sheet = kheru_view::Sheet::new(count, columns);
+        kheru_view::draw_each(pptx, &options, &limits, |picture| {
+            tell(&picture);
+            sheet.add(&picture)
+        })?;
+        let sheet = sheet.done().ok_or("there is nothing to draw")?;
         write(output, &sheet)?;
         eprintln!("{}: {count} slides on one picture", output.display());
         return Ok(());
     }
-    let stem = output
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
     kheru_view::draw_each(pptx, &options, &limits, |picture| {
         tell(&picture);
-        if count == 1 {
-            return write(output, &picture);
-        }
-        write(
-            &output.with_file_name(format!("{stem}-{}.png", picture.number)),
-            &picture,
-        )
+        write(&name(picture.number), &picture)
     })?;
     eprintln!(
         "{}: {count} slides drawn",
@@ -309,6 +342,7 @@ fn load_assets(
     limits: &Limits,
     password: Option<&str>,
     failed: &RefCell<Option<String>>,
+    used: &RefCell<Vec<PathBuf>>,
 ) -> Assets {
     let mut assets = Assets::new();
     let Ok(root) = dir.canonicalize() else {
@@ -339,6 +373,7 @@ fn load_assets(
         let Ok(file) = fs::File::open(&full) else {
             continue;
         };
+        used.borrow_mut().push(full);
         // A template may be as large as an archive may be, a film larger
         // than a picture.
         let is_template = templates.contains(&name);
@@ -417,6 +452,24 @@ fn run() -> Result<bool, String> {
                 .into(),
         );
     }
+    // An option that would do nothing is most often a slip.
+    let given = [
+        ("-o", args.output.is_some()),
+        ("--assets", args.assets.is_some()),
+        ("--data", args.data.is_some()),
+        ("--password-file", args.password.is_some()),
+        ("--strict", args.strict),
+    ];
+    let taken: &[&str] = match args.command.as_str() {
+        "view" => &["-o", "--password-file"],
+        "check" => &["--assets", "--data", "--password-file", "--strict"],
+        "expand" => &["--data"],
+        "schema" => &[],
+        _ => &["-o", "--assets", "--data", "--password-file", "--strict"],
+    };
+    if let Some((name, _)) = given.iter().find(|(n, on)| *on && !taken.contains(n)) {
+        return Err(format!("{} takes no {name}", args.command));
+    }
     match args.command.as_str() {
         "schema" => {
             let text = serde_json::to_string_pretty(&kheru::schema()).map_err(|e| e.to_string())?;
@@ -432,10 +485,10 @@ fn run() -> Result<bool, String> {
                 .ok_or("view needs -o <out.png>")?;
             let file = fs::File::open(&input).map_err(|e| format!("{input}: {e}"))?;
             let data = read_bounded(file, limits.package.max_archive_bytes, &input)?;
-            let data = match &args.password {
+            let password = args.password.as_deref().map(read_password).transpose()?;
+            let data = match &password {
                 Some(p) if office_lock::is_locked(&data) => {
-                    office_lock::unlock(&data, &read_password(p)?)
-                        .map_err(|e| format!("{input}: {e}"))?
+                    office_lock::unlock(&data, p).map_err(|e| format!("{input}: {e}"))?
                 }
                 None if office_lock::is_locked(&data) => {
                     return Err(format!(
@@ -444,7 +497,11 @@ fn run() -> Result<bool, String> {
                 }
                 _ => data,
             };
-            draw(&data, &output, &pictures)?;
+            let used: Vec<PathBuf> = [Some(input.into()), args.password]
+                .into_iter()
+                .flatten()
+                .collect();
+            draw(&data, &output, &pictures, &used)?;
             Ok(true)
         }
         "render" | "check" | "expand" => {
@@ -496,8 +553,17 @@ fn run() -> Result<bool, String> {
             let dir = args.assets.clone().or(base);
             let password = args.password.as_deref().map(read_password).transpose()?;
             let failed = RefCell::new(None);
+            let used: Vec<PathBuf> = [
+                Some(&input).filter(|i| *i != "-").map(PathBuf::from),
+                args.data.clone(),
+                args.password.clone(),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            let used = RefCell::new(used);
             let files = |filled: &serde_json::Value| match &dir {
-                Some(dir) => load_assets(filled, dir, &limits, password.as_deref(), &failed),
+                Some(dir) => load_assets(filled, dir, &limits, password.as_deref(), &failed, &used),
                 None => Assets::new(),
             };
             if args.command == "check" {
@@ -529,10 +595,17 @@ fn run() -> Result<bool, String> {
                     if args.strict && !out.warnings.is_empty() {
                         return Ok(false);
                     }
+                    let used = used.take();
                     if draws {
-                        draw(&out.pptx, &output, &pictures)?;
+                        if password.is_some() {
+                            eprintln!(
+                                "note: pictures are not encrypted; everyone can look at them"
+                            );
+                        }
+                        draw(&out.pptx, &output, &pictures, &used)?;
                         return Ok(true);
                     }
+                    keep(&output, &used)?;
                     let file = match &password {
                         Some(p) => office_lock::lock(&out.pptx, p).map_err(|e| e.to_string())?,
                         None => out.pptx,

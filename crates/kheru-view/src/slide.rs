@@ -22,6 +22,8 @@ use crate::text::{self, Align, Anchor, Face, OBJECT, Para, Space, Span};
 
 /// How deep groups may lie in each other.
 const MAX_DEPTH: usize = 32;
+/// The most steps of the outlines of all formulas of a slide.
+const MAX_FORMULAS: usize = 2_000_000;
 
 /// A presentation that was read.
 pub struct Deck<'a> {
@@ -39,9 +41,10 @@ pub struct Deck<'a> {
 
 #[derive(Default)]
 struct Pictures {
-    known: HashMap<String, Option<Rc<Pixels>>>,
-    /// How many pixels were read; what is too much is not kept.
-    read: u64,
+    /// Pictures that were read, or why they cannot be shown.
+    known: HashMap<String, Result<Rc<Pixels>, &'static str>>,
+    /// How many pixels are kept.
+    kept: u64,
 }
 
 /// Where a shape lies, and how its neighbours in a group are placed.
@@ -67,7 +70,15 @@ struct Frame {
 #[derive(Clone, Copy)]
 struct Source<'a> {
     part: &'a str,
-    group_fill: Option<&'a (Fill, Frame)>,
+    group_fill: Option<&'a GroupFill>,
+}
+
+/// The fill a group gives, its frame, and where that lies.
+#[derive(Clone)]
+struct GroupFill {
+    fill: Fill,
+    frame: Frame,
+    m: Matrix,
 }
 
 /// Everything one slide is drawn with.
@@ -81,6 +92,8 @@ pub struct Page<'d, 'a> {
     layout: Option<Rc<Element>>,
     master: Option<Rc<Element>>,
     shapes: usize,
+    /// How many steps the outlines of formulas may still have.
+    formulas: std::cell::Cell<usize>,
 }
 
 impl<'a> Deck<'a> {
@@ -149,23 +162,41 @@ impl<'a> Deck<'a> {
         self.parts.borrow_mut().remove(name);
     }
 
-    fn picture(&self, name: &str) -> Option<Rc<Pixels>> {
+    /// A picture of the file, made smaller if it is much larger than the
+    /// `shown` pixels it can appear on, or why it cannot be shown.
+    fn picture(&self, name: &str, shown: u64) -> Result<Rc<Pixels>, &'static str> {
         let mut all = self.pictures.borrow_mut();
         if let Some(p) = all.known.get(name) {
             return p.clone();
         }
-        let mut read = || -> Option<Pixels> {
-            let data = &self.package.get(name)?.data;
-            let info =
-                kheru_ooxml::image::sniff(data, self.limits.max_side, &self.limits.package).ok()?;
+        let read = || -> Result<Pixels, &'static str> {
+            let data = &self.package.get(name).ok_or("it is not in the file")?.data;
+            let kind = "its kind cannot be drawn here, or it is damaged";
+            let info = kheru_ooxml::image::sniff(data, u32::MAX, &self.limits.package)
+                .map_err(|_| kind)?;
             let count = u64::from(info.width) * u64::from(info.height);
-            if all.read + count > self.limits.max_pixels_read {
-                return None;
+            if info.width.max(info.height) > self.limits.max_side
+                || count > crate::pixels::MAX_PIXELS
+            {
+                return Err("it has too many pixels");
             }
-            all.read += count;
-            Pixels::read(data, &info).ok()
+            let mut pixels = Pixels::read(data, &info).map_err(|_| kind)?;
+            let most = (shown * 4).max(4_000_000);
+            while (pixels.width * pixels.height) as u64 > most {
+                pixels = pixels.halved();
+            }
+            Ok(pixels)
         };
         let found = read().map(Rc::new);
+        if let Ok(p) = &found {
+            let size = (p.width * p.height) as u64;
+            if all.kept + size > self.limits.max_pixels_kept {
+                // Those that were read before are read again if need be.
+                all.known.retain(|_, p| p.is_err());
+                all.kept = 0;
+            }
+            all.kept += size;
+        }
         all.known.insert(name.to_owned(), found.clone());
         found
     }
@@ -316,7 +347,9 @@ impl<'d, 'a> Page<'d, 'a> {
             layout: layout.clone(),
             master: master.clone(),
             shapes: 0,
+            formulas: std::cell::Cell::new(MAX_FORMULAS),
         };
+        page.canvas.deadline = Some(deck.deadline);
         // The background: that of the slide, or of what is behind it.
         let sources = [
             (Some(&slide), name.as_str()),
@@ -350,6 +383,13 @@ impl<'d, 'a> Page<'d, 'a> {
             page.tree(t, name, all, false);
         }
         deck.forget(name);
+        if page.canvas.late() {
+            page.look
+                .note("drawing took too long; what comes last is missing");
+        }
+        if page.canvas.dropped() {
+            page.look.note("a shape with too many points is missing");
+        }
         Ok(page)
     }
 
@@ -400,16 +440,16 @@ impl<'d, 'a> Page<'d, 'a> {
                 .note("the slide has too many shapes; the last ones are missing");
             return false;
         }
-        if self.deck.late() {
-            self.look
-                .note("drawing took too long; the last shapes are missing");
-            return false;
-        }
-        true
+        !self.deck.late()
     }
 
     fn shape(&mut self, el: &Element, source: Source, space: Space2, depth: usize) {
-        if depth > MAX_DEPTH || is_hidden(el) {
+        if is_hidden(el) {
+            return;
+        }
+        if depth > MAX_DEPTH {
+            self.look
+                .note("groups that lie very deep in each other are missing");
             return;
         }
         match el.local() {
@@ -482,9 +522,19 @@ impl<'d, 'a> Page<'d, 'a> {
         };
         let fill = match fill_of(props).map(|f| self.look.fill(f, None)) {
             Some(Fill::Group) => source.group_fill.cloned(),
-            Some(f) => Some((f, frame)),
+            Some(fill) => Some(GroupFill {
+                fill,
+                frame,
+                m: self.zoom.then_inner(space.m).then_inner(frame.matrix()),
+            }),
             None => None,
         };
+        if props
+            .child(ns::A, "effectLst")
+            .is_some_and(|e| e.elements().next().is_some())
+        {
+            self.look.note("the shadow of a group is not drawn");
+        }
         let source = Source {
             group_fill: fill.as_ref(),
             ..source
@@ -521,8 +571,13 @@ impl<'d, 'a> Page<'d, 'a> {
             .find(|e| matches!(e.local(), "prstGeom" | "custGeom"));
         let mut name = "rect";
         let mut adjust = Vec::new();
+        let mut room = None;
         let parts = match geometry {
-            Some(g) if g.local() == "custGeom" => custom::parts(g, w, h),
+            Some(g) if g.local() == "custGeom" => {
+                let (parts, own) = custom::parts(g, w, h);
+                room = own;
+                parts
+            }
             Some(g) => {
                 name = g.attr("prst").unwrap_or("rect");
                 let list = g.child(ns::A, "avLst");
@@ -638,7 +693,7 @@ impl<'d, 'a> Page<'d, 'a> {
                 _ => None,
             };
         }
-        let inner = text_frame(name, &adjust, w, h);
+        let inner = room.unwrap_or_else(|| text_frame(name, &adjust, w, h));
         // Text is never mirrored, and stands on its head if the shape does.
         let mut tm = self.zoom.then_inner(space.m).then_inner(frame.upright());
         let [a, b, c, d, ..] = tm.0;
@@ -797,10 +852,11 @@ impl<'d, 'a> Page<'d, 'a> {
                 back: *back,
             },
             Fill::Group => {
-                if let Some((fill, _)) = source.group_fill
-                    && *fill != Fill::Group
+                // It goes over the whole group, not over each shape.
+                if let Some(g) = source.group_fill
+                    && g.fill != Fill::Group
                 {
-                    self.cover(cover, m, fill, frame, source);
+                    self.cover(cover, &g.m, &g.fill, g.frame, source);
                 }
                 return;
             }
@@ -810,15 +866,27 @@ impl<'d, 'a> Page<'d, 'a> {
                 inset,
                 opacity,
                 tiled,
+                recoloured,
             } => {
                 let name = self.deck.package.target(source.part, id);
-                let Some(mut pixels) = name.and_then(|n| self.deck.picture(&n)) else {
-                    self.look
-                        .note("a picture is shown as a grey box: its kind cannot be drawn here");
-                    self.canvas
-                        .paint(cover, &Paint::Solid([128, 128, 128, 70]), m);
-                    return;
+                let shown = (self.canvas.width * self.canvas.height) as u64;
+                let found = name
+                    .ok_or("it is not in the file")
+                    .and_then(|n| self.deck.picture(&n, shown));
+                let mut pixels = match found {
+                    Ok(p) => p,
+                    Err(why) => {
+                        self.look
+                            .note(format!("a picture is shown as a grey box: {why}"));
+                        self.canvas
+                            .paint(cover, &Paint::Solid([128, 128, 128, 70]), m);
+                        return;
+                    }
                 };
+                if *recoloured {
+                    self.look
+                        .note("a picture is drawn in its own colours, not in changed ones");
+                }
                 if *tiled {
                     self.look.note("a picture that is repeated is drawn once");
                 }
@@ -866,7 +934,7 @@ impl<'d, 'a> Page<'d, 'a> {
             let w = line.pen.width.max(2.0);
             for (end, first) in [(line.head, true), (line.tail, false)] {
                 let Some(end) = end else { continue };
-                let Some((tip, dir)) = direction(&body, first) else {
+                let Some((tip, dir, far)) = direction(&body, first) else {
                     continue;
                 };
                 let (l, half) = (end.length * w, end.width * w / 2.0);
@@ -906,7 +974,8 @@ impl<'d, 'a> Page<'d, 'a> {
                         ]);
                     }
                 }
-                shorten(&mut body, first, dir, back);
+                // Never back beyond the point before.
+                shorten(&mut body, first, dir, back.min(far));
             }
         }
         let pen = &line.pen;
@@ -950,6 +1019,12 @@ impl<'d, 'a> Page<'d, 'a> {
             styles.scale = share(f, "fontScale").unwrap_or(1.0).clamp(0.01, 10.0);
             styles.less = share(f, "lnSpcReduction").unwrap_or(0.0).clamp(0.0, 0.9);
         }
+        if props.iter().any(|p| {
+            p.child(ns::A, "prstTxWarp")
+                .is_some_and(|w| w.attr("prst").is_some_and(|n| n != "textNoShape"))
+        }) {
+            self.look.note("bent text is drawn straight");
+        }
         let paras = self.paragraphs(body, &styles);
         if paras
             .iter()
@@ -992,6 +1067,7 @@ impl<'d, 'a> Page<'d, 'a> {
         let wraps = attr("wrap") != Some("none");
         let width = (frame.2 - gap * (columns - 1) as f64) / columns as f64;
         let laid = text::lay(&paras, wraps.then_some(width), styles.scale, styles.less);
+        self.tell_cut(&laid);
         let anchor = match attr("anchor") {
             Some("ctr") => Anchor::Middle,
             Some("b") => Anchor::Bottom,
@@ -1010,6 +1086,12 @@ impl<'d, 'a> Page<'d, 'a> {
         self.tell_missing(whole);
     }
 
+    fn tell_cut(&self, laid: &text::Laid) {
+        if laid.cut {
+            self.look.note("the end of a very long text is missing");
+        }
+    }
+
     pub fn tell_missing(&self, whole: bool) {
         if !whole {
             self.look
@@ -1022,24 +1104,25 @@ impl<'d, 'a> Page<'d, 'a> {
         let mut out = Vec::new();
         // The numbers of lists, by level.
         let mut counts: [(String, u32); 9] = Default::default();
-        for p in body.children_named(ns::A, "p").take(20_000) {
+        for (i, p) in body.children_named(ns::A, "p").enumerate() {
+            if i == 20_000 {
+                self.look.note("the end of a very long text is missing");
+                break;
+            }
+            if self.canvas.late() {
+                break;
+            }
             let own = p.child(ns::A, "pPr");
             let level = own
                 .and_then(|o| number(o, "lvl"))
                 .unwrap_or(0.0)
                 .clamp(0.0, 8.0) as usize;
-            let of = |list: &[&'_ Element]| -> Vec<Element> {
-                list.iter()
-                    .flat_map(|s| {
-                        [LEVELS[level], "defPPr"]
-                            .into_iter()
-                            .filter_map(|n| s.child(ns::A, n))
-                    })
-                    .cloned()
-                    .collect()
-            };
-            let (near, far) = (of(&styles.own), of(&styles.usual));
-            let all: Vec<&Element> = own.into_iter().chain(&near).chain(&far).collect();
+            let (near, far) = (of_level(&styles.own, level), of_level(&styles.usual, level));
+            let all: Vec<&Element> = own
+                .into_iter()
+                .chain(near.iter().copied())
+                .chain(far.iter().copied())
+                .collect();
             let chars = Chars {
                 near: near
                     .iter()
@@ -1170,6 +1253,20 @@ impl<'d, 'a> Page<'d, 'a> {
             .or_else(|| styles.face.map(|f| self.look.typeface(f).to_owned()))
             .or_else(|| chars.far.iter().find_map(|e| face(e)))
             .unwrap_or_else(|| self.look.typeface("+mn-lt").to_owned());
+        let edge = near()
+            .find_map(|e| e.child(ns::A, "ln"))
+            .and_then(|l| self.look.line(&[l], None))
+            .and_then(|l| match l.fill {
+                Fill::Solid(c) => Some((l.pen.width, c)),
+                _ => None,
+            });
+        if near()
+            .find_map(|e| e.child(ns::A, "effectLst"))
+            .is_some_and(|e| e.elements().next().is_some())
+        {
+            self.look
+                .note("shadows and other effects of text are not drawn");
+        }
         let raise = own.and_then(|o| share(o, "baseline")).unwrap_or(0.0);
         let size = all().find_map(|e| number(e, "sz")).unwrap_or(1800.0) / 100.0;
         // PowerPoint rounds sizes an automatic fit made to whole points.
@@ -1201,6 +1298,7 @@ impl<'d, 'a> Page<'d, 'a> {
             raise: if raise == 0.0 { 0.0 } else { raise / 0.66 },
             tracking: all().find_map(|e| number(e, "spc")).unwrap_or(0.0) / 100.0,
             face: Face::of(&face),
+            edge,
             formula: None,
         }
     }
@@ -1229,8 +1327,17 @@ impl<'d, 'a> Page<'d, 'a> {
                     ..base.clone()
                 });
             }
+            let left = self.formulas.get();
+            if left == 0 || self.canvas.late() {
+                self.look
+                    .note("there are too many formulas; the last ones are missing");
+                break;
+            }
+            let formula = math::lay(math, &base, para.is_some(), &run);
+            let steps: usize = formula.marks.iter().map(|(o, _)| o.0.len()).sum();
+            self.formulas.set(left.saturating_sub(steps));
             out.push(Span {
-                formula: Some(math::lay(math, &base, para.is_some(), &run)),
+                formula: Some(formula),
                 ..base.clone()
             });
         }
@@ -1354,6 +1461,7 @@ impl<'d, 'a> Page<'d, 'a> {
             raise: 0.0,
             tracking: 0.0,
             face: if numbered { first.face } else { Face::ARIAL },
+            edge: first.edge.filter(|_| numbered),
             formula: None,
         })
     }
@@ -1427,6 +1535,11 @@ impl<'d, 'a> Page<'d, 'a> {
             .and_then(|p| p.child(ns::A, "tableStyleId"))
             .map(|e| e.text().trim().to_owned());
         let usual = MEDIUM_2.get_or_init(medium_2);
+        // Without a style, lines that are not said anything about are there.
+        let grid = match id.as_deref() {
+            None | Some("{5940675A-B579-460E-94D1-54222C63F5DA}") => GRID.get_or_init(grid_line),
+            Some(_) => &None,
+        };
         let style: Option<Element> = id.as_deref().and_then(|id| {
             let listed = self
                 .deck
@@ -1441,6 +1554,7 @@ impl<'d, 'a> Page<'d, 'a> {
                 }
                 // No style, and no style with a grid.
                 None if id.eq_ignore_ascii_case("{2D5ABB26-0587-4C30-8999-92F81FD0307C}") => None,
+                None if grid.is_some() => None,
                 None => {
                     self.look
                         .note("a table style that is not in the file is left out");
@@ -1507,11 +1621,16 @@ impl<'d, 'a> Page<'d, 'a> {
             .map(|r| length(r, "h").unwrap_or(0.0).max(0.0))
             .collect();
         let mut cells: Vec<Cell> = Vec::new();
+        // The places a cell from further up or left reaches over.
+        let mut taken = vec![false; count_r * count_c];
         for (r, row) in rows.iter().enumerate() {
-            if self.deck.late() {
-                return;
-            }
             for (c, tc) in row.children_named(ns::A, "tc").take(count_c).enumerate() {
+                if self.deck.late() {
+                    return;
+                }
+                if taken[r * count_c + c] {
+                    continue;
+                }
                 if yes(tc, "hMerge") == Some(true) || yes(tc, "vMerge") == Some(true) {
                     continue;
                 }
@@ -1557,7 +1676,14 @@ impl<'d, 'a> Page<'d, 'a> {
                 let paras = body
                     .map(|b| self.paragraphs(b, &styles))
                     .unwrap_or_default();
-                let (rs, cs) = (span("rowSpan", count_r - r), span("gridSpan", count_c - c));
+                let free = taken[r * count_c + c..(r + 1) * count_c]
+                    .iter()
+                    .take_while(|t| !**t)
+                    .count();
+                let (rs, cs) = (span("rowSpan", count_r - r), span("gridSpan", free));
+                for line in r..r + rs {
+                    taken[line * count_c + c..line * count_c + c + cs].fill(true);
+                }
                 let w: f64 = widths[c..c + cs].iter().sum();
                 let tall =
                     text::lay(&paras, Some((w - insets[0] - insets[2]).max(1.0)), 1.0, 0.0).height;
@@ -1631,10 +1757,8 @@ impl<'d, 'a> Page<'d, 'a> {
         // the cells that need not draw their upper or left line.
         let mut said = HashSet::new();
         for cell in &cells {
-            if self.deck.late() {
-                return;
-            }
-            let says = |n: &str| cell.props.is_some_and(|p| p.child(ns::A, n).is_some());
+            let says =
+                |n: &str| grid.is_some() || cell.props.is_some_and(|p| p.child(ns::A, n).is_some());
             if says("lnB") {
                 let below = cell.r + cell.rows;
                 said.extend((cell.c..cell.c + cell.cols).map(|c| (below, c, true)));
@@ -1674,6 +1798,10 @@ impl<'d, 'a> Page<'d, 'a> {
                 }
                 let line = match cell.props.and_then(|p| p.child(ns::A, own)) {
                     Some(l) => self.look.line(&[l], None),
+                    None if grid.is_some() && !outer.is_empty() => {
+                        let line = grid.as_ref().map(|l| self.look.line(&[l], None));
+                        line.flatten()
+                    }
                     None => pieces(cell.r, cell.c)
                         .into_iter()
                         .find_map(|p| {
@@ -1708,7 +1836,11 @@ impl<'d, 'a> Page<'d, 'a> {
             let (x, y, w, h) = place(cell);
             let [l, t, r, b] = cell.insets;
             let width = (w - l - r).max(1.0);
+            if self.canvas.late() {
+                return;
+            }
             let laid = text::lay(&cell.paras, Some(width), 1.0, 0.0);
+            self.tell_cut(&laid);
             let anchor = match cell.props.and_then(|p| p.attr("anchor")) {
                 Some("ctr") => Anchor::Middle,
                 Some("b") => Anchor::Bottom,
@@ -1797,11 +1929,20 @@ impl Space2 {
     /// Where a frame of this group lies on the slide, before the group is
     /// turned.
     fn place(&self, f: Frame) -> Frame {
+        // What stands more upright than level is stretched the other way
+        // round, about its middle: so PowerPoint does it.
+        let upright = (45.0..135.0).contains(&f.turn.rem_euclid(180.0));
+        let (sx, sy) = self.scale;
+        let (w, h) = if upright {
+            (f.w * sy, f.h * sx)
+        } else {
+            (f.w * sx, f.h * sy)
+        };
         Frame {
-            x: self.shift.0 + f.x * self.scale.0,
-            y: self.shift.1 + f.y * self.scale.1,
-            w: f.w * self.scale.0,
-            h: f.h * self.scale.1,
+            x: self.shift.0 + (f.x + f.w / 2.0) * sx - w / 2.0,
+            y: self.shift.1 + (f.y + f.h / 2.0) * sy - h / 2.0,
+            w,
+            h,
             ..f
         }
     }
@@ -1895,9 +2036,23 @@ fn text_frame(name: &str, adjust: &[(String, f64)], w: f64, h: f64) -> (f64, f64
     }
 }
 
+/// What list styles say about a level.
+fn of_level<'e>(list: &[&'e Element], level: usize) -> Vec<&'e Element> {
+    list.iter()
+        .flat_map(|s| {
+            [LEVELS[level], "defPPr"]
+                .into_iter()
+                .filter_map(|n| s.child(ns::A, n))
+        })
+        .collect()
+}
+
+/// A place, a direction and a length.
+type Tip = ((f64, f64), (f64, f64), f64);
+
 /// The first or last point of an open outline, and the direction in which
-/// the line arrives there.
-fn direction(o: &Outline, first: bool) -> Option<((f64, f64), (f64, f64))> {
+/// the line arrives there, and how far the point before it is.
+fn direction(o: &Outline, first: bool) -> Option<Tip> {
     // All points in order, controls included.
     let mut points: Vec<(f64, f64)> = Vec::new();
     for s in &o.0 {
@@ -1917,7 +2072,7 @@ fn direction(o: &Outline, first: bool) -> Option<((f64, f64), (f64, f64))> {
         .find(|p| (p.0 - tip.0).hypot(p.1 - tip.1) > 1.0e-6)?;
     let (dx, dy) = (tip.0 - from.0, tip.1 - from.1);
     let len = dx.hypot(dy);
-    Some((tip, (dx / len, dy / len)))
+    Some((tip, (dx / len, dy / len), len))
 }
 
 /// Takes a piece off the start or end of a line, so that it does not show
@@ -2018,6 +2173,16 @@ fn numeral(n: u32, scheme: &str) -> String {
 
 /// The style PowerPoint gives new tables; files name it without holding it.
 static MEDIUM_2: std::sync::OnceLock<Option<Element>> = std::sync::OnceLock::new();
+static GRID: std::sync::OnceLock<Option<Element>> = std::sync::OnceLock::new();
+
+/// The line PowerPoint draws around the cells of a table without a style.
+fn grid_line() -> Option<Element> {
+    let xml = format!(
+        r#"<a:ln xmlns:a="{}" w="12700"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill></a:ln>"#,
+        ns::A
+    );
+    kheru_ooxml::xml::parse(xml.as_bytes(), &kheru_ooxml::Limits::default()).ok()
+}
 
 fn medium_2() -> Option<Element> {
     let line = |n: &str, w: u32| {
@@ -2064,6 +2229,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn shapes_turn_within_a_group_that_is_stretched() {
+        let space = Space2 {
+            m: Matrix::ONE,
+            scale: (2.0, 1.0),
+            shift: (100.0, 0.0),
+        };
+        let place = |turn: f64| {
+            let f = space.place(Frame {
+                x: 80.0,
+                y: 20.0,
+                w: 60.0,
+                h: 30.0,
+                turn,
+                ..Frame::default()
+            });
+            (f.x, f.y, f.w, f.h)
+        };
+        // As seen in PowerPoint.
+        for turn in [0.0, 40.0, 135.0, 180.0, 315.0] {
+            assert_eq!(place(turn), (260.0, 20.0, 120.0, 30.0), "{turn}");
+        }
+        for turn in [45.0, 90.0, 130.0, 270.0, -90.0] {
+            assert_eq!(place(turn), (290.0, 5.0, 60.0, 60.0), "{turn}");
+        }
+    }
+
+    #[test]
     fn lists_are_numbered() {
         assert_eq!(numeral(28, "alphaLcPeriod"), "bb.");
         assert_eq!(numeral(14, "romanUcParenBoth"), "(XIV)");
@@ -2082,7 +2274,10 @@ mod tests {
     fn lines_know_where_they_point() {
         let o = Outline(vec![Step::Move(0.0, 0.0), Step::Line(10.0, 0.0)]);
         assert_eq!(direction(&o, true).unwrap().1, (-1.0, 0.0));
-        assert_eq!(direction(&o, false).unwrap(), ((10.0, 0.0), (1.0, 0.0)));
+        assert_eq!(
+            direction(&o, false).unwrap(),
+            ((10.0, 0.0), (1.0, 0.0), 10.0)
+        );
         let dot = Outline(vec![Step::Move(1.0, 1.0), Step::Line(1.0, 1.0)]);
         assert!(direction(&dot, true).is_none());
     }

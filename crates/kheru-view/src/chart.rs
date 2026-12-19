@@ -1,5 +1,7 @@
 //! Charts, drawn from the values the file holds beside them.
 
+use std::collections::HashMap;
+
 use kheru_ooxml::{Element, ns};
 use zeno::{Cap, Join};
 
@@ -12,6 +14,11 @@ use crate::text::{self, Span};
 /// The most series and points that are drawn.
 const MAX_SERIES: usize = 256;
 const MAX_POINTS: usize = 10_000;
+/// The most points of all series together, names and sizes counted as well.
+const MAX_ALL: usize = 200_000;
+/// The most labels of points, and the most characters of one.
+const MAX_LABELS: usize = 2000;
+const MAX_LABEL: usize = 300;
 /// The most lines of a grid.
 const MAX_TICKS: usize = 200;
 
@@ -42,6 +49,11 @@ struct Series<'e> {
     values: Vec<Option<f64>>,
     sizes: Vec<Option<f64>>,
     code: String,
+    /// What single points say about themselves, by their place.
+    own: HashMap<usize, &'e Element>,
+    /// What is said about labels: for all points, and for single ones.
+    labelled: Option<&'e Element>,
+    marks: HashMap<usize, &'e Element>,
 }
 
 struct Group<'e> {
@@ -65,6 +77,8 @@ struct Axis<'e> {
     log: Option<f64>,
     reversed: bool,
     shown: bool,
+    /// What the values are divided by where they are shown.
+    unit: f64,
 }
 
 /// A rectangle: x, y, width and height.
@@ -87,8 +101,26 @@ fn num(el: &Element, name: &str) -> Option<f64> {
     number(c(el, name)?, "val")
 }
 
+/// A text of a chart, cut to what one label may have.
+fn short(text: &str) -> String {
+    text.chars().take(MAX_LABEL).collect()
+}
+
+/// Elements with an index, by that; the first one counts.
+fn by_index<'e>(el: Option<&'e Element>, name: &'static str) -> HashMap<usize, &'e Element> {
+    let mut out = HashMap::new();
+    for e in el.into_iter().flat_map(|e| e.children_named(ns::C, name)) {
+        if let Some(i) = num(e, "idx").filter(|i| (0.0..MAX_POINTS as f64).contains(i)) {
+            out.entry(i as usize).or_insert(e);
+        }
+    }
+    out
+}
+
 /// The points of a cache, by their place, and the format of the numbers.
-fn points(el: Option<&Element>) -> (Vec<Option<String>>, Option<String>) {
+/// `room` says how many there may still be.
+fn points(el: Option<&Element>, room: &mut usize) -> (Vec<Option<String>>, Option<String>) {
+    let most = MAX_POINTS.min(*room);
     let mut out: Vec<Option<String>> = Vec::new();
     let mut code = None;
     let Some(el) = el else { return (out, code) };
@@ -103,20 +135,19 @@ fn points(el: Option<&Element>) -> (Vec<Option<String>>, Option<String>) {
         return (out, code);
     };
     code = c(cache, "formatCode").map(Element::text);
-    let count = num(cache, "ptCount")
-        .unwrap_or(0.0)
-        .clamp(0.0, MAX_POINTS as f64) as usize;
+    let count = num(cache, "ptCount").unwrap_or(0.0).clamp(0.0, most as f64) as usize;
     out.resize(count, None);
     for p in cache.children_named(ns::C, "pt") {
-        let Some(i) = number(p, "idx").filter(|i| (0.0..MAX_POINTS as f64).contains(i)) else {
+        let Some(i) = number(p, "idx").filter(|i| (0.0..most as f64).contains(i)) else {
             continue;
         };
         let i = i as usize;
         if out.len() <= i {
             out.resize(i + 1, None);
         }
-        out[i] = c(p, "v").map(|v| v.text().chars().take(300).collect());
+        out[i] = c(p, "v").map(|v| short(&v.text()));
     }
+    *room -= out.len();
     (out, code)
 }
 
@@ -132,13 +163,19 @@ fn numbers(list: &[Option<String>]) -> Vec<Option<f64>> {
         .collect()
 }
 
-fn read_series<'e>(el: &'e Element, signs: Signs) -> Series<'e> {
+fn read_series<'e>(
+    el: &'e Element,
+    group: &'e Element,
+    signs: Signs,
+    room: &mut usize,
+) -> Series<'e> {
     let cats = c(el, "cat").or_else(|| c(el, "xVal"));
-    let (labels, label_code) = points(cats);
-    let (values, code) = points(c(el, "val").or_else(|| c(el, "yVal")));
+    let (values, code) = points(c(el, "val").or_else(|| c(el, "yVal")), room);
+    let (labels, label_code) = points(cats, room);
+    let labelled = c(el, "dLbls").or_else(|| c(group, "dLbls"));
     let name = c(el, "tx").map(|t| match c(t, "v") {
-        Some(v) => v.text(),
-        None => points(Some(t))
+        Some(v) => short(&v.text()),
+        None => points(Some(t), room)
             .0
             .into_iter()
             .flatten()
@@ -162,8 +199,11 @@ fn read_series<'e>(el: &'e Element, signs: Signs) -> Series<'e> {
             .collect(),
         xs,
         values: numbers(&values),
-        sizes: numbers(&points(c(el, "bubbleSize")).0),
+        sizes: numbers(&points(c(el, "bubbleSize"), room).0),
         code: code.unwrap_or_default(),
+        own: by_index(Some(el), "dPt"),
+        marks: by_index(labelled, "dLbl"),
+        labelled,
     }
 }
 
@@ -298,6 +338,8 @@ struct Drawing<'p, 'd, 'a, 'e> {
     text: Span,
     w: f64,
     h: f64,
+    /// What the values of the series being drawn are divided by.
+    unit: f64,
 }
 
 /// Draws the chart of a part into a frame of this size.
@@ -311,6 +353,27 @@ pub fn draw(page: &mut Page, root: &Element, m: &Matrix, w: f64, h: f64) {
     let signs = Signs::of(val(root, "lang").unwrap_or("en"));
     let mut groups = Vec::new();
     let mut left = MAX_SERIES;
+    let mut room = MAX_ALL;
+    for (name, what) in [
+        ("dTable", "the table below a chart is not drawn"),
+        (
+            "dropLines",
+            "lines between the points of a chart and its axis are not drawn",
+        ),
+        (
+            "hiLowLines",
+            "lines between the series of a chart are not drawn",
+        ),
+        (
+            "upDownBars",
+            "bars between the series of a chart are not drawn",
+        ),
+    ] {
+        let there = |e: &Element| c(e, name).is_some();
+        if there(plot) || plot.elements().any(there) {
+            page.look.note(what);
+        }
+    }
     for el in plot.elements() {
         let name = el.local();
         if !name.ends_with("Chart") {
@@ -332,7 +395,7 @@ pub fn draw(page: &mut Page, root: &Element, m: &Matrix, w: f64, h: f64) {
         let series: Vec<Series> = el
             .children_named(ns::C, "ser")
             .take(left)
-            .map(|s| read_series(s, signs))
+            .map(|s| read_series(s, el, signs, &mut room))
             .collect();
         left -= series.len();
         groups.push(Group {
@@ -352,6 +415,10 @@ pub fn draw(page: &mut Page, root: &Element, m: &Matrix, w: f64, h: f64) {
                 .collect(),
         });
     }
+    if room == 0 || left == 0 {
+        page.look
+            .note("a chart has too many points; the last ones are missing");
+    }
     let props: Vec<&Element> = c(root, "txPr").into_iter().collect();
     let text = page.chart_text(&props, 10.0);
     let mut d = Drawing {
@@ -362,6 +429,7 @@ pub fn draw(page: &mut Page, root: &Element, m: &Matrix, w: f64, h: f64) {
         text,
         w,
         h,
+        unit: 1.0,
     };
     d.frame(c(root, "spPr"), (0.0, 0.0, w, h));
     d.all(chart, plot, &groups);
@@ -414,7 +482,7 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
         let el = el?;
         let rich = c(el, "tx").and_then(|t| c(t, "rich"));
         let Some(rich) = rich else {
-            let name = c(el, "tx").map(|t| points(Some(t)).0);
+            let name = c(el, "tx").map(|t| points(Some(t), &mut 10).0);
             let text = name?.into_iter().flatten().next()?;
             return Some((text, self.style(Some(el), size)));
         };
@@ -465,8 +533,8 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
 
     /// The properties of a point: its own, or those of its series.
     fn point_props<'s>(s: &'s Series, i: usize) -> Option<&'s Element> {
-        s.el.children_named(ns::C, "dPt")
-            .find(|p| num(p, "idx") == Some(i as f64))
+        s.own
+            .get(&i)
             .and_then(|p| c(p, "spPr"))
             .or_else(|| c(s.el, "spPr"))
     }
@@ -556,7 +624,8 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
             let vary = g.kind == Kind::Pie && on(g.el, "varyColors") != Some(false);
             if vary {
                 if let Some(s) = g.series.first() {
-                    for i in 0..s.values.len().max(s.labels.len()) {
+                    // Only the first entries find a place.
+                    for i in 0..s.values.len().max(s.labels.len()).min(1000) {
                         entries.push(Entry {
                             text: s.labels.get(i).cloned().unwrap_or_default(),
                             fill: self.fill_for(s, i, true),
@@ -594,7 +663,7 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
             if let Some(t) = c(s.el, "trendline") {
                 entries.push(Entry {
                     text: c(t, "name")
-                        .map_or_else(|| format!("Linear ({})", s.name), Element::text),
+                        .map_or_else(|| format!("Linear ({})", s.name), |n| short(&n.text())),
                     fill: Fill::None,
                     line: self.line_for(c(t, "spPr"), Some(self.accent(s.index)), 1.5),
                     dot: true,
@@ -705,11 +774,8 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
         i: usize,
         share_: Option<f64>,
     ) -> Option<(String, Span, Option<String>)> {
-        let all = c(s.el, "dLbls").or_else(|| c(g.el, "dLbls"));
-        let own = all.and_then(|l| {
-            l.children_named(ns::C, "dLbl")
-                .find(|p| num(p, "idx") == Some(i as f64))
-        });
+        let all = s.labelled;
+        let own = s.marks.get(&i).copied();
         let from = own.or(all)?;
         if on(from, "delete") == Some(true) {
             return None;
@@ -744,7 +810,7 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
             parts.push(s.labels.get(i).cloned().unwrap_or_default());
         }
         if shows("showVal") {
-            parts.push(show(value, code.unwrap_or(&s.code), self.signs));
+            parts.push(show(value / self.unit, code.unwrap_or(&s.code), self.signs));
         }
         if shows("showPercent")
             && let Some(p) = share_
@@ -757,9 +823,9 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
         }
         let between = c(from, "separator").map_or_else(
             || if g.kind == Kind::Pie { "\n" } else { ", " }.to_owned(),
-            Element::text,
+            |s| s.text().chars().take(20).collect(),
         );
-        Some((parts.join(&between), look, place))
+        Some((short(&parts.join(&between)), look, place))
     }
 
     /// Draws a label of one or more lines around its middle.
@@ -794,7 +860,19 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                     .is_some_and(|l| !ring && matches!(l.2.as_deref(), Some("outEnd" | "bestFit")))
             })
         });
-        let full = w.min(h) / 2.0 * if outside { 0.8 } else { 1.0 };
+        // Slices that are moved outwards need it as well.
+        let away = |s: &Series, i: usize| {
+            let own = s.own.get(&i).and_then(|p| num(p, "explosion"));
+            own.or_else(|| num(s.el, "explosion"))
+                .unwrap_or(0.0)
+                .clamp(0.0, 400.0)
+                / 100.0
+        };
+        let most = series
+            .iter()
+            .flat_map(|s| (0..s.values.len()).map(|i| away(s, i)))
+            .fold(0.0, f64::max);
+        let full = w.min(h) / 2.0 * if outside { 0.8 } else { 1.0 } / (1.0 + most);
         let (cx, cy) = (x + w / 2.0, y + h / 2.0);
         let count = series.len().max(1) as f64;
         let on_ring = |deg: f64, r: f64| {
@@ -817,6 +895,14 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                 if swing <= 0.0 {
                     continue;
                 }
+                if self.page.canvas.late() {
+                    return;
+                }
+                let out = away(s, i) * full;
+                let keep = self.m;
+                let (sin, cos) = (at + swing / 2.0).to_radians().sin_cos();
+                let moved = (out * cos, out * sin);
+                self.m = self.m.then_inner(Matrix::shift(moved.0, moved.1));
                 let mut o = Outline::default();
                 let a = on_ring(at, outer);
                 o.0.push(Step::Move(a.0, a.1));
@@ -839,7 +925,10 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                 if let Some(l) = self.line_for(Self::point_props(s, i), None, 0.75) {
                     self.page.chart_line(&o, &self.m, &l);
                 }
-                if let Some((text, look, place)) = self.label(g, s, i, Some(part)) {
+                self.m = keep;
+                if labels.len() < MAX_LABELS
+                    && let Some((text, look, place)) = self.label(g, s, i, Some(part))
+                {
                     let mid = at + swing / 2.0;
                     let beyond = !ring && matches!(place.as_deref(), Some("outEnd"))
                         || !ring && place.as_deref() == Some("bestFit") && part < 0.05;
@@ -876,6 +965,7 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                     } else {
                         0.5 - mid.to_radians().cos() * 0.5
                     };
+                    let p = (p.0 + moved.0, p.1 + moved.1);
                     labels.push((text, p, side, look));
                 }
                 at += swing;
@@ -913,13 +1003,16 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
             .and_then(|g| self.line_for(c(g, "spPr"), Some([200, 200, 200, 255]), 0.75));
         if let Some(line) = grid {
             for v in axis.ticks() {
+                if self.page.canvas.late() {
+                    return;
+                }
                 let ring: Vec<(f64, f64)> = (0..n).map(|i| spot(i, axis.at(v))).collect();
                 self.page
                     .chart_line(&Outline::polygon(&ring), &self.m, &line);
             }
         }
         if let Some(s) = all().next() {
-            for i in 0..n {
+            for i in (0..n).step_by(n.div_ceil(200)) {
                 let p = spot(i, 1.0 + look.size * 0.9 / r);
                 let side = 0.5 - (p.0 - cx) / r * 0.5;
                 let text = s.labels.get(i).cloned().unwrap_or_default();
@@ -945,7 +1038,15 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                     self.page.chart_line(&o, &self.m, &l);
                 }
                 for (i, p) in ring.iter().enumerate() {
-                    if !filled && let Some(mark) = self.marker(g, s, i) {
+                    if self.page.canvas.late() {
+                        return;
+                    }
+                    // A point that is not there gets no sign.
+                    let there = s.values.get(i).is_some_and(Option::is_some);
+                    if !filled
+                        && there
+                        && let Some(mark) = self.marker(g, s, i)
+                    {
                         self.dot(&mark, *p);
                     }
                 }
@@ -955,7 +1056,7 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
         if axis.shown {
             for v in axis.ticks() {
                 let p = spot(0, axis.at(v));
-                let text = show(v, &self.axis_code(&axis, ""), self.signs);
+                let text = show(v / axis.unit, &self.axis_code(&axis, ""), self.signs);
                 self.say(&text, p.0 - 3.0, p.1, 1.0, &look);
             }
         }
@@ -1160,7 +1261,7 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                 let widest = if axis.values {
                     axis.ticks()
                         .iter()
-                        .map(|v| text::width(&look, &show(*v, &code[i], self.signs)))
+                        .map(|v| text::width(&look, &show(*v / axis.unit, &code[i], self.signs)))
                         .fold(0.0, f64::max)
                 } else {
                     names
@@ -1182,6 +1283,11 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                         turn = r / 60_000.0;
                     }
                 });
+            }
+            if c(axis.el, "dispUnits").is_some_and(|u| c(u, "dispUnitsLbl").is_some()) {
+                self.page
+                    .look
+                    .note("the name of the units of an axis is not drawn");
             }
             let deep = title.as_ref().map_or(0.0, |(text, look)| {
                 if side % 2 == 0 && turn.abs() < 1.0 {
@@ -1241,14 +1347,32 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
         };
 
         // Grid lines, beneath everything.
-        for axis in &all {
-            let Some(g) = c(axis.el, "majorGridlines") else {
+        let wanted = all
+            .iter()
+            .flat_map(|a| [(a, "minorGridlines"), (a, "majorGridlines")]);
+        for (axis, kind) in wanted {
+            let minor = kind == "minorGridlines";
+            let Some(g) = c(axis.el, kind) else {
                 continue;
             };
-            let Some(line) = self.line_for(c(g, "spPr"), Some([217, 217, 217, 255]), 0.75) else {
+            let gray = if minor { 242 } else { 217 };
+            let Some(line) = self.line_for(c(g, "spPr"), Some([gray, gray, gray, 255]), 0.75)
+            else {
                 continue;
             };
-            let at: Vec<f64> = if axis.values {
+            let at: Vec<f64> = if minor {
+                if !axis.values || axis.log.is_some() {
+                    self.page
+                        .look
+                        .note("some fine lines of the grid of a chart are not drawn");
+                    continue;
+                }
+                let mut fine = axis.clone();
+                fine.step = num(axis.el, "minorUnit")
+                    .filter(|s| *s > 0.0 && *s < axis.step)
+                    .unwrap_or(axis.step / 5.0);
+                fine.ticks().iter().map(|v| axis.at(*v)).collect()
+            } else if axis.values {
                 axis.ticks().iter().map(|v| axis.at(*v)).collect()
             } else {
                 (0..=cats.min(MAX_TICKS))
@@ -1283,6 +1407,7 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
             let Some(axis) = yi.map(|i| all[i].clone()) else {
                 continue;
             };
+            self.unit = axis.unit;
             let x_axis = xi.map(|i| all[i].clone());
             let count = g.series.len().max(1) as f64;
             let mut up = vec![0.0_f64; cats];
@@ -1318,10 +1443,7 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                 .fold(0.0_f64, |a, b| a.max(b.abs()));
             let scale = num(g.el, "bubbleScale").unwrap_or(100.0).clamp(0.0, 300.0) / 100.0;
             for (n, s) in g.series.iter().enumerate() {
-                if self.page.deck.late() {
-                    self.page
-                        .look
-                        .note("drawing took too long; a chart is not complete");
+                if self.page.canvas.late() {
                     return;
                 }
                 // The points of the series on the slide, and what is below.
@@ -1329,6 +1451,9 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                 let mut feet: Vec<(f64, f64)> = Vec::new();
                 let total = if points_(g) { s.values.len() } else { cats };
                 for i in 0..total {
+                    if self.page.canvas.late() {
+                        return;
+                    }
                     let value = s.values.get(i).copied().flatten();
                     let Some(value) = value.or((g.kind == Kind::Area).then_some(0.0)) else {
                         tops.push(None);
@@ -1386,8 +1511,9 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                         let o = Outline::rect(rect.0, rect.1, rect.2, rect.3);
                         self.page.chart_line(&o, &self.m, &l);
                     }
-                    if let Some((text, look, place)) =
-                        self.label(g, s, i, Some(value.abs() / totals[i]))
+                    if labels.len() < MAX_LABELS
+                        && let Some((text, look, place)) =
+                            self.label(g, s, i, Some(value.abs() / totals[i]))
                     {
                         let place = place
                             .unwrap_or_else(|| if stacked { "ctr" } else { "outEnd" }.to_owned());
@@ -1467,6 +1593,9 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                     continue;
                 }
                 for (i, p) in tops.iter().enumerate() {
+                    if self.page.canvas.late() {
+                        return;
+                    }
                     let Some(p) = p else { continue };
                     let mut far = 0.0;
                     if matches!(g.kind, Kind::Line | Kind::Scatter)
@@ -1475,7 +1604,9 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                         far = mark.size / 2.0;
                         self.dot(&mark, *p);
                     }
-                    if let Some((text, look, place)) = self.label(g, s, i, None) {
+                    if labels.len() < MAX_LABELS
+                        && let Some((text, look, place)) = self.label(g, s, i, None)
+                    {
                         let usual = if g.kind == Kind::Line { "r" } else { "ctr" };
                         let off = far + look.size * 0.75;
                         let (dx, dy, side) = match place.as_deref().unwrap_or(usual) {
@@ -1506,7 +1637,7 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                 _ => py + ph,
             };
             let crossing = match (val(axis.el, "crosses"), other) {
-                (Some("autoZero") | None, Some(o)) if o.values && !axis.values => {
+                (Some("autoZero") | None, Some(o)) if o.values => {
                     let t = o.at(o.zero()).clamp(0.0, 1.0);
                     if lies {
                         py + ph * (1.0 - t)
@@ -1539,7 +1670,7 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
             if d.labels > 0.0 {
                 if axis.values {
                     for v in axis.ticks() {
-                        let text = show(v, &code[d.axis], self.signs);
+                        let text = show(v / axis.unit, &code[d.axis], self.signs);
                         let t = axis.at(v);
                         let (x, y, side) = match d.side {
                             0 => (base - gap, py + ph * (1.0 - t), 1.0),
@@ -1608,6 +1739,11 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                 }
             }
         }
+        if labels.len() == MAX_LABELS {
+            self.page
+                .look
+                .note("a chart has too many labels; the last ones are missing");
+        }
         for (text, x, y, side, look) in labels {
             self.say_lines(&text, x, y, side, &look);
         }
@@ -1654,10 +1790,7 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
     }
 
     fn marker(&self, g: &Group, s: &Series, i: usize) -> Option<Mark> {
-        let own =
-            s.el.children_named(ns::C, "dPt")
-                .find(|p| num(p, "idx") == Some(i as f64))
-                .and_then(|p| c(p, "marker"));
+        let own = s.own.get(&i).and_then(|p| c(p, "marker"));
         let el = own.or_else(|| c(s.el, "marker"));
         let symbol = el.and_then(|m| val(m, "symbol"));
         let shown = match symbol {
@@ -1755,6 +1888,29 @@ struct Mark {
     line: Option<Line>,
 }
 
+/// What an axis divides its values by: "in thousands" and the like.
+fn unit(axis: &Element) -> f64 {
+    let Some(units) = c(axis, "dispUnits") else {
+        return 1.0;
+    };
+    let built_in = val(units, "builtInUnit").map(|u| match u {
+        "hundreds" => 1.0e2,
+        "thousands" => 1.0e3,
+        "tenThousands" => 1.0e4,
+        "hundredThousands" => 1.0e5,
+        "millions" => 1.0e6,
+        "tenMillions" => 1.0e7,
+        "hundredMillions" => 1.0e8,
+        "billions" => 1.0e9,
+        "trillions" => 1.0e12,
+        _ => 1.0,
+    });
+    built_in
+        .or_else(|| num(units, "custUnit"))
+        .filter(|u| *u > 0.0)
+        .unwrap_or(1.0)
+}
+
 fn axes(plot: &Element) -> Vec<Axis<'_>> {
     plot.elements()
         .filter(|e| matches!(e.local(), "catAx" | "valAx" | "dateAx" | "serAx"))
@@ -1769,6 +1925,7 @@ fn axes(plot: &Element) -> Vec<Axis<'_>> {
             log: None,
             reversed: c(el, "scaling").and_then(|s| val(s, "orientation")) == Some("maxMin"),
             shown: on(el, "delete") != Some(true),
+            unit: unit(el),
         })
         .collect()
 }
@@ -1846,6 +2003,7 @@ mod tests {
             log: None,
             reversed: false,
             shown: true,
+            unit: 1.0,
         }
     }
 

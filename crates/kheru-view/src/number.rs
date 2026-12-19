@@ -103,6 +103,275 @@ const MONTHS: [&str; 12] = [
     "December",
 ];
 
+/// A piece of a format: what it shows as it stands, or a sign with a meaning.
+#[derive(Debug, Clone, PartialEq)]
+enum Token {
+    Text(String),
+    /// Digits, points and commas.
+    Digits(String),
+    General,
+    Percent,
+    /// `E+` or `E-`.
+    Power(bool),
+    /// A letter of a date or time, and how often it stands there.
+    Time(char, usize),
+    /// `AM/PM`.
+    Noon,
+    Slash,
+}
+
+/// A part of a format: the numbers it is for, and its pieces.
+struct Part {
+    when: Option<(String, f64)>,
+    tokens: Vec<Token>,
+}
+
+impl Part {
+    fn read(code: &str) -> Self {
+        let mut when = None;
+        let mut tokens: Vec<Token> = Vec::new();
+        let mut rest = code;
+        let text = |tokens: &mut Vec<Token>, s: &str| match tokens.last_mut() {
+            Some(Token::Text(t)) => t.push_str(s),
+            _ => tokens.push(Token::Text(s.to_owned())),
+        };
+        while let Some(c) = rest.chars().next() {
+            let starts = |s: &str| {
+                rest.get(..s.len())
+                    .is_some_and(|r| r.eq_ignore_ascii_case(s))
+            };
+            let mut used = c.len_utf8();
+            match c {
+                '"' => {
+                    let inner = &rest[1..];
+                    let end = inner.find('"').unwrap_or(inner.len());
+                    text(&mut tokens, &inner[..end]);
+                    used = (end + 2).min(rest.len());
+                }
+                '\\' | '_' | '*' => {
+                    let next = rest[1..].chars().next();
+                    if let Some(n) = next {
+                        used += n.len_utf8();
+                        if c == '\\' {
+                            text(&mut tokens, n.encode_utf8(&mut [0; 4]));
+                        }
+                    }
+                }
+                '[' => {
+                    // A colour, a currency as in [$€-407], or a condition.
+                    let inner = &rest[1..];
+                    let end = inner.find(']').unwrap_or(inner.len());
+                    used = (end + 2).min(rest.len());
+                    let inner = &inner[..end];
+                    if let Some(money) = inner.strip_prefix('$') {
+                        text(&mut tokens, money.split('-').next().unwrap_or_default());
+                    } else if inner.starts_with(['<', '>', '=']) {
+                        let number = inner.trim_start_matches(['<', '>', '=']);
+                        let sign = &inner[..inner.len() - number.len()];
+                        if let Ok(n) = number.trim().parse::<f64>() {
+                            when = Some((sign.to_owned(), n));
+                        }
+                    } else if matches!(inner, "h" | "hh" | "H" | "HH") {
+                        tokens.push(Token::Time('H', inner.len()));
+                    }
+                }
+                '0' | '#' | '?' | '.' | ',' => match tokens.last_mut() {
+                    Some(Token::Digits(d)) => d.push(c),
+                    _ => tokens.push(Token::Digits(c.to_string())),
+                },
+                '%' => tokens.push(Token::Percent),
+                '/' => tokens.push(Token::Slash),
+                _ if starts("general") => {
+                    tokens.push(Token::General);
+                    used = 7;
+                }
+                _ if starts("e+") || starts("e-") => {
+                    tokens.push(Token::Power(starts("e+")));
+                    used = 2;
+                }
+                _ if starts("am/pm") => {
+                    tokens.push(Token::Noon);
+                    used = 5;
+                }
+                'd' | 'D' | 'm' | 'M' | 'y' | 'Y' | 'h' | 'H' | 's' | 'S' => {
+                    let low = c.to_ascii_lowercase();
+                    let n = rest
+                        .chars()
+                        .take_while(|x| x.to_ascii_lowercase() == low)
+                        .count();
+                    tokens.push(Token::Time(low, n));
+                    used = n;
+                }
+                _ => text(&mut tokens, c.encode_utf8(&mut [0; 4])),
+            }
+            rest = &rest[used..];
+        }
+        Self { when, tokens }
+    }
+
+    fn fits(&self, v: f64) -> bool {
+        self.when
+            .as_ref()
+            .is_some_and(|(sign, n)| match sign.as_str() {
+                ">" => v > *n,
+                ">=" => v >= *n,
+                "<" => v < *n,
+                "<=" => v <= *n,
+                "=" => v == *n,
+                "<>" => v != *n,
+                _ => false,
+            })
+    }
+
+    /// Shows a number; nothing, if the format is one that is not known.
+    fn show(&self, v: f64, signs: Signs) -> Option<String> {
+        use Token::*;
+        let has = |f: &dyn Fn(&Token) -> bool| self.tokens.iter().any(f);
+        if has(&|t| matches!(t, Time(..))) {
+            return self.time(v);
+        }
+        let places = self
+            .tokens
+            .iter()
+            .filter(|t| matches!(t, Digits(_)))
+            .count();
+        let power = self.tokens.iter().position(|t| matches!(t, Power(_)));
+        // Fractions, and digits in more than one place.
+        if places > 0 && has(&|t| *t == Slash) || places > if power.is_some() { 2 } else { 1 } {
+            return None;
+        }
+        let percent = self.tokens.iter().filter(|t| **t == Percent).count();
+        let mut v = v * 100.0_f64.powi(percent.min(3) as i32);
+        let mut ten = 0;
+        if power.is_some() && v != 0.0 {
+            ten = v.abs().log10().floor() as i32;
+            v /= 10.0_f64.powi(ten);
+        }
+        let mut out = String::new();
+        let mut after = false;
+        for t in &self.tokens {
+            match t {
+                Text(s) => out.push_str(s),
+                Percent => out.push('%'),
+                Slash => out.push('/'),
+                General => out.push_str(&general(v, signs)),
+                Power(plus) => {
+                    after = true;
+                    out.push('E');
+                    if ten < 0 {
+                        out.push('-');
+                    } else if *plus {
+                        out.push('+');
+                    }
+                }
+                Digits(d) if after => {
+                    let least = d.chars().filter(|c| *c == '0').count();
+                    out.push_str(&digits(f64::from(ten), 0, 0, false, least, signs));
+                }
+                Digits(d) => {
+                    // Commas at the end show thousands, millions and so on.
+                    let ends = d.trim_end_matches(',');
+                    let v = v / 1000.0_f64.powi((d.len() - ends.len()).min(5) as i32);
+                    let (int, frac) = ends.split_once('.').unwrap_or((ends, ""));
+                    let count = |s: &str, all: bool| {
+                        s.chars()
+                            .filter(|c| *c == '0' || all && matches!(c, '#' | '?'))
+                            .count()
+                    };
+                    out.push_str(&digits(
+                        v,
+                        count(frac, false),
+                        count(frac, true),
+                        int.contains(','),
+                        count(int, false),
+                        signs,
+                    ));
+                }
+                Time(..) | Noon => {}
+            }
+        }
+        Some(out)
+    }
+
+    /// Shows a number as a day and a time.
+    fn time(&self, v: f64) -> Option<String> {
+        use Token::*;
+        let whole = v.floor();
+        let mut seconds = ((v - whole) * 86_400.0).round() as i64;
+        let days = whole + (seconds / 86_400) as f64;
+        seconds %= 86_400;
+        let dated = self
+            .tokens
+            .iter()
+            .any(|t| matches!(t, Time('d' | 'y', _)) || matches!(t, Time('m', n) if *n > 2));
+        let timed = |t: &Token| matches!(t, Time('h' | 'H' | 's', _));
+        let (d, m, y) = match date(days) {
+            Some(d) => d,
+            None if !dated && (0.0..1.0e6).contains(&v) => (0, 1, 1900),
+            None => return None,
+        };
+        let noon = self.tokens.contains(&Noon);
+        let month = MONTHS[(m - 1).clamp(0, 11) as usize];
+        let mut out = String::new();
+        // What stood last, and what stands next, tells months from minutes.
+        let mut last: Option<&Token> = None;
+        for (i, t) in self.tokens.iter().enumerate() {
+            let padded = |n: usize, v: i64| {
+                if n > 1 {
+                    format!("{v:02}")
+                } else {
+                    v.to_string()
+                }
+            };
+            match t {
+                Text(s) => out.push_str(s),
+                Slash => out.push('/'),
+                Digits(s) => out.push_str(s.trim_matches(['0', '#', '?'])),
+                Noon => out.push_str(if seconds < 43_200 { "AM" } else { "PM" }),
+                General | Percent | Power(_) => return None,
+                Time('d', n @ 1..=2) => out.push_str(&padded(*n, d)),
+                Time('d', n) => {
+                    let names = [
+                        "Saturday",
+                        "Sunday",
+                        "Monday",
+                        "Tuesday",
+                        "Wednesday",
+                        "Thursday",
+                        "Friday",
+                    ];
+                    let name = names[(days as i64).rem_euclid(7) as usize];
+                    out.push_str(if *n == 3 { &name[..3] } else { name });
+                }
+                Time('y', n) if *n > 2 => out.push_str(&y.to_string()),
+                Time('y', _) => out.push_str(&format!("{:02}", y % 100)),
+                Time('H', n) => out.push_str(&padded(*n, days as i64 * 24 + seconds / 3600)),
+                Time('h', n) => {
+                    let h = seconds / 3600;
+                    out.push_str(&padded(*n, if noon { (h + 11) % 12 + 1 } else { h }));
+                }
+                Time('s', n) => out.push_str(&padded(*n, seconds % 60)),
+                Time(_, n) => {
+                    let next = self.tokens[i + 1..].iter().find(|t| matches!(t, Time(..)));
+                    let minutes = *n < 3
+                        && (last.is_some_and(|t| matches!(t, Time('h' | 'H', _)))
+                            || next.is_some_and(|t| timed(t) && matches!(t, Time('s', _))));
+                    match n {
+                        _ if minutes => out.push_str(&padded(*n, seconds / 60 % 60)),
+                        1 | 2 => out.push_str(&padded(*n, m)),
+                        3 => out.push_str(&month[..3]),
+                        _ => out.push_str(month),
+                    }
+                }
+            }
+            if matches!(t, Time(..)) {
+                last = Some(t);
+            }
+        }
+        Some(out)
+    }
+}
+
 /// Shows a number in a format such as `#,##0.0 "kg"` or `0%`.
 pub fn show(v: f64, code: &str, signs: Signs) -> String {
     let code = code.trim();
@@ -126,106 +395,30 @@ pub fn show(v: f64, code: &str, signs: Signs) -> String {
             last.push(c);
         }
     }
-    let (part, signed) = if v < 0.0 && parts.len() > 1 {
+    let parts: Vec<Part> = parts.iter().take(4).map(|p| Part::read(p)).collect();
+    let (part, signed) = if parts.iter().any(|p| p.when.is_some()) {
+        // The first part whose condition holds, or the one without.
+        let found = parts
+            .iter()
+            .take(3)
+            .find(|p| p.fits(v))
+            .or_else(|| parts.iter().take(3).find(|p| p.when.is_none()));
+        match found {
+            Some(p) => (p, v < 0.0),
+            None => return general(v, signs),
+        }
+    } else if v < 0.0 && parts.len() > 1 {
         (&parts[1], false)
     } else if v == 0.0 && parts.len() > 2 {
         (&parts[2], false)
     } else {
         (&parts[0], v < 0.0)
     };
-
-    // What is text, and what stands for digits.
-    let mut before = String::new();
-    let mut after = String::new();
-    let mut body = String::new();
-    let mut percent = 0;
-    let mut chars = part.chars().peekable();
-    let mut dates = String::new();
-    while let Some(c) = chars.next() {
-        let out = if body.is_empty() {
-            &mut before
-        } else {
-            &mut after
-        };
-        match c {
-            '"' => {
-                for c in chars.by_ref().take_while(|c| *c != '"') {
-                    out.push(c);
-                }
-            }
-            '\\' => out.extend(chars.next()),
-            '_' => {
-                chars.next();
-            }
-            '*' => {
-                chars.next();
-            }
-            '[' => {
-                // A colour or a currency, as in [$€-407].
-                let inner: String = chars.by_ref().take_while(|c| *c != ']').collect();
-                if let Some(money) = inner.strip_prefix('$') {
-                    out.push_str(money.split('-').next().unwrap_or_default());
-                }
-            }
-            '0' | '#' | '?' | '.' | ',' => {
-                if !after.is_empty() && !dates.is_empty() {
-                    after.push(c);
-                } else if !dates.is_empty() {
-                    dates.push(c);
-                } else {
-                    body.push(c);
-                }
-            }
-            '%' => {
-                percent += 1;
-                out.push('%');
-            }
-            'd' | 'D' | 'm' | 'M' | 'y' | 'Y' => dates.push(c.to_ascii_lowercase()),
-            c if !dates.is_empty() => dates.push(c),
-            c => out.push(c),
-        }
-    }
-    if dates.chars().any(|c| matches!(c, 'd' | 'm' | 'y')) && body.is_empty() {
-        let Some((d, m, y)) = date(v) else {
-            return general(v, signs);
-        };
-        let month = MONTHS[(m - 1).clamp(0, 11) as usize];
-        let mut out = before;
-        let mut rest = dates.as_str();
-        while let Some(c) = rest.chars().next() {
-            let n = rest.chars().take_while(|x| *x == c).count();
-            match c {
-                'd' if n > 1 => out.push_str(&format!("{d:02}")),
-                'd' => out.push_str(&d.to_string()),
-                'm' if n > 3 => out.push_str(month),
-                'm' if n == 3 => out.push_str(&month[..3]),
-                'm' if n == 2 => out.push_str(&format!("{m:02}")),
-                'm' => out.push_str(&m.to_string()),
-                'y' if n > 2 => out.push_str(&y.to_string()),
-                'y' => out.push_str(&format!("{:02}", y % 100)),
-                c => out.extend(std::iter::repeat_n(c, n)),
-            }
-            rest = &rest[n * c.len_utf8()..];
-        }
-        return out;
-    }
-    if body.is_empty() {
-        return format!("{before}{after}");
-    }
-    let mut v = v * 100.0_f64.powi(percent.min(3));
-    // Commas at the end show thousands, millions and so on.
-    let ends = body.trim_end_matches(',');
-    v /= 1000.0_f64.powi((body.len() - ends.len()).min(5) as i32);
-    let (int, frac) = ends.split_once('.').unwrap_or((ends, ""));
-    let least = frac.chars().filter(|c| *c == '0').count();
-    let most = frac
-        .chars()
-        .filter(|c| matches!(c, '0' | '#' | '?'))
-        .count();
-    let whole = int.chars().filter(|c| *c == '0').count();
-    let text = digits(v, least, most, int.contains(','), whole, signs);
+    let Some(text) = part.show(v.abs(), signs) else {
+        return general(v, signs);
+    };
     let minus = signed && text.chars().any(|c| ('1'..='9').contains(&c));
-    format!("{}{before}{text}{after}", if minus { "-" } else { "" })
+    format!("{}{text}", if minus { "-" } else { "" })
 }
 
 #[cfg(test)]
@@ -247,11 +440,43 @@ mod tests {
             (12.0, "[$€-407] #,##0.00", "€ 12.00"),
             (46_000.0, "dd.mm.yyyy", "09.12.2025"),
             (46_000.0, "mmm yy", "Dec 25"),
+            (12.0, "General \"kg\"", "12 kg"),
+            (12_345.0, "0.00E+00", "1.23E+04"),
+            (0.00012, "0.0E+0", "1.2E-4"),
+            (2.5, "# ?/?", "2.5"),
+            (12.0, "[>=20]\"big\";\"small\"", "small"),
+            (20.0, "[>=20]\"big\";\"small\"", "big"),
+            (-7.0, "[Red]0;[Blue]-0", "-7"),
+            (0.5, "h:mm", "12:00"),
+            (0.75, "h:mm AM/PM", "6:00 PM"),
+            (1.25, "[h]:mm:ss", "30:00:00"),
+            (46_000.5, "dd/mm/yyyy hh:mm", "09/12/2025 12:00"),
+            (46_000.0, "dddd", "Tuesday"),
+            (5.0, "0\"st\"", "5st"),
         ] {
             assert_eq!(show(v, code, en), want, "{v} {code}");
         }
         assert_eq!(show(1234.5, "#,##0.0", Signs::of("de-DE")), "1.234,5");
-        for code in ["\"", "\\", "[", "0.0.0", ";;;", "%%%%%%", "_", "dddddd"] {
+        for code in [
+            "\"",
+            "\\",
+            "[",
+            "0.0.0",
+            ";;;",
+            "%%%%%%",
+            "_",
+            "dddddd",
+            "e+",
+            "[",
+            "[>",
+            "[>]0",
+            "h",
+            "0E+0",
+            "/",
+            "*",
+            "\u{1F600}",
+            "generaL",
+        ] {
             for v in [f64::MAX, -1.0, 0.0, 1.0e-300] {
                 let _ = show(v, code, en);
             }

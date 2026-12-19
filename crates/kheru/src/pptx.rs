@@ -1956,7 +1956,7 @@ fn fix_sections(pres: &mut Element, ids: &[u32]) {
 }
 
 /// Takes out of an element everything that uses one of the relationships.
-fn drop_users(el: &mut Element, dead: &std::collections::HashSet<String>, depth: usize) {
+pub(crate) fn drop_users(el: &mut Element, dead: &std::collections::HashSet<String>, depth: usize) {
     el.children.retain(|n| match n {
         Node::Element(c) => !c
             .attrs

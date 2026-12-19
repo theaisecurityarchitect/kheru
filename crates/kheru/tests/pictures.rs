@@ -262,3 +262,143 @@ fn spoiled_files_neither_crash_nor_take_long() {
         }
     }
 }
+
+const SLIDE: &str = "/ppt/slides/slide1.xml";
+
+/// Draws a slide after its XML was changed by hand.
+fn by_hand(json: &str, change: impl Fn(&mut Package)) -> (Picture, Duration) {
+    let mut pkg = Package::read(&make(json), &kheru_ooxml::Limits::default()).unwrap();
+    change(&mut pkg);
+    let options = Options {
+        width: 400,
+        slides: vec![1],
+    };
+    let start = Instant::now();
+    let p = draw(&pkg.write().unwrap(), &options, &Limits::default())
+        .unwrap()
+        .remove(0);
+    (p, start.elapsed())
+}
+
+/// A blank slide with these shapes on it.
+fn with_shapes(shapes: &str) -> (Picture, Duration) {
+    by_hand(r#"{"kheru": 1, "slides": [{"layout": "blank"}]}"#, |pkg| {
+        let xml = text(pkg, SLIDE).replace("</p:spTree>", &format!("{shapes}</p:spTree>"));
+        pkg.get_mut(SLIDE).unwrap().data = xml.into_bytes();
+    })
+}
+
+fn shape(x: u32, y: u32, w: u32, h: u32, inner: &str, body: &str) -> String {
+    format!(
+        r#"<p:sp><p:nvSpPr><p:cNvPr id="90" name="s"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="{}" y="{}"/><a:ext cx="{}" cy="{}"/></a:xfrm>{inner}</p:spPr>{body}</p:sp>"#,
+        x * 12_700,
+        y * 12_700,
+        w * 12_700,
+        h * 12_700
+    )
+}
+
+const RECT: &str = r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>"#;
+
+#[test]
+fn the_fill_of_a_group_goes_over_the_whole_group() {
+    let one = |x| shape(x, 100, 200, 200, &format!("{RECT}<a:grpFill/>"), "");
+    let (p, _) = with_shapes(&format!(
+        r#"<p:grpSp><p:nvGrpSpPr><p:cNvPr id="80" name="g"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr>
+        <a:xfrm><a:off x="1270000" y="1270000"/><a:ext cx="7620000" cy="2540000"/><a:chOff x="1270000" y="1270000"/><a:chExt cx="7620000" cy="2540000"/></a:xfrm>
+        <a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs><a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs></a:gsLst><a:lin ang="0" scaled="0"/></a:gradFill>
+        </p:grpSpPr>{}{}</p:grpSp>"#,
+        one(100),
+        one(500)
+    ));
+    // The right end of the first shape is still far from blue.
+    let (a, b, c) = (at(&p, 0.11, 0.3), at(&p, 0.305, 0.3), at(&p, 0.72, 0.3));
+    assert!(a[0] > 245 && a[2] < 70, "{a:?}");
+    assert!(b[0] > b[2], "{b:?}");
+    assert!(c[2] > 245 && c[0] < 70, "{c:?}");
+}
+
+#[test]
+fn what_hostile_files_ask_for_ends_in_time() {
+    // Text of a formula without an end.
+    let formula = format!(
+        r#"<p:txBody><a:bodyPr/><a:p><a14:m xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main"><m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:rPr><m:nor/></m:rPr><m:t>{}</m:t></m:r></m:oMath></a14:m></a:p></p:txBody>"#,
+        "x".repeat(300_000)
+    );
+    let (_, took) = with_shapes(&shape(10, 10, 100, 100, RECT, &formula));
+    assert!(took < Duration::from_secs(20), "formula: {took:?}");
+    // A word without an end in a narrow box.
+    let word = format!(
+        "<p:txBody><a:bodyPr/><a:p><a:r><a:t>{}</a:t></a:r></a:p></p:txBody>",
+        "x".repeat(90_000)
+    );
+    let (_, took) = with_shapes(&shape(10, 10, 20, 100, RECT, &word));
+    assert!(took < Duration::from_secs(30), "word: {took:?}");
+    // Cells that all reach over the whole table.
+    let n = 60;
+    let row = format!(
+        r#"<a:tr h="127000">{}</a:tr>"#,
+        format!(r#"<a:tc rowSpan="{n}" gridSpan="{n}"><a:txBody><a:bodyPr/><a:p/></a:txBody><a:tcPr><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></a:tcPr></a:tc>"#).repeat(n)
+    );
+    let table = format!(
+        r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="90" name="t"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="7620000" cy="7620000"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/><a:tblGrid>{}</a:tblGrid>{}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>"#,
+        r#"<a:gridCol w="127000"/>"#.repeat(n),
+        row.repeat(n)
+    );
+    let (p, took) = with_shapes(&table);
+    assert!(took < Duration::from_secs(10), "table: {took:?}");
+    assert_eq!(at(&p, 0.3, 0.3), [0, 255, 0]);
+    // A radar with many empty series, each with large signs.
+    let chart = r#"{"kheru": 1, "slides": [{"chart": {"kind": "radar", "categories": ["a", "b", "c"],
+        "series": [{"name": "A", "values": [1, 2, 3]}]}}]}"#;
+    let (p, took) = by_hand(chart, |pkg| {
+        let name = pkg
+            .names()
+            .find(|n| n.contains("/charts/chart"))
+            .unwrap()
+            .to_owned();
+        let xml = text(pkg, &name);
+        let (a, b) = (
+            xml.find("<c:ser>").unwrap(),
+            xml.find("</c:ser>").unwrap() + 8,
+        );
+        let ser = r#"<c:ser><c:idx val="1"/><c:order val="1"/><c:marker><c:symbol val="circle"/><c:size val="72"/></c:marker><c:val><c:numLit><c:ptCount val="10000"/></c:numLit></c:val></c:ser>"#;
+        let xml = format!("{}{}{}", &xml[..b], ser.repeat(200), &xml[b..]);
+        assert!(a < b);
+        pkg.get_mut(&name).unwrap().data = xml.into_bytes();
+    });
+    assert!(took < Duration::from_secs(60), "radar: {took:?}");
+    assert!(
+        p.notes.iter().any(|n| n.contains("too many points")),
+        "{:?}",
+        p.notes
+    );
+}
+
+#[test]
+fn what_is_not_drawn_is_said() {
+    let body = r#"<p:txBody><a:bodyPr><a:prstTxWarp prst="textWave1"><a:avLst/></a:prstTxWarp></a:bodyPr><a:p><a:r><a:rPr><a:effectLst><a:glow rad="12700"><a:srgbClr val="FF0000"/></a:glow></a:effectLst></a:rPr><a:t>Hi</a:t></a:r></a:p></p:txBody>"#;
+    let (p, _) = with_shapes(&shape(10, 10, 300, 100, RECT, body));
+    for word in ["bent text", "effects of text"] {
+        assert!(
+            p.notes.iter().any(|n| n.contains(word)),
+            "{word}: {:?}",
+            p.notes
+        );
+    }
+    let pie = r#"{"kheru": 1, "slides": [{"chart": {"kind": "column", "categories": ["a"], "series": [{"name": "A", "values": [1]}]}}]}"#;
+    let (p, _) = by_hand(pie, |pkg| {
+        let name = pkg
+            .names()
+            .find(|n| n.contains("/charts/chart"))
+            .unwrap()
+            .to_owned();
+        let xml = text(pkg, &name).replace("</c:plotArea>", "<c:dTable/></c:plotArea>");
+        pkg.get_mut(&name).unwrap().data = xml.into_bytes();
+    });
+    assert!(
+        p.notes.iter().any(|n| n.contains("table below a chart")),
+        "{:?}",
+        p.notes
+    );
+}

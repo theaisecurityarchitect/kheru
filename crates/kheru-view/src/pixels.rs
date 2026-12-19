@@ -1,11 +1,11 @@
 //! Reads the pixels of picture files.
 
-use std::io::Cursor;
+use std::io::{Cursor, Write};
 
 use kheru_ooxml::image::{Format, Info};
 
 /// The most pixels of a picture that are read.
-const MAX_PIXELS: u64 = 64_000_000;
+pub const MAX_PIXELS: u64 = 64_000_000;
 
 /// The pixels of a picture, row by row: red, green, blue and how opaque, the
 /// colours multiplied by it.
@@ -49,7 +49,10 @@ fn jpeg_pixels(data: &[u8]) -> Decoded {
     use zune_jpeg::JpegDecoder;
     use zune_jpeg::zune_core::colorspace::ColorSpace;
     use zune_jpeg::zune_core::options::DecoderOptions;
-    let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB);
+    let options = DecoderOptions::default()
+        .jpeg_set_out_colorspace(ColorSpace::RGB)
+        .set_max_width(usize::from(u16::MAX))
+        .set_max_height(usize::from(u16::MAX));
     let mut decoder = JpegDecoder::new_with_options(Cursor::new(data), options);
     let pixels = decoder.decode().map_err(|e| e.to_string())?;
     let (w, h) = decoder.dimensions().ok_or("it has no size")?;
@@ -207,18 +210,26 @@ impl Pixels {
 /// Writes a picture as a PNG file.
 pub fn to_png(width: usize, height: usize, rgba: &[u8]) -> Result<Vec<u8>, String> {
     let bad = |e: png::EncodingError| format!("the picture cannot be written: {e}");
-    let rgb: Vec<u8> = rgba
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .flat_map(|p| [p[0], p[1], p[2]])
-        .collect();
     let mut out = Vec::new();
     let mut encoder = png::Encoder::new(&mut out, width as u32, height as u32);
     encoder.set_color(png::ColorType::Rgb);
     encoder.set_depth(png::BitDepth::Eight);
     let mut writer = encoder.write_header().map_err(bad)?;
-    writer.write_image_data(&rgb).map_err(bad)?;
+    // Row by row: the picture never lies in memory twice.
+    let mut rows = writer.stream_writer().map_err(bad)?;
+    let mut line = Vec::with_capacity(width * 3);
+    for row in rgba.chunks_exact((width * 4).max(1)) {
+        line.clear();
+        line.extend(
+            row.as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|p| [p[0], p[1], p[2]]),
+        );
+        rows.write_all(&line)
+            .map_err(|e| format!("the picture cannot be written: {e}"))?;
+    }
+    rows.finish().map_err(bad)?;
     writer.finish().map_err(bad)?;
     Ok(out)
 }

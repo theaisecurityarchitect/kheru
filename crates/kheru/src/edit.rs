@@ -98,9 +98,18 @@ fn declared(local: &str, bound: Bound) -> Element {
     e
 }
 
-/// How many elements an element is, with all below it.
+/// How many elements an element is, with all below it. Long texts within
+/// count as further ones.
 pub(crate) fn size(e: &Element) -> usize {
-    1 + e.elements().map(size).sum::<usize>()
+    let bytes: usize = e.attrs.iter().map(|a| a.name.len() + a.value.len()).sum();
+    1 + bytes / 512
+        + e.children
+            .iter()
+            .map(|n| match n {
+                Node::Element(e) => size(e),
+                Node::Text(t) => t.len() / 512,
+            })
+            .sum::<usize>()
 }
 
 /// The name of a shape and of what it is: its own element name.
@@ -881,6 +890,8 @@ struct Replacing<'c> {
 #[derive(Default)]
 struct Charts {
     uses: Option<BTreeMap<String, usize>>,
+    /// Bytes copied so that a chart can change alone.
+    copied: u64,
 }
 
 impl Charts {
@@ -891,8 +902,11 @@ impl Charts {
             let mut uses: BTreeMap<String, usize> = BTreeMap::new();
             for name in package.names() {
                 for rel in package.rels(name).into_iter().flat_map(|r| r.iter()) {
-                    if rel.rel_type == ns::rel::CHART
+                    if !rel.external
                         && let Some(target) = package.target(name, &rel.id)
+                        && package
+                            .get(&target)
+                            .is_some_and(|p| p.content_type == ns::ct::CHART)
                     {
                         *uses.entry(target).or_default() += 1;
                     }
@@ -933,6 +947,27 @@ fn is_shared(rel_type: &str) -> bool {
     )
 }
 
+fn is_comments(rel_type: &str) -> bool {
+    rel_type.rsplit('/').next() == Some("comments")
+}
+
+/// Whether something in an element uses one of the relationships.
+fn uses_one_of(e: &Element, ids: &std::collections::HashSet<String>, depth: usize) -> bool {
+    e.attrs
+        .iter()
+        .any(|a| a.ns.as_deref() == Some(ns::R) && ids.contains(&a.value))
+        || depth < 300 && e.elements().any(|c| uses_one_of(c, ids, depth + 1))
+}
+
+/// Takes out extensions with nothing in them, and lists without extensions.
+fn drop_empty_ext(root: &mut Element) {
+    let bare = |n: &Node, name: &str| matches!(n, Node::Element(e) if e.is(ns::P, name) && e.elements().next().is_none());
+    for list in root.elements_mut().filter(|e| e.is(ns::P, "extLst")) {
+        list.children.retain(|n| !bare(n, "ext"));
+    }
+    root.children.retain(|n| !bare(n, "extLst"));
+}
+
 /// Copies a part with everything that belongs to it alone. `seen` holds
 /// what was copied already, by its old name.
 fn copy_part(
@@ -949,7 +984,18 @@ fn copy_part(
     let Some(old) = package.get(part) else {
         return Err(format!("{part} is missing"));
     };
-    *copied = copied.saturating_add(old.data.len() as u64);
+    let rels_bytes: usize = package.rels(part).map_or(0, |rels| {
+        rels.iter()
+            .map(|r| r.id.len() + r.rel_type.len() + r.target.len() + 50)
+            .sum()
+    });
+    *copied = copied.saturating_add((old.data.len() + rels_bytes) as u64);
+    if package.len() >= limits.package.max_entries {
+        return Err(format!(
+            "the file gets more than {} parts",
+            limits.package.max_entries
+        ));
+    }
     if *copied > limits.max_media_bytes {
         return Err(format!(
             "all copies together are larger than {} bytes",
@@ -959,22 +1005,39 @@ fn copy_part(
     if depth > 8 || seen.len() > 1000 {
         return Err("too much hangs on it".into());
     }
-    let (kind, data) = (old.content_type.clone(), old.data.clone());
-    let (stem, suffix) = part.rsplit_once('.').unwrap_or((part, ""));
-    let suffix = if suffix.is_empty() {
-        String::new()
-    } else {
-        format!(".{suffix}")
-    };
+    let (kind, mut data) = (old.content_type.clone(), old.data.clone());
+    // Comments belong to the slide they were written on.
+    let comments: std::collections::HashSet<String> = package
+        .rels(part)
+        .into_iter()
+        .flat_map(|r| r.iter())
+        .filter(|r| is_comments(&r.rel_type))
+        .map(|r| r.id.clone())
+        .collect();
+    if !comments.is_empty() {
+        // Newer ones are also named within the slide.
+        let mut root = package
+            .xml(part, &limits.package)
+            .map_err(|e| e.to_string())?;
+        if uses_one_of(&root, &comments, 0) {
+            crate::pptx::drop_users(&mut root, &comments, 0);
+            drop_empty_ext(&mut root);
+            data = root.to_document().into_bytes();
+        }
+    }
+    let name_at = part.rfind('/').map_or(0, |i| i + 1);
+    let dot = part[name_at..]
+        .rfind('.')
+        .map_or(part.len(), |i| name_at + i);
+    let (stem, suffix) = part.split_at(dot);
     let stem = stem.trim_end_matches(|c: char| c.is_ascii_digit());
-    let new = package.free_name(stem, &suffix);
+    let new = package.free_name(stem, suffix);
     package.put(&new, &kind, data).map_err(|e| e.to_string())?;
     seen.insert(part.to_owned(), new.clone());
     // The copy lies in the same folder, so what it shares is found by the
     // same addresses, and its references keep their names.
     let mut rels = package.rels(part).cloned().unwrap_or_default();
-    // Comments belong to the slide they were written on.
-    rels.retain(|r| !matches!(r.rel_type.rsplit('/').next(), Some("comments")));
+    rels.retain(|r| !is_comments(&r.rel_type));
     let own: Vec<String> = rels
         .iter()
         .filter(|r| !r.external && !is_shared(&r.rel_type))
@@ -1088,18 +1151,21 @@ fn set_chart(
     }
     // The relationships of the charts; a chart may stand in two forms.
     let mut rels: BTreeSet<String> = BTreeSet::new();
+    // Those other shapes of the slide show.
+    let mut others: BTreeSet<String> = BTreeSet::new();
     let (mut there, mut shapes, mut stale) = (false, 0usize, false);
     if let Some(tree) = tree(root) {
         each_shape(tree, false, &mut |shape, older| {
-            if shape_name(shape) != Some(name) {
-                return false;
-            }
-            there = true;
             let chart = shape
                 .path(ns::A, &["graphic", "graphicData"])
                 .and_then(|g| g.child(ns::C, "chart"))
                 .and_then(|c| c.attr_ns(ns::R, "id"))
                 .map(str::to_owned);
+            if shape_name(shape) != Some(name) {
+                others.extend(chart);
+                return false;
+            }
+            there = true;
             if let Some(id) = chart {
                 rels.insert(id);
                 shapes += usize::from(!older);
@@ -1123,8 +1189,34 @@ fn set_chart(
     }
     let mut changed = data.alt.is_some();
     for rel in rels {
-        match put_chart(b, &mut file.package, slide, &rel, data, charts, path) {
-            Ok(()) => changed = true,
+        if b.spent() {
+            return false;
+        }
+        let package = &mut file.package;
+        let alone = !others.contains(&rel);
+        match put_chart(b, package, slide, (&rel, alone), data, charts, path) {
+            Ok(None) => changed = true,
+            Ok(Some(new)) => {
+                // The shapes of this name show a chart of their own now.
+                if let Some(tree) = tree(root) {
+                    each_shape(tree, false, &mut |shape, _| {
+                        if shape_name(shape) == Some(name)
+                            && let Some(chart) = shape
+                                .child_mut(ns::A, "graphic")
+                                .and_then(|g| g.child_mut(ns::A, "graphicData"))
+                                .and_then(|g| g.child_mut(ns::C, "chart"))
+                            && let Some(id) = chart
+                                .attrs
+                                .iter_mut()
+                                .find(|a| a.ns.as_deref() == Some(ns::R) && a.value == rel)
+                        {
+                            id.value.clone_from(&new);
+                        }
+                        false
+                    });
+                }
+                changed = true;
+            }
             Err((at, message, hint)) => {
                 b.error(&format!("{path}{at}"), message, hint);
                 return false;
@@ -1138,15 +1230,18 @@ fn set_chart(
     changed
 }
 
+/// Changes the chart behind a relationship of a slide. Where others show the
+/// same one, it is copied first; a new relationship is returned if `alone`
+/// says that the old one is still needed.
 fn put_chart(
     b: &mut Builder,
     package: &mut Package,
     slide: &str,
-    rel: &str,
+    (rel, alone): (&str, bool),
     data: &ChartData,
     charts: &mut Charts,
     path: &str,
-) -> Result<(), crate::rework::Wrong> {
+) -> Result<Option<String>, crate::rework::Wrong> {
     let fail = |message: String| (String::new(), message, None);
     let Some(mut part) = package.target(slide, rel).filter(|t| package.contains(t)) else {
         return Err(fail("the chart is missing in the file".into()));
@@ -1167,52 +1262,74 @@ fn put_chart(
             "all charts together have more than {most} values"
         )));
     }
-    for lost in made.lost {
-        b.warn(path, format!("{lost} do not stay"), None);
+    for note in made.notes {
+        b.warn(path, note, None);
     }
-    if charts.shared(package, &part) {
+    let mut new = None;
+    if !alone || charts.shared(package, &part) {
         // Another place shows the same chart: this one gets its own.
-        let mut copied = 0;
         part = copy_part(
             package,
             &part,
             &mut BTreeMap::new(),
-            &mut copied,
+            &mut charts.copied,
             b.limits,
             0,
         )
         .map_err(fail)?;
-        let target = kheru_ooxml::opc::relative(slide, &part);
-        for r in package.rels_mut(slide).iter_mut().filter(|r| r.id == rel) {
-            r.target.clone_from(&target);
+        if alone {
+            let target = kheru_ooxml::opc::relative(slide, &part);
+            for r in package.rels_mut(slide).iter_mut().filter(|r| r.id == rel) {
+                r.target.clone_from(&target);
+            }
+        } else {
+            new = Some(package.relate(slide, ns::rel::CHART, &part));
         }
     }
-    let book = crate::rework::book(&made.sheet).map_err(fail)?;
-    let name = package.free_name("/ppt/embeddings/Microsoft_Excel_Sheet", ".xlsx");
-    package
-        .put(&name, ns::ct::XLSX, book)
-        .map_err(|e| fail(e.to_string()))?;
-    let id = package.relate(&part, ns::rel::PACKAGE, &name);
-    if let Some(old) = crate::rework::name_workbook(&mut root, &id).filter(|old| *old != id) {
-        // The old workbook goes with the old data.
-        let gone = package.target(&part, &old);
-        package.rels_mut(&part).remove(&old);
-        if let Some(gone) = gone.filter(|g| *g != name)
-            && !package.names().any(|source| {
-                package.rels(source).is_some_and(|r| {
-                    r.iter().any(|r| {
-                        !r.external && package.target(source, &r.id).as_ref() == Some(&gone)
-                    })
-                })
-            })
-        {
-            package.remove(&gone);
+    if let Some(book) = &made.book {
+        let book = crate::rework::book(book).map_err(fail)?;
+        let name = package.free_name("/ppt/embeddings/Microsoft_Excel_Sheet", ".xlsx");
+        package
+            .put(&name, ns::ct::XLSX, book)
+            .map_err(|e| fail(e.to_string()))?;
+        let id = package.relate(&part, ns::rel::PACKAGE, &name);
+        let old = crate::rework::name_workbook(&mut root, &id);
+        // The old workbook goes with the old data, and so does any other
+        // the chart still holds.
+        let mut gone: BTreeSet<String> = BTreeSet::new();
+        let dead: Vec<(String, bool)> = package
+            .rels(&part)
+            .into_iter()
+            .flat_map(|r| r.iter())
+            .filter(|r| r.id != id)
+            .filter(|r| old.as_ref() == Some(&r.id) || r.rel_type == ns::rel::PACKAGE)
+            .map(|r| (r.id.clone(), r.external))
+            .collect();
+        for (id, external) in dead {
+            if !external {
+                gone.extend(package.target(&part, &id));
+            }
+            package.rels_mut(&part).remove(&id);
+        }
+        if !gone.is_empty() {
+            for source in package.names() {
+                for r in package.rels(source).into_iter().flat_map(|r| r.iter()) {
+                    if !r.external
+                        && let Some(target) = package.target(source, &r.id)
+                    {
+                        gone.remove(&target);
+                    }
+                }
+            }
+        }
+        for part in gone {
+            package.remove(&part);
         }
     }
     let xml = root.to_document();
     kheru_ooxml::xml::parse(xml.as_bytes(), &b.limits.package)
-        .map(|_| ())
-        .and_then(|()| package.put_xml(&part, ns::ct::CHART, xml))
+        .and_then(|_| package.put_xml(&part, ns::ct::CHART, xml))
+        .map(|()| new)
         .map_err(|e| fail(format!("the chart cannot be written: {e}")))
 }
 
@@ -1290,6 +1407,7 @@ fn set_table(
         rows: rows.map(<[_]>::len),
         footer: data.footer.len(),
         columns,
+        most_rows: b.limits.max_table_rows,
     };
     let bound = Bound::of(root);
     let (mut there, mut shapes, mut stale) = (false, 0usize, false);
@@ -1401,7 +1519,7 @@ fn fill_table(
             let empty = Lines::default();
             let lines = match lines {
                 Some(lines) => lines,
-                None if new => &empty,
+                None if new || c >= zones.columns => &empty,
                 None => continue,
             };
             let at = format!("{at}/{c}");

@@ -47,8 +47,46 @@ pub fn number(v: f64) -> String {
 /// The name of the only sheet.
 pub const SHEET_NAME: &str = "Sheet1";
 
+/// What a workbook holds.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Book {
+    /// The cells, row by row.
+    pub rows: Vec<Vec<CellValue>>,
+    /// The format of the numbers of each column; nothing where it is
+    /// missing or empty.
+    pub formats: Vec<String>,
+    /// Whether days are counted from 1904 instead of 1900.
+    pub from_1904: bool,
+}
+
 /// Writes a workbook with one sheet named [`SHEET_NAME`] holding `rows`.
 pub fn write(rows: &[Vec<CellValue>]) -> Result<Vec<u8>> {
+    write_book(&Book {
+        rows: rows.to_vec(),
+        ..Book::default()
+    })
+}
+
+/// Writes a workbook with one sheet named [`SHEET_NAME`].
+pub fn write_book(book: &Book) -> Result<Vec<u8>> {
+    let rows = &book.rows;
+    // The formats that are used, each once. The first two styles are the
+    // plain one and days.
+    let mut formats: Vec<&str> = Vec::new();
+    let styles: Vec<usize> = book
+        .formats
+        .iter()
+        .map(|f| {
+            if f.is_empty() || f == "General" || f.len() > 200 || f.contains(char::is_control) {
+                return 0;
+            }
+            let at = formats.iter().position(|o| o == f).unwrap_or_else(|| {
+                formats.push(f);
+                formats.len() - 1
+            });
+            at + 2
+        })
+        .collect();
     let mut sheet = XmlWriter::document();
     sheet.start("worksheet").attr("xmlns", ns::S);
     sheet.start("sheetData");
@@ -63,6 +101,8 @@ pub fn write(rows: &[Vec<CellValue>]) -> Result<Vec<u8>> {
                     if matches!(cell, CellValue::Date(_)) {
                         dates = true;
                         sheet.attr("s", 1);
+                    } else if let Some(s) = styles.get(c).filter(|s| **s > 0) {
+                        sheet.attr("s", s);
                     }
                     sheet.text_elem("v", &number(*v));
                     sheet.end();
@@ -81,10 +121,14 @@ pub fn write(rows: &[Vec<CellValue>]) -> Result<Vec<u8>> {
     }
     sheet.end();
 
+    let from_1904 = book.from_1904;
     let mut book = XmlWriter::document();
     book.start("workbook")
         .attr("xmlns", ns::S)
         .attr("xmlns:r", ns::R);
+    if from_1904 {
+        book.start("workbookPr").attr("date1904", 1).end();
+    }
     book.start("sheets");
     book.start("sheet")
         .attr("name", SHEET_NAME)
@@ -106,25 +150,65 @@ pub fn write(rows: &[Vec<CellValue>]) -> Result<Vec<u8>> {
         ns::rel::WORKSHEET,
         "/xl/worksheets/sheet1.xml",
     );
-    if dates {
-        // Two styles: the plain one, and days.
-        pkg.put_xml(
-            "/xl/styles.xml",
-            ns::ct::SHEET_STYLES,
-            format!(
-                concat!(
-                    r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
-                    r#"<styleSheet xmlns="{}"><fonts count="1"><font><sz val="11"/><name val="Arial"/></font></fonts>"#,
-                    r#"<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>"#,
-                    r#"<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>"#,
-                    r#"<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>"#,
-                    r#"<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>"#,
-                    r#"<xf numFmtId="14" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs>"#,
-                    r#"<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#
-                ),
-                ns::S
-            ),
-        )?;
+    if dates || !formats.is_empty() {
+        let mut w = XmlWriter::document();
+        w.start("styleSheet").attr("xmlns", ns::S);
+        if !formats.is_empty() {
+            w.start("numFmts").attr("count", formats.len());
+            for (i, f) in formats.iter().enumerate() {
+                w.start("numFmt")
+                    .attr("numFmtId", 164 + i)
+                    .attr("formatCode", f)
+                    .end();
+            }
+            w.end();
+        }
+        w.start("fonts").attr("count", 1).start("font");
+        w.start("sz").attr("val", 11).end();
+        w.start("name").attr("val", "Arial").end();
+        w.end().end();
+        w.start("fills").attr("count", 2);
+        for kind in ["none", "gray125"] {
+            w.start("fill").start("patternFill");
+            w.attr("patternType", kind).end().end();
+        }
+        w.end();
+        w.start("borders").attr("count", 1).start("border");
+        for side in ["left", "right", "top", "bottom", "diagonal"] {
+            w.start(side).end();
+        }
+        w.end().end();
+        let style = |w: &mut XmlWriter, number: usize, named: bool| {
+            w.start("xf").attr("numFmtId", number);
+            for of in ["fontId", "fillId", "borderId"] {
+                w.attr(of, 0);
+            }
+            if named {
+                w.attr("xfId", 0);
+            }
+            if number > 0 {
+                w.attr("applyNumberFormat", 1);
+            }
+            w.end();
+        };
+        w.start("cellStyleXfs").attr("count", 1);
+        style(&mut w, 0, false);
+        w.end();
+        w.start("cellXfs").attr("count", formats.len() + 2);
+        for number in [0, 14]
+            .into_iter()
+            .chain((0..formats.len()).map(|i| 164 + i))
+        {
+            style(&mut w, number, true);
+        }
+        w.end();
+        w.start("cellStyles").attr("count", 1).start("cellStyle");
+        w.attr("name", "Normal")
+            .attr("xfId", 0)
+            .attr("builtinId", 0);
+        w.end().end();
+        w.end();
+        pkg.put_xml("/xl/styles.xml", ns::ct::SHEET_STYLES, w.finish())?;
         pkg.relate("/xl/workbook.xml", ns::rel::STYLES, "/xl/styles.xml");
     }
     pkg.write()

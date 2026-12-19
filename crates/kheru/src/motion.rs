@@ -1129,7 +1129,7 @@ impl Builder<'_> {
                     if let Some(clip) = endless.take() {
                         self.warn(
                             &clip.path,
-                            "the next effect starts \"after\" this one, but when it is over is not known; both start at once",
+                            "the next effect starts \"after\" this one, but when it is over is not known, so it does not wait for it",
                             Some("let the next one start with a click, or give it a \"delay\""),
                         );
                     }

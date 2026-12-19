@@ -1,18 +1,27 @@
 //! The picture being drawn: outlines, what they are painted with, and soft
 //! shadows. Lengths are points of the slide, turned into pixels by a matrix.
 
+use std::cell::Cell;
+use std::time::Instant;
+
 use zeno::{Cap, Command, Fill as Rule, Join, Mask, Stroke, Style, Vector};
 
 use crate::pixels::Pixels;
 
 /// The rasterizer counts in fixed point and takes shapes of less than 32768
-/// pixels. Points further out than this are moved to the edge, where
-/// nothing of them can be seen.
-const OUTSIDE: f32 = 600.0;
+/// pixels. What reaches further out than this is cut off there, where
+/// nothing of it can be seen.
+const OUTSIDE: f64 = 600.0;
 /// The widest pen in pixels.
 const MAX_PEN: f32 = 1500.0;
 /// The most steps of one outline.
-const MAX_STEPS: usize = 200_000;
+const MAX_STEPS: usize = 1_000_000;
+/// The most straight pieces curves are made of where they are cut off.
+const MAX_PIECES: usize = 1_000_000;
+/// The most dashes of one line.
+const MAX_DASHES: f64 = 100_000.0;
+/// Text is drawn in portions of so many steps.
+const PORTION: usize = 50_000;
 /// The softest shadow in pixels.
 const MAX_BLUR: usize = 300;
 
@@ -229,11 +238,164 @@ impl Outline {
         )
     }
 
-    fn commands(&self, m: &Matrix) -> Vec<Command> {
-        let at = |x: f64, y: f64| {
-            let (x, y) = m.apply(x, y);
-            Vector::new(x.clamp(-1.0e9, 1.0e9) as f32, y.clamp(-1.0e9, 1.0e9) as f32)
+    /// The points the outline lies between, those of curves included: left,
+    /// top, right and bottom. Nothing, if one of them is no number.
+    fn bounds(&self) -> Option<[f64; 4]> {
+        let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+        let mut ok = true;
+        let mut see = |x: f64, y: f64| {
+            ok &= x.is_finite() && y.is_finite();
+            b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
         };
+        for s in &self.0 {
+            match *s {
+                Step::Move(x, y) | Step::Line(x, y) => see(x, y),
+                Step::Quad(a, b, x, y) => {
+                    see(a, b);
+                    see(x, y);
+                }
+                Step::Cubic(a, b, c, d, x, y) => {
+                    see(a, b);
+                    see(c, d);
+                    see(x, y);
+                }
+                Step::Close => {}
+            }
+        }
+        (ok && b[0] <= b[2]).then_some(b)
+    }
+
+    /// The figures of the outline as points joined by straight lines, and
+    /// whether each is closed. Curves are cut finely where they pass through
+    /// the box and left coarse outside of it.
+    fn flattened(&self, area: &[f64; 4]) -> Vec<(Vec<(f64, f64)>, bool)> {
+        let mut out: Vec<(Vec<(f64, f64)>, bool)> = Vec::new();
+        let mut left = MAX_PIECES;
+        let mut begin = (0.0, 0.0);
+        for s in &self.0 {
+            if let Step::Move(x, y) = *s {
+                begin = (x, y);
+                out.push((vec![begin], false));
+                continue;
+            }
+            if out.last().is_none_or(|l| l.1) {
+                // After a figure was closed the next starts where it did.
+                out.push((vec![begin], false));
+            }
+            let Some((points, closed)) = out.last_mut() else {
+                continue;
+            };
+            let from = points.last().copied().unwrap_or(begin);
+            match *s {
+                Step::Line(x, y) => points.push((x, y)),
+                Step::Quad(a, b, x, y) => {
+                    let near = |p: (f64, f64)| (p.0 + (a - p.0) / 1.5, p.1 + (b - p.1) / 1.5);
+                    let curve = [from, near(from), near((x, y)), (x, y)];
+                    pieces(curve, area, 16, &mut left, points);
+                }
+                Step::Cubic(a, b, c, d, x, y) => {
+                    pieces([from, (a, b), (c, d), (x, y)], area, 16, &mut left, points);
+                }
+                Step::Close => *closed = true,
+                Step::Move(..) => {}
+            }
+        }
+        out
+    }
+
+    /// What of the outline lies in a box, when it is filled.
+    fn clipped(&self, area: &[f64; 4]) -> Self {
+        let mut out = Self::default();
+        for (mut points, _) in self.flattened(area) {
+            // One side of the box after the other.
+            for side in 0..4 {
+                let inside = |p: &(f64, f64)| match side {
+                    0 => p.0 >= area[0],
+                    1 => p.1 >= area[1],
+                    2 => p.0 <= area[2],
+                    _ => p.1 <= area[3],
+                };
+                let Some(mut before) = points.last().copied() else {
+                    break;
+                };
+                let mut kept = Vec::with_capacity(points.len());
+                for p in points {
+                    if inside(&p) != inside(&before) {
+                        let edge = area[side];
+                        kept.push(if side % 2 == 0 {
+                            let t = (edge - before.0) / (p.0 - before.0);
+                            (edge, before.1 + (p.1 - before.1) * t)
+                        } else {
+                            let t = (edge - before.1) / (p.1 - before.1);
+                            (before.0 + (p.0 - before.0) * t, edge)
+                        });
+                    }
+                    if inside(&p) {
+                        kept.push(p);
+                    }
+                    before = p;
+                }
+                points = kept;
+            }
+            if points.len() > 2 {
+                out.figure(&points);
+            }
+        }
+        out
+    }
+
+    /// What of the outline lies in a box, when it is drawn as a line.
+    fn cut(&self, area: &[f64; 4]) -> Self {
+        let mut out = Self::default();
+        for (mut points, closed) in self.flattened(area) {
+            if closed && let Some(first) = points.first().copied() {
+                points.push(first);
+            }
+            let mut at = None;
+            for pair in points.windows(2) {
+                let Some((a, b)) = within(pair[0], pair[1], area) else {
+                    at = None;
+                    continue;
+                };
+                if at != Some(a) {
+                    out.0.push(Step::Move(a.0, a.1));
+                }
+                out.0.push(Step::Line(b.0, b.1));
+                at = Some(b);
+            }
+        }
+        out
+    }
+
+    /// How long the outline is about.
+    fn reach(&self) -> f64 {
+        let mut at = (0.0, 0.0);
+        let mut sum = 0.0;
+        for s in &self.0 {
+            let mut to = |x: f64, y: f64| {
+                sum += (x - at.0).hypot(y - at.1);
+                at = (x, y);
+            };
+            match *s {
+                Step::Move(x, y) => at = (x, y),
+                Step::Line(x, y) => to(x, y),
+                Step::Quad(a, b, x, y) => {
+                    to(a, b);
+                    to(x, y);
+                }
+                Step::Cubic(a, b, c, d, x, y) => {
+                    to(a, b);
+                    to(c, d);
+                    to(x, y);
+                }
+                Step::Close => {}
+            }
+        }
+        sum
+    }
+
+    fn commands(&self) -> Vec<Command> {
+        let at = |x: f64, y: f64| Vector::new(x as f32, y as f32);
         self.0
             .iter()
             .map(|s| match *s {
@@ -245,6 +407,60 @@ impl Outline {
             })
             .collect()
     }
+}
+
+type Point = (f64, f64);
+
+/// Splits a curve into straight pieces, as fine as the eye needs within the
+/// box, and adds their ends.
+fn pieces(c: [Point; 4], area: &[f64; 4], depth: u32, left: &mut usize, out: &mut Vec<Point>) {
+    let all = |f: &dyn Fn(&Point) -> bool| c.iter().all(f);
+    let beside = all(&|p| p.0 < area[0])
+        || all(&|p| p.1 < area[1])
+        || all(&|p| p.0 > area[2])
+        || all(&|p| p.1 > area[3]);
+    // How far the curve is from a straight line at most.
+    let bend = |a: Point, b: Point, c: Point| (a.0 - 2.0 * b.0 + c.0).hypot(a.1 - 2.0 * b.1 + c.1);
+    let flat = bend(c[0], c[1], c[2]).max(bend(c[1], c[2], c[3])) < 0.15;
+    if beside || flat || depth == 0 || *left == 0 {
+        out.push(c[3]);
+        return;
+    }
+    *left -= 1;
+    let mid = |a: Point, b: Point| ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+    let (p, q, r) = (mid(c[0], c[1]), mid(c[1], c[2]), mid(c[2], c[3]));
+    let (s, t) = (mid(p, q), mid(q, r));
+    let m = mid(s, t);
+    pieces([c[0], p, s, m], area, depth - 1, left, out);
+    pieces([m, t, r, c[3]], area, depth - 1, left, out);
+}
+
+/// The part of a straight line that lies in a box.
+fn within(a: Point, b: Point, area: &[f64; 4]) -> Option<(Point, Point)> {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let (mut from, mut to) = (0.0_f64, 1.0_f64);
+    for (d, room) in [
+        (-dx, a.0 - area[0]),
+        (dx, area[2] - a.0),
+        (-dy, a.1 - area[1]),
+        (dy, area[3] - a.1),
+    ] {
+        if d == 0.0 {
+            if room < 0.0 {
+                return None;
+            }
+        } else if d < 0.0 {
+            from = from.max(room / d);
+        } else {
+            to = to.min(room / d);
+        }
+    }
+    let at = |t: f64| match t {
+        0.0 => a,
+        1.0 => b,
+        t => (a.0 + dx * t, a.1 + dy * t),
+    };
+    (from <= to).then(|| (at(from), at(to)))
 }
 
 /// Red, green, blue and how opaque, the colours not multiplied.
@@ -495,6 +711,10 @@ pub struct Canvas {
     pub width: usize,
     pub height: usize,
     pub data: Vec<u8>,
+    /// When drawing ends, wherever it is.
+    pub deadline: Option<Instant>,
+    late: Cell<bool>,
+    dropped: Cell<bool>,
 }
 
 impl Canvas {
@@ -503,7 +723,23 @@ impl Canvas {
             width,
             height,
             data: vec![255; width * height * 4],
+            deadline: None,
+            late: Cell::new(false),
+            dropped: Cell::new(false),
         }
+    }
+
+    /// Whether the time is up. From then on nothing is drawn.
+    pub fn late(&self) -> bool {
+        if !self.late.get() && self.deadline.is_some_and(|d| Instant::now() > d) {
+            self.late.set(true);
+        }
+        self.late.get()
+    }
+
+    /// Whether an outline was too large to be drawn.
+    pub fn dropped(&self) -> bool {
+        self.dropped.get()
     }
 
     /// What an outline covers when it is filled, or drawn with a pen.
@@ -518,10 +754,15 @@ impl Canvas {
         pen: Option<&Pen>,
         rule: Rule,
     ) -> Option<Cover> {
-        if outline.0.is_empty() || outline.0.len() > MAX_STEPS {
+        if outline.0.is_empty() || self.late() {
             return None;
         }
-        let mut commands = outline.commands(m);
+        if outline.0.len() > MAX_STEPS {
+            self.dropped.set(true);
+            return None;
+        }
+        let mut outline = outline.moved(m);
+        let mut b = outline.bounds()?;
         let scale = m.size();
         let width = pen.map_or(0.0, |p| (p.width * scale) as f32).min(MAX_PEN);
         if !width.is_finite() {
@@ -534,48 +775,33 @@ impl Canvas {
         } else {
             1.0
         };
-        let (cw, ch) = (self.width as f32, self.height as f32);
-        let mut b = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-        let mut each = |f: &mut dyn FnMut(&mut Vector)| {
-            for c in &mut commands {
-                match c {
-                    Command::MoveTo(p) | Command::LineTo(p) => f(p),
-                    Command::QuadTo(a, p) => {
-                        f(a);
-                        f(p);
-                    }
-                    Command::CurveTo(a, b, p) => {
-                        f(a);
-                        f(b);
-                        f(p);
-                    }
-                    Command::Close => {}
-                }
-            }
-        };
-        let mut ok = true;
-        each(&mut |p| {
-            ok &= p.x.is_finite() && p.y.is_finite();
-            p.x = p.x.clamp(-OUTSIDE, cw + OUTSIDE);
-            p.y = p.y.clamp(-OUTSIDE, ch + OUTSIDE);
-            b = (b.0.min(p.x), b.1.min(p.y), b.2.max(p.x), b.3.max(p.y));
-        });
-        if !ok || b.0 > b.2 {
-            return None;
-        }
-        if b.2 + grow < -OUTSIDE || b.3 + grow < -OUTSIDE {
-            return None;
+        // What lies further out is cut off, so that the slopes of what is
+        // seen stay as they are.
+        let room = OUTSIDE + if pen.is_some() { f64::from(width) } else { 0.0 };
+        let area = [
+            -room,
+            -room,
+            self.width as f64 + room,
+            self.height as f64 + room,
+        ];
+        if b[0] < area[0] || b[1] < area[1] || b[2] > area[2] || b[3] > area[3] {
+            outline = match pen {
+                Some(_) => outline.cut(&area),
+                None => outline.clipped(&area),
+            };
+            b = outline.bounds()?;
         }
         // Drawn on a sheet of its own size, moved by whole pixels.
-        let (tx, ty) = ((b.0 - grow).floor(), (b.1 - grow).floor());
-        each(&mut |p| {
-            p.x -= tx;
-            p.y -= ty;
-        });
+        let grow = f64::from(grow);
+        let (tx, ty) = ((b[0] - grow).floor(), (b[1] - grow).floor());
+        let outline = outline.moved(&Matrix::shift(-tx, -ty));
+        let commands = outline.commands();
         let dash: Vec<f32> = pen
             .map(|p| p.dash.iter().map(|d| (d * scale) as f32).collect())
             .unwrap_or_default();
-        let dashed = dash.iter().sum::<f32>() >= 1.0;
+        let round = f64::from(dash.iter().sum::<f32>());
+        // Where dashes are too fine to be told apart, the line is whole.
+        let dashed = round >= 1.0 && outline.reach() / round < MAX_DASHES;
         let mut mask = Mask::new(&commands);
         match pen {
             None => {
@@ -654,8 +880,27 @@ impl Canvas {
 
     /// Letters may lie over themselves.
     pub fn fill_text(&mut self, outline: &Outline, m: &Matrix, paint: &Paint) {
-        if let Some(c) = self.cover_by(outline, m, None, Rule::NonZero) {
-            self.paint(&c, paint, m);
+        let mut rest = outline.0.as_slice();
+        while !rest.is_empty() {
+            // A long text is drawn in portions that end between figures.
+            let end = rest
+                .iter()
+                .enumerate()
+                .skip(PORTION)
+                .find(|(_, s)| matches!(s, Step::Move(..)))
+                .map_or(rest.len(), |(i, _)| i);
+            let (head, tail) = rest.split_at(end);
+            let all;
+            let portion = if tail.is_empty() && head.len() == outline.0.len() {
+                outline
+            } else {
+                all = Outline(head.to_vec());
+                &all
+            };
+            if let Some(c) = self.cover_by(portion, m, None, Rule::NonZero) {
+                self.paint(&c, paint, m);
+            }
+            rest = tail;
         }
     }
 }
@@ -703,6 +948,50 @@ mod tests {
         let at = |x: usize, y: usize| c.data[(y * 20 + x) * 4];
         assert_eq!((at(0, 0), at(5, 5), at(15, 15)), (255, 200, 255));
         assert_eq!(c.data[(5 * 20 + 5) * 4 + 1], 0);
+    }
+
+    #[test]
+    fn what_reaches_far_out_keeps_its_slope() {
+        // A line from a corner that leaves the picture in the middle of its
+        // right side, however far it goes on.
+        for far in [1.0, 10.0, 1000.0, 1.0e6] {
+            let mut c = Canvas::new(400, 200);
+            let o = Outline(vec![
+                Step::Move(0.0, 0.0),
+                Step::Line(400.0 * far, 100.0 * far),
+            ]);
+            let pen = Pen {
+                width: 4.0,
+                dash: Vec::new(),
+                cap: Cap::Butt,
+                join: Join::Miter,
+            };
+            let cover = c.cover(&o, &Matrix::ONE, Some(&pen)).unwrap();
+            c.paint(&cover, &Paint::Solid([0, 0, 0, 255]), &Matrix::ONE);
+            let dark = |x: usize, y: usize| c.data[(y * 400 + x) * 4] < 60;
+            assert!(dark(200, 50) && dark(396, 99) && !dark(200, 60), "{far}");
+            // A circle so large that its edge is almost straight.
+            let r = 1.0e4 * far;
+            let mut c = Canvas::new(400, 200);
+            let o = Outline::ellipse(200.0 - r, 100.0, 2.0 * r, 2.0 * r);
+            c.fill(&o, &Matrix::ONE, &Paint::Solid([0, 0, 0, 255]));
+            let dark = |x: usize, y: usize| c.data[(y * 400 + x) * 4] < 60;
+            for x in [2, 200, 397] {
+                assert!(!dark(x, 96) && dark(x, 104) && dark(x, 199), "{far} {x}");
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_is_drawn_when_the_time_is_up() {
+        let mut c = Canvas::new(10, 10);
+        c.deadline = Some(Instant::now() - std::time::Duration::from_millis(5));
+        c.fill(
+            &Outline::rect(0.0, 0.0, 9.0, 9.0),
+            &Matrix::ONE,
+            &Paint::Solid([0; 4]),
+        );
+        assert!(c.late() && c.data.iter().all(|v| *v == 255));
     }
 
     #[test]

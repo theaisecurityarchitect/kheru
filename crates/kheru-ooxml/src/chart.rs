@@ -816,7 +816,8 @@ fn write_axis(w: &mut XmlWriter, spec: &AxisSpec, style: &ChartStyle) {
     }
     w.val("c:majorTickMark", "none");
     w.val("c:minorTickMark", "none");
-    w.val("c:tickLblPos", "nextTo");
+    // Names stand at the edge, not within the columns of losses.
+    w.val("c:tickLblPos", if spec.far { "nextTo" } else { "low" });
     w.start("c:spPr");
     Fill::None.write(w);
     if axis.line {
