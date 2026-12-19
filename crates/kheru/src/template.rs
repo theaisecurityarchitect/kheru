@@ -66,6 +66,74 @@ pub(crate) fn is_small(el: &Element, most: usize) -> bool {
     count(el, &mut left)
 }
 
+/// The most pictures of a template that letters are filled with.
+const MAX_LETTER_PICTURES: usize = 16;
+
+/// The mean colours of pictures that fill letters, by their parts.
+#[derive(Default)]
+struct Letters(std::cell::RefCell<std::collections::HashMap<String, Option<[u8; 3]>>>);
+
+impl Letters {
+    /// The mean colour of a picture that a part refers to.
+    fn color(
+        &self,
+        package: &Package,
+        part: &str,
+        id: &str,
+        limits: &PackageLimits,
+    ) -> Option<[u8; 3]> {
+        let name = package.target(part, id)?;
+        let mut known = self.0.borrow_mut();
+        if let Some(color) = known.get(&name) {
+            return *color;
+        }
+        if known.len() >= MAX_LETTER_PICTURES {
+            return None;
+        }
+        let color = package.get(&name).and_then(|picture| {
+            let info = kheru_ooxml::image::sniff(&picture.data, 20_000, limits).ok()?;
+            kheru_view::mean(&picture.data, &info)
+        });
+        known.insert(name, color);
+        color
+    }
+
+    /// A list style as it is read here: letters that are filled with a
+    /// picture have its mean colour.
+    fn plain(
+        &self,
+        list: &Element,
+        package: &Package,
+        part: &str,
+        limits: &PackageLimits,
+    ) -> Element {
+        let mut list = list.clone();
+        for run in list
+            .elements_mut()
+            .filter_map(|level| level.child_mut(ns::A, "defRPr"))
+        {
+            let Some(fill) = run.child_mut(ns::A, "blipFill") else {
+                continue;
+            };
+            let color = fill
+                .child(ns::A, "blip")
+                .and_then(|b| b.attr_ns(ns::R, "embed"))
+                .and_then(|id| self.color(package, part, id, limits));
+            if let Some([r, g, b]) = color {
+                *fill = Element::new("solidFill", ns::A);
+                let mut plain = Element::new("srgbClr", ns::A);
+                plain.attrs.push(kheru_ooxml::xml::Attr {
+                    name: "val".to_owned(),
+                    ns: None,
+                    value: format!("{r:02X}{g:02X}{b:02X}"),
+                });
+                fill.children.push(kheru_ooxml::xml::Node::Element(plain));
+            }
+        }
+        list
+    }
+}
+
 /// The styles of the nine list levels, as far as an element sets them.
 fn apply_levels(list: Option<&Element>, levels: &mut [LevelStyle]) {
     let Some(list) = list else { return };
@@ -129,6 +197,15 @@ fn apply_level(el: &Element, level: &mut LevelStyle) {
         }
         if let Some(color) = run.child(ns::A, "solidFill").and_then(Color::parse_child) {
             chars.color = color;
+        }
+        // Of a gradient the colour in its middle stands for all.
+        if let Some(stops) = run.path(ns::A, &["gradFill", "gsLst"]) {
+            let from_middle = |e: &&Element| {
+                let at = e.attr("pos").and_then(number).unwrap_or(0.0);
+                (at - 50_000.0).abs() as u64
+            };
+            let middle = stops.elements().min_by_key(from_middle);
+            chars.color = middle.and_then(Color::parse_child).unwrap_or(chars.color);
         }
         if let Some(line) = run.child(ns::A, "ln") {
             chars.outline = line.child(ns::A, "solidFill").and_then(Color::parse_child);
@@ -236,7 +313,10 @@ struct RawPh {
     list: Option<Element>,
 }
 
-fn raw_placeholders(root: &Element) -> Result<Vec<RawPh>, Problem> {
+fn raw_placeholders(
+    root: &Element,
+    plain: &dyn Fn(&Element) -> Element,
+) -> Result<Vec<RawPh>, Problem> {
     let mut out = Vec::new();
     let Some(tree) = root.path(ns::P, &["cSld", "spTree"]) else {
         return Ok(out);
@@ -316,7 +396,7 @@ fn raw_placeholders(root: &Element) -> Result<Vec<RawPh>, Problem> {
             list: body
                 .and_then(|b| b.child(ns::A, "lstStyle"))
                 .filter(|l| is_small(l, MAX_COPIED_NODES))
-                .cloned(),
+                .map(plain),
         });
     }
     Ok(out)
@@ -796,9 +876,12 @@ fn master_design(
         .unwrap_or_default();
 
     let styles = master_xml.child(ns::P, "txStyles");
+    let letters = Letters::default();
+    let plain = |list: &Element| letters.plain(list, package, master_name, limits);
     let levels_of = |name: &str| {
         let mut levels = vec![start_level(); 9];
-        apply_levels(styles.and_then(|s| s.child(ns::P, name)), &mut levels);
+        let style = styles.and_then(|s| s.child(ns::P, name)).map(plain);
+        apply_levels(style.as_ref(), &mut levels);
         levels
     };
     let mut title_levels = levels_of("titleStyle");
@@ -818,7 +901,7 @@ fn master_design(
         title: title_levels,
         body: levels_of("bodyStyle"),
         other: levels_of("otherStyle"),
-        placeholders: raw_placeholders(&master_xml)?,
+        placeholders: raw_placeholders(&master_xml, &plain)?,
     };
     let master_bg = background(&master_xml).unwrap_or(Color::scheme(SchemeColor::Bg1));
 
@@ -935,7 +1018,7 @@ fn master_design(
         if !root.is(ns::P, "sldLayout") {
             continue;
         }
-        let raw = raw_placeholders(&root)?;
+        let raw = raw_placeholders(&root, &|list| letters.plain(list, package, &name, limits))?;
         let placeholders: Vec<PhDef> = raw.iter().map(|p| master.resolve(p, size)).collect();
         let title = root
             .child(ns::P, "cSld")

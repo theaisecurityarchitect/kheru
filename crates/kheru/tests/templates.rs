@@ -951,7 +951,8 @@ fn a_slide_that_is_turned_is_checked_with_the_template_as_it_is_then() {
     let warned = |fill: &str| {
         let pkg = decorated(&block("Paper", &place, fill));
         let json = r#"{"kheru": 1, "template": "company.pptx", "slides": [
-            {"title": "Words", "bullets": ["One"], "tone": "dark"}]}"#;
+            {"title": "Words", "tone": "dark", "elements": [{"type": "text",
+             "content": "One", "x": 100, "y": 300, "width": 300, "height": 40}]}]}"#;
         let assets = with(pkg.write().unwrap());
         let out =
             render(json.as_bytes(), &assets, &Limits::default()).unwrap_or_else(|f| panic!("{f}"));
@@ -984,4 +985,64 @@ fn a_logo_does_not_shine_through_a_veil() {
     };
     assert!(hidden(""));
     assert!(!hidden(r#", "shade": 0"#));
+}
+
+/// The first slide of a presentation in this template, and what is warned of.
+fn first(pkg: &Package, slide: &str) -> (String, Vec<String>) {
+    let json = format!(r#"{{"kheru": 1, "template": "company.pptx", "slides": [{slide}]}}"#);
+    let assets = with(pkg.write().unwrap());
+    let out =
+        render(json.as_bytes(), &assets, &Limits::default()).unwrap_or_else(|f| panic!("{f}"));
+    (
+        text(&sound(&out.pptx), "/ppt/slides/slide1.xml"),
+        out.warnings.into_iter().map(|w| w.message).collect(),
+    )
+}
+
+#[test]
+fn titles_a_template_fills_stay_readable_on_a_turned_slide() {
+    // LOGO is a dark grey picture.
+    let fills = [
+        r#"<a:solidFill><a:srgbClr val="202020"/></a:solidFill>"#,
+        r#"<a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="000000"/></a:gs><a:gs pos="50000"><a:srgbClr val="202020"/></a:gs><a:gs pos="100000"><a:srgbClr val="303030"/></a:gs></a:gsLst><a:lin ang="0"/></a:gradFill>"#,
+        r#"<a:blipFill><a:blip r:embed="LOGO"/><a:tile/></a:blipFill>"#,
+    ];
+    for fill in fills {
+        let mut pkg = decorated("");
+        let dark = kheru_ooxml::image::solid_png(30, 20, [20, 20, 20, 255]);
+        pkg.put("/ppt/media/ink.png", "image/png", dark).unwrap();
+        // The letters of every title have this fill.
+        let layouts: Vec<String> = pkg
+            .names()
+            .filter(|n| n.starts_with("/ppt/slideLayouts/slideLayout"))
+            .map(str::to_owned)
+            .collect();
+        for layout in layouts {
+            let id = pkg.relate(&layout, ns::rel::IMAGE, "/ppt/media/ink.png");
+            change(&mut pkg, &layout, |xml| {
+                let Some(title) = xml.find("type=\"title\"") else {
+                    return xml;
+                };
+                let end = "</a:solidFill>";
+                let at = |what: &str| title + xml[title..].find(what).unwrap();
+                let (from, to) = (at("<a:solidFill>"), at(end) + end.len());
+                format!(
+                    "{}{}{}",
+                    &xml[..from],
+                    fill.replace("LOGO", &id),
+                    &xml[to..]
+                )
+            });
+        }
+        let title = |tone: &str| {
+            let s = format!(r#"{{"title": "Words", "bullets": ["One"]{tone}}}"#);
+            let (xml, warnings) = first(&pkg, &s);
+            assert_eq!(warnings, Vec::<String>::new(), "{fill}");
+            let from = xml.find("type=\"title\"").unwrap();
+            xml[from..from + xml[from..].find("Words").unwrap()].contains("<a:solidFill>")
+        };
+        // As the template has it, unless that could not be read.
+        assert!(!title(""), "{fill}");
+        assert!(title(r#", "tone": "dark""#), "{fill}");
+    }
 }

@@ -73,12 +73,12 @@ fn the_veil_can_be_chosen() {
     };
     let (xml, warnings) = slide(&with(0.0));
     assert!(veil(&xml).is_none());
-    // Dark text on a dark picture.
-    assert!(
-        warnings
-            .iter()
-            .any(|w| w.path == "/slides/0/title" && w.message.contains("contrast")),
-        "{warnings:?}"
+    // The text of the layout would be dark on a dark picture.
+    assert_eq!(warnings, Vec::new());
+    assert_eq!(
+        xml.matches("<a:schemeClr val=\"bg1\"/>").count(),
+        4,
+        "{xml}"
     );
     let (xml, warnings) = slide(&with(1.0));
     assert!(veil(&xml).unwrap().contains("gradFill"));

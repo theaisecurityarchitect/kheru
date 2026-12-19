@@ -129,7 +129,9 @@ coloured panel.
 Text and background, cards and lines change places with each other, the way
 PowerPoint does it: the colours stay colours of the theme. If the first
 accent colour is hard to see on the new background, another one of the theme
-takes its place. Photographs mostly look better behind a dark slide. Layouts
+takes its place. Text whose colour a template has fixed, or filled with a
+picture, gets the colour of text or background where it could not be read
+any more. Photographs mostly look better behind a dark slide. Layouts
 with a colour of their own, such as sections, stay as they are.
 
 A photo straight from a telephone is often stored on its side, with a note
@@ -850,9 +852,11 @@ stands after `\\` or has a space behind it. `&` aligns several lines at a sign.
 - A formula that is nothing but one placeholder is taken whole from the data.
   Hand values over to a component, not a formula with texts of the data in
   it: nobody could tell any more which signs are notation, so that is an
-  error. Numbers may be in it.
+  error. The same holds for one that an expression joins, as in
+  `{{ 'y + ' + a }}` or `{{ join(list, ' + ') }}`, also through `let`.
+  Numbers may be in it.
 - A text within an expression knows `\` as well, so there each backslash is
-  doubled once more: `{{ f | default:'\\\\frac{1}{2}' }}` in JSON.
+  doubled once more, and one alone before a letter is an error: `{{ f | default:'\\\\frac{1}{2}' }}` in JSON.
 - A formula that would show nothing is a mistake. Structures stand in each
   other up to 30 deep.
 - PowerPoint draws the formula, so some things are its own choice: the size of

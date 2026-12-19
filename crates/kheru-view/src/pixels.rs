@@ -238,6 +238,18 @@ impl Pixels {
         Some(out)
     }
 
+    /// The mean colour of what can be seen.
+    pub fn mean(&self) -> Option<[u8; 3]> {
+        let sum = self.data.iter().fold([0u64; 4], |mut sum, p| {
+            for (s, v) in sum.iter_mut().zip(p) {
+                *s += u64::from(*v);
+            }
+            sum
+        });
+        // The colours are multiplied with how much they cover.
+        (sum[3] > 0).then(|| [sum[0], sum[1], sum[2]].map(|s| (s * 255 / sum[3]).min(255) as u8))
+    }
+
     /// The colour at a place between the pixels, the colours no longer
     /// multiplied. Outside of the picture there is nothing.
     pub fn sample(&self, u: f64, v: f64) -> [u8; 4] {

@@ -614,7 +614,7 @@ fn lay_out_raw(
     if !problems.is_empty() {
         return Err(Failure { problems });
     }
-    let (slides, plan, media, clips, newer_comments, errors, mut warnings) = {
+    let (mut slides, plan, media, clips, newer_comments, errors, mut warnings) = {
         let mut builder = layout::Builder::new(&design, &document, assets, limits);
         builder.deadline = limits.max_time.map(|t| started + t);
         builder.values = values;
@@ -668,7 +668,7 @@ fn lay_out_raw(
     let mut photos: std::collections::HashMap<usize, check::Photo> =
         std::collections::HashMap::new();
     let mut behind = check::Backs::new(template.as_ref().map(|t| &t.package), &drawn);
-    for slide in &slides {
+    for slide in &mut slides {
         if late() {
             return Err(too_late());
         }
@@ -687,7 +687,9 @@ fn lay_out_raw(
                 .entry(i)
                 .or_insert_with(|| check::Photo::of(&media[i]))
         });
-        check::slide(design, slide, (back, photo.map(|p| &*p)), &mut warnings);
+        let photo = photo.map(|p| &*p);
+        check::lift(design, slide, (back, photo));
+        check::slide(design, slide, (back, photo), &mut warnings);
     }
     if behind.late {
         warnings.push(Problem::new(

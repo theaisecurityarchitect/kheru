@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
 use kheru_ooxml::Package;
-use kheru_ooxml::color::{Color, Rgb, contrast};
+use kheru_ooxml::color::{Color, Rgb, SchemeColor, contrast};
 use kheru_ooxml::drawing::{Fill, Gradient, GradientKind};
 use kheru_view::{Behind, Layouts, MarkKind};
 
@@ -584,6 +584,67 @@ fn palest(
         }
     }
     worst
+}
+
+/// Gives text whose colour is that of its layout another one, where the
+/// author changed what is behind it and it can no longer be read.
+pub fn lift(
+    design: &Design,
+    slide: &mut SceneSlide,
+    (back, photo): (Option<&Behind>, Option<&Photo>),
+) {
+    if !slide.turned && slide.background.is_none() && slide.background_picture.is_none() {
+        return;
+    }
+    let mut better: Vec<(usize, Text)> = Vec::new();
+    {
+        let view = View {
+            design,
+            slide,
+            back,
+            photo,
+            work: Work::new(),
+            points: Work::of(MAX_POINTS),
+            pixels: Work::of(MAX_PIXELS),
+        };
+        let mut below: Vec<&Shape> = Vec::new();
+        for (i, shape) in slide.shapes.iter().enumerate() {
+            if let ShapeKind::Text(t) = &shape.kind
+                && t.ph.is_some()
+                && !shape.unseen
+            {
+                let seen = |text: &Text| {
+                    palest(&view, &below, (text, t.fill.as_ref()), shape.frame, shape)
+                        .map_or(f64::INFINITY, |w| w.0)
+                };
+                let mut best = seen(&t.text);
+                let mut found = None;
+                for slot in [SchemeColor::Tx1, SchemeColor::Bg1] {
+                    if best.is_infinite() {
+                        break;
+                    }
+                    let mut other = t.text.clone();
+                    for para in &mut other.paras {
+                        let usual = para.base.chars.color;
+                        for run in para.runs.iter_mut().filter(|r| r.style.color == usual) {
+                            run.style.color = Color::scheme(slot);
+                        }
+                    }
+                    let now = seen(&other);
+                    if now > best {
+                        (best, found) = (now, Some(other));
+                    }
+                }
+                better.extend(found.map(|text| (i, text)));
+            }
+            crate::scene::flat(std::slice::from_ref(shape), &mut below);
+        }
+    }
+    for (i, text) in better {
+        if let ShapeKind::Text(t) = &mut slide.shapes[i].kind {
+            t.text = text;
+        }
+    }
 }
 
 /// Checks one slide and adds what it finds to `out`.

@@ -772,6 +772,15 @@ fn data_does_not_become_notation_by_a_detour() {
     refused("{{f}}", f("x {{a | upper}}"), json!({"a": "y^{abc}"}));
     // Two apostrophes are two primes.
     refused("{{f}}", f("x{{a}}"), json!({"a": "''"}));
+    // Joined by an expression.
+    let data = json!({"a": "\\frac{1}{2}", "l": ["\\frac{1}{2}", "2"], "p": "x^", "q": "2"});
+    for joined in ["{{ 'x ' + a }}", "{{ join(l, ' + ') }}", "{{ p + q }}"] {
+        refused("{{f}}", f(joined), data.clone());
+        refused(joined, f("x"), data.clone());
+    }
+    let doc = json!({"kheru": 1, "data": data, "let": {"f": "'x ' + a"},
+        "slides": [{"title": "T", "equation": {"tex": "{{f}}"}}]});
+    assert!(problems(&doc)[0].message.contains("put together"));
     // The whole formula lies somewhere else in the data.
     refused(
         "{{f}}",
@@ -808,6 +817,8 @@ fn formulas_and_values_that_are_meant_stay() {
         )
         .contains("<m:f>")
     );
+    // A number does no harm, not even one that was written out.
+    good("{{f}}", json!("x = {{n | number:2}}"), whole.clone());
     // Another text with a gap in it, of which this is none.
     let doc = json!({"kheru": 1, "data": {"rows": [{"tex": "\\frac{1}{2} + 3", "first": "A", "last": "B"}]},
         "components": {"c": {"params": {"f": null, "name": null},
