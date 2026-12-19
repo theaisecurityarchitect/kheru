@@ -1,0 +1,224 @@
+//! Reads the pixels of picture files.
+
+use std::io::Cursor;
+
+use kheru_ooxml::image::{Format, Info};
+
+/// The most pixels of a picture that are read.
+const MAX_PIXELS: u64 = 64_000_000;
+
+/// The pixels of a picture, row by row: red, green, blue and how opaque, the
+/// colours multiplied by it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pixels {
+    pub width: usize,
+    pub height: usize,
+    pub data: Vec<[u8; 4]>,
+}
+
+type Decoded = Result<(usize, usize, Vec<[u8; 4]>), String>;
+
+fn opaque(rgb: &[u8]) -> Vec<[u8; 4]> {
+    let chunks = rgb.as_chunks::<3>().0;
+    chunks.iter().map(|c| [c[0], c[1], c[2], 255]).collect()
+}
+
+fn png_pixels(data: &[u8]) -> Decoded {
+    use png::{ColorType, Transformations};
+    let mut decoder = png::Decoder::new(Cursor::new(data));
+    decoder.set_transformations(Transformations::EXPAND | Transformations::STRIP_16);
+    let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
+    let size = reader.output_buffer_size().ok_or("it is too large")?;
+    let mut buf = vec![0; size];
+    let frame = reader.next_frame(&mut buf).map_err(|e| e.to_string())?;
+    buf.truncate(frame.buffer_size());
+    let pixels = match frame.color_type {
+        ColorType::Rgb => opaque(&buf),
+        ColorType::Rgba => buf.as_chunks::<4>().0.to_vec(),
+        ColorType::Grayscale => buf.iter().map(|v| [*v, *v, *v, 255]).collect(),
+        ColorType::GrayscaleAlpha => {
+            let chunks = buf.as_chunks::<2>().0;
+            chunks.iter().map(|c| [c[0], c[0], c[0], c[1]]).collect()
+        }
+        ColorType::Indexed => return Err("its palette is missing".into()),
+    };
+    Ok((frame.width as usize, frame.height as usize, pixels))
+}
+
+fn jpeg_pixels(data: &[u8]) -> Decoded {
+    use zune_jpeg::JpegDecoder;
+    use zune_jpeg::zune_core::colorspace::ColorSpace;
+    use zune_jpeg::zune_core::options::DecoderOptions;
+    let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB);
+    let mut decoder = JpegDecoder::new_with_options(Cursor::new(data), options);
+    let pixels = decoder.decode().map_err(|e| e.to_string())?;
+    let (w, h) = decoder.dimensions().ok_or("it has no size")?;
+    Ok((w, h, opaque(&pixels)))
+}
+
+fn gif_pixels(data: &[u8]) -> Decoded {
+    let mut options = gif::DecodeOptions::new();
+    options.set_color_output(gif::ColorOutput::RGBA);
+    let mut decoder = options
+        .read_info(Cursor::new(data))
+        .map_err(|e| e.to_string())?;
+    let (w, h) = (usize::from(decoder.width()), usize::from(decoder.height()));
+    let frame = decoder
+        .read_next_frame()
+        .map_err(|e| e.to_string())?
+        .ok_or("it has no frame")?;
+    // The first frame may cover only a part of the picture.
+    let mut out = vec![[0; 4]; w * h];
+    let (fw, left, top) = (
+        usize::from(frame.width),
+        usize::from(frame.left),
+        usize::from(frame.top),
+    );
+    if fw > 0 {
+        for (y, row) in frame.buffer.chunks_exact(fw * 4).enumerate() {
+            let at = (top + y) * w;
+            let Some(target) = out.get_mut(at..at + w) else {
+                break;
+            };
+            for (to, c) in target.iter_mut().skip(left).zip(row.as_chunks::<4>().0) {
+                *to = *c;
+            }
+        }
+    }
+    Ok((w, h, out))
+}
+
+/// Plain BMP files: 24 or 32 bits for a pixel, not packed.
+fn bmp_pixels(data: &[u8]) -> Decoded {
+    let u32_at = |at: usize| -> Option<u32> {
+        Some(u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?))
+    };
+    let read = || -> Option<(usize, usize, Vec<[u8; 4]>)> {
+        let start = u32_at(10)? as usize;
+        let (w, h) = (u32_at(18)? as i32, u32_at(22)? as i32);
+        let bits = usize::from(*data.get(28)?);
+        if !matches!(bits, 24 | 32) || !matches!(u32_at(30)?, 0 | 3) {
+            return None;
+        }
+        let (width, height) = (
+            usize::try_from(w).ok()?,
+            usize::try_from(h.unsigned_abs()).ok()?,
+        );
+        let step = bits / 8;
+        let pitch = (width * step).next_multiple_of(4);
+        let mut out = Vec::with_capacity(width * height);
+        for y in 0..height {
+            // The lowest row comes first, unless the height is below zero.
+            let row = if h > 0 { height - 1 - y } else { y };
+            let at = start.checked_add(row * pitch)?;
+            let line = data.get(at..at.checked_add(width * step)?)?;
+            out.extend(line.chunks_exact(step).map(|p| [p[2], p[1], p[0], 255]));
+        }
+        Some((width, height, out))
+    };
+    read().ok_or_else(|| "this kind of BMP is not read".to_owned())
+}
+
+impl Pixels {
+    /// Reads a picture whose head was read before.
+    pub fn read(data: &[u8], info: &Info) -> Result<Self, String> {
+        if u64::from(info.width) * u64::from(info.height) > MAX_PIXELS {
+            return Err("it has too many pixels".into());
+        }
+        let (width, height, data) = match info.format {
+            Format::Png => png_pixels(data),
+            Format::Jpeg => jpeg_pixels(data),
+            Format::Gif => gif_pixels(data),
+            Format::Bmp => bmp_pixels(data),
+            Format::Svg => Err("it is a drawing".into()),
+        }?;
+        if width == 0 || height == 0 || data.len() != width * height {
+            return Err("its pixels do not fit its size".into());
+        }
+        let data = data
+            .into_iter()
+            .map(|c| {
+                let a = u32::from(c[3]);
+                let f = |v: u8| ((u32::from(v) * a + 127) / 255) as u8;
+                [f(c[0]), f(c[1]), f(c[2]), c[3]]
+            })
+            .collect();
+        Ok(Self {
+            width,
+            height,
+            data,
+        })
+    }
+
+    /// The picture at half the size.
+    pub fn halved(&self) -> Self {
+        let (w, h) = (self.width.div_ceil(2), self.height.div_ceil(2));
+        let mut data = Vec::with_capacity(w * h);
+        for y in 0..h {
+            let (y0, y1) = (y * 2, (y * 2 + 1).min(self.height - 1));
+            for x in 0..w {
+                let (x0, x1) = (x * 2, (x * 2 + 1).min(self.width - 1));
+                let four = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)]
+                    .map(|(x, y)| self.data[y * self.width + x]);
+                data.push(std::array::from_fn(|i| {
+                    let sum: u32 = four.iter().map(|p| u32::from(p[i])).sum();
+                    ((sum + 2) / 4) as u8
+                }));
+            }
+        }
+        Self {
+            width: w,
+            height: h,
+            data,
+        }
+    }
+
+    /// The colour at a place between the pixels, the colours no longer
+    /// multiplied. Outside of the picture there is nothing.
+    pub fn sample(&self, u: f64, v: f64) -> [u8; 4] {
+        let (w, h) = (self.width as f64, self.height as f64);
+        if !(u >= -0.5 && v >= -0.5 && u <= w + 0.5 && v <= h + 0.5) {
+            return [0; 4];
+        }
+        let (x, y) = ((u - 0.5).clamp(0.0, w - 1.0), (v - 0.5).clamp(0.0, h - 1.0));
+        let (x0, y0) = (x as usize, y as usize);
+        let (x1, y1) = ((x0 + 1).min(self.width - 1), (y0 + 1).min(self.height - 1));
+        let (fx, fy) = (x - x0 as f64, y - y0 as f64);
+        let at = |x: usize, y: usize| self.data[y * self.width + x];
+        let (a, b, c, d) = (at(x0, y0), at(x1, y0), at(x0, y1), at(x1, y1));
+        let mixed: [f64; 4] = std::array::from_fn(|i| {
+            let top = f64::from(a[i]) * (1.0 - fx) + f64::from(b[i]) * fx;
+            let low = f64::from(c[i]) * (1.0 - fx) + f64::from(d[i]) * fx;
+            top * (1.0 - fy) + low * fy
+        });
+        if mixed[3] <= 0.0 {
+            return [0; 4];
+        }
+        let f = |v: f64| (v * 255.0 / mixed[3]).round().min(255.0) as u8;
+        [
+            f(mixed[0]),
+            f(mixed[1]),
+            f(mixed[2]),
+            mixed[3].round() as u8,
+        ]
+    }
+}
+
+/// Writes a picture as a PNG file.
+pub fn to_png(width: usize, height: usize, rgba: &[u8]) -> Result<Vec<u8>, String> {
+    let bad = |e: png::EncodingError| format!("the picture cannot be written: {e}");
+    let rgb: Vec<u8> = rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|p| [p[0], p[1], p[2]])
+        .collect();
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, width as u32, height as u32);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().map_err(bad)?;
+    writer.write_image_data(&rgb).map_err(bad)?;
+    writer.finish().map_err(bad)?;
+    Ok(out)
+}

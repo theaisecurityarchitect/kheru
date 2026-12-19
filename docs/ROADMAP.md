@@ -64,6 +64,7 @@ brackets say how far an open item is.
 ## 6. Quality
 - [x] Accessibility: titles, reading order, alternative text, language
       (a title on every slide, unseen where the layout shows none; warnings for a missing title, picture description or table header; text-less shapes marked as decoration; the language on every piece of text of slides and notes, and once in every chart. An independent review found thirteen things, which are fixed and tested. Checked in the file and after PowerPoint saved it again. Not yet: listening with a screen reader)
-- [ ] Slides as pictures, to check them without PowerPoint
+- [x] Slides as pictures, to check them without PowerPoint
+      (crate `kheru-view`: draws the finished file, also of other programs: text, shapes, pictures, tables, charts, formulas, shadows; single slides or all on one sheet. All twelve examples compared with PowerPoint slide by slide. What cannot be drawn is said. Not yet: other fonts than Liberation Sans, joined Arabic, SVG without a bitmap, EMF and WMF, reflections and 3-D)
 - [x] Encryption with a password
       (AES-256 as a current Office writes it, with the crate `office-lock` of Heseb; a template or a file to change that is encrypted is opened with it. PowerPoint for Mac asked for the password and opened the file)

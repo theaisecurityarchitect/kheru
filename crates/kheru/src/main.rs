@@ -1,5 +1,5 @@
 //! The command line: `kheru render`, `kheru check`, `kheru expand`,
-//! `kheru schema`.
+//! `kheru view`, `kheru schema`.
 
 use std::cell::RefCell;
 use std::fs;
@@ -14,6 +14,8 @@ Kheru writes PowerPoint presentations from JSON.
 
 Usage:
   kheru render <in.json> -o <out.pptx> [--data <data.json>] [--assets <dir>] [--password-file <file>] [--strict]
+  kheru render <in.json> -o <out.png> [--slides 1,3-5] [--width <pixels>] [--sheet <columns>] [and the options above]
+  kheru view   <in.pptx> -o <out.png> [--slides 1,3-5] [--width <pixels>] [--sheet <columns>] [--password-file <file>]
   kheru check  <in.json> [--data <data.json>] [--assets <dir>] [--password-file <file>] [--strict]
   kheru expand <in.json> [--data <data.json>]
   kheru schema
@@ -28,7 +30,13 @@ filled in. --password-file names a file with a password on its only line:
 render encrypts the presentation with it, and a template or a file to change
 that is encrypted is opened with it. A problem found while filling names its place in the document
 as written, any other its place in the filled document. --strict
-treats warnings as errors. Problems are printed one per line as
+treats warnings as errors.
+
+With an output that ends in .png, render draws the slides as pictures; view
+does the same with a presentation that is there already. Several slides
+become out-1.png, out-2.png and so on; --sheet puts them on one picture.
+--width is the width of a slide, 1600 pixels if it is not given and 640 on a
+sheet. What does not look as in PowerPoint is told as a note. Problems are printed one per line as
 \"/path/in/json: what is wrong (how to fix it)\".
 
 Exit codes: 0 fine, 1 the presentation has problems, 2 wrong usage or a
@@ -43,6 +51,9 @@ struct Args {
     data: Option<PathBuf>,
     password: Option<PathBuf>,
     strict: bool,
+    slides: Vec<usize>,
+    width: Option<usize>,
+    sheet: Option<usize>,
 }
 
 fn args() -> Result<Args, String> {
@@ -64,6 +75,9 @@ fn args() -> Result<Args, String> {
         data: None,
         password: None,
         strict: false,
+        slides: Vec::new(),
+        width: None,
+        sheet: None,
     };
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -74,12 +88,117 @@ fn args() -> Result<Args, String> {
                 out.password = Some(it.next().ok_or("--password-file needs a file name")?.into());
             }
             "--strict" => out.strict = true,
+            "--slides" => {
+                out.slides = slide_list(&it.next().ok_or("--slides needs numbers, as in 1,3-5")?)?;
+            }
+            "--width" => {
+                let n = it.next().ok_or("--width needs a number of pixels")?;
+                out.width = Some(n.parse().map_err(|_| "--width needs a number of pixels")?);
+            }
+            "--sheet" => {
+                let n = it.next().ok_or("--sheet needs a number of columns")?;
+                let n: usize = n.parse().map_err(|_| "--sheet needs a number of columns")?;
+                if !(1..=50).contains(&n) {
+                    return Err("--sheet takes 1 to 50 columns".into());
+                }
+                out.sheet = Some(n);
+            }
             a if a.starts_with('-') && a != "-" => return Err(format!("unknown option {a}")),
             _ if out.input.is_none() => out.input = Some(arg),
             _ => return Err(format!("unexpected argument {arg}")),
         }
     }
     Ok(out)
+}
+
+/// Reads numbers of slides such as "1,3-5".
+fn slide_list(text: &str) -> Result<Vec<usize>, String> {
+    let bad = || format!("\"{text}\" does not name slides; write them as in 1,3-5");
+    let mut out = Vec::new();
+    for part in text.split(',') {
+        let (a, b) = part.split_once('-').unwrap_or((part, part));
+        let number = |s: &str| s.trim().parse::<usize>().map_err(|_| bad());
+        let (a, b) = (number(a)?, number(b)?);
+        if a == 0 || b < a || b - a >= 10_000 || out.len() >= 10_000 {
+            return Err(bad());
+        }
+        out.extend(a..=b);
+    }
+    Ok(out)
+}
+
+/// Whether the output is to be pictures.
+fn is_picture(output: &Path) -> bool {
+    output
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("png"))
+}
+
+/// Draws the slides of a presentation into PNG files.
+fn draw(pptx: &[u8], output: &Path, args: &Pictures) -> Result<(), String> {
+    let limits = kheru_view::Limits::default();
+    let count = match args.slides.len() {
+        0 => kheru_view::count(pptx, &limits)?,
+        n => n,
+    };
+    if count == 0 {
+        return Err("the presentation has no slides".into());
+    }
+    let options = kheru_view::Options {
+        width: args
+            .width
+            .unwrap_or(if args.sheet.is_some() { 640 } else { 1600 }),
+        slides: args.slides.clone(),
+    };
+    let write = |path: &Path, picture: &kheru_view::Picture| {
+        fs::write(path, picture.png()?).map_err(|e| format!("{}: {e}", path.display()))
+    };
+    let tell = |picture: &kheru_view::Picture| {
+        for note in &picture.notes {
+            eprintln!("note: slide {}: {}", picture.number, one_line(note));
+        }
+    };
+    if let Some(columns) = args.sheet {
+        let all = kheru_view::draw(pptx, &options, &limits)?;
+        all.iter().for_each(tell);
+        let sheet = kheru_view::sheet(&all, columns).ok_or("there is nothing to draw")?;
+        write(output, &sheet)?;
+        eprintln!("{}: {count} slides on one picture", output.display());
+        return Ok(());
+    }
+    let stem = output
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    kheru_view::draw_each(pptx, &options, &limits, |picture| {
+        tell(&picture);
+        if count == 1 {
+            return write(output, &picture);
+        }
+        write(
+            &output.with_file_name(format!("{stem}-{}.png", picture.number)),
+            &picture,
+        )
+    })?;
+    eprintln!(
+        "{}: {count} slides drawn",
+        if count == 1 {
+            output.display().to_string()
+        } else {
+            output
+                .with_file_name(format!("{stem}-*.png"))
+                .display()
+                .to_string()
+        }
+    );
+    Ok(())
+}
+
+/// What is drawn of a presentation.
+struct Pictures {
+    slides: Vec<usize>,
+    width: Option<usize>,
+    sheet: Option<usize>,
 }
 
 /// Reads at most `max` bytes.
@@ -286,11 +405,46 @@ fn print(kind: &str, problems: &[Problem]) {
 fn run() -> Result<bool, String> {
     let args = args()?;
     let limits = Limits::default();
+    let pictures = Pictures {
+        slides: args.slides.clone(),
+        width: args.width,
+        sheet: args.sheet,
+    };
+    let draws = args.output.as_deref().is_some_and(is_picture);
+    if !draws && (!args.slides.is_empty() || args.width.is_some() || args.sheet.is_some()) {
+        return Err(
+            "--slides, --width and --sheet are for pictures: name an output that ends in .png"
+                .into(),
+        );
+    }
     match args.command.as_str() {
         "schema" => {
             let text = serde_json::to_string_pretty(&kheru::schema()).map_err(|e| e.to_string())?;
             // A closed pipe, as in "kheru schema | head", is not a failure.
             let _ = writeln!(std::io::stdout().lock(), "{text}");
+            Ok(true)
+        }
+        "view" => {
+            let input = args.input.ok_or("no presentation given")?;
+            let output = args
+                .output
+                .filter(|o| is_picture(o))
+                .ok_or("view needs -o <out.png>")?;
+            let file = fs::File::open(&input).map_err(|e| format!("{input}: {e}"))?;
+            let data = read_bounded(file, limits.package.max_archive_bytes, &input)?;
+            let data = match &args.password {
+                Some(p) if office_lock::is_locked(&data) => {
+                    office_lock::unlock(&data, &read_password(p)?)
+                        .map_err(|e| format!("{input}: {e}"))?
+                }
+                None if office_lock::is_locked(&data) => {
+                    return Err(format!(
+                        "{input} is encrypted; name a file with its password with --password-file"
+                    ));
+                }
+                _ => data,
+            };
+            draw(&data, &output, &pictures)?;
             Ok(true)
         }
         "render" | "check" | "expand" => {
@@ -362,7 +516,9 @@ fn run() -> Result<bool, String> {
                     }
                 };
             }
-            let output = args.output.ok_or("render needs -o <out.pptx>")?;
+            let output = args
+                .output
+                .ok_or("render needs -o <out.pptx> or <out.png>")?;
             let rendered = kheru::render_looking_up(&json, data, &files, &limits);
             if let Some(problem) = failed.take() {
                 return Err(problem);
@@ -372,6 +528,10 @@ fn run() -> Result<bool, String> {
                     print("warning", &out.warnings);
                     if args.strict && !out.warnings.is_empty() {
                         return Ok(false);
+                    }
+                    if draws {
+                        draw(&out.pptx, &output, &pictures)?;
+                        return Ok(true);
                     }
                     let file = match &password {
                         Some(p) => office_lock::lock(&out.pptx, p).map_err(|e| e.to_string())?,

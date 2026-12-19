@@ -953,6 +953,38 @@ The form is that of a current Office: AES with 256 bits, the password hashed
 be recovered. This is done by the crate `office-lock` of Heseb, which programs
 that use Kheru as a library call themselves, before or after Kheru.
 
+## Slides as pictures
+
+`kheru render deck.json -o deck.png` writes pictures of the slides instead
+of a presentation, and `kheru view deck.pptx -o deck.png` draws a file that
+exists, whoever made it. No other program is needed. Several slides become
+`deck-1.png`, `deck-2.png` and so on.
+
+| Option | What it does |
+|---|---|
+| `--slides 1,3-5` | draws only these slides |
+| `--width 1280` | the width of a slide in pixels (16 to 8000, 1600 if not given) |
+| `--sheet 4` | puts all slides on one picture, this many in a row |
+| `--password-file <file>` | opens a file that is encrypted |
+
+The pictures are drawn from the finished file, so they show what is in it,
+and come close to PowerPoint: the examples were compared with it slide by
+slide. They are for looking a deck over, not a replacement for PowerPoint:
+
+- All text is set in Liberation Sans, which is as wide as Arial. Other
+  fonts are shown in it, stretched to about their width, so lines mostly
+  end where they would. Characters it lacks, such as Chinese or emoji, are
+  boxes; Arabic is not joined.
+- A slide is shown as it is when every effect has played, without movement.
+- Pictures that are only an SVG, or EMF and WMF, are grey boxes; so is what
+  an object of another program shows. Reflections, bevels and 3-D, error
+  bars and curved trend lines of charts are left out.
+
+Where something is not drawn as it would be, a line says so: `note: slide
+3: reflections are not drawn`.
+
+A program that uses Kheru as a library calls the crate `kheru-view`.
+
 ## Accessibility
 
 A presentation is also read aloud, by a program for people who cannot see

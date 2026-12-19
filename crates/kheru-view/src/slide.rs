@@ -1,0 +1,2089 @@
+//! A slide: what the master, the layout and the slide itself put on it, in
+//! that order.
+
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::time::Instant;
+
+use kheru_ooxml::ns::{self, rel};
+use kheru_ooxml::theme::Theme;
+use kheru_ooxml::{Element, Package};
+
+use crate::Limits;
+use crate::canvas::{Canvas, Matrix, Outline, Paint, Rgba, Step};
+use crate::custom;
+use crate::math;
+use crate::pixels::Pixels;
+use crate::preset::{self, Part};
+use crate::style::{
+    Effects, EndKind, Fill, Line, Look, fill_of, length, number, picture_fill, share, yes,
+};
+use crate::text::{self, Align, Anchor, Face, OBJECT, Para, Space, Span};
+
+/// How deep groups may lie in each other.
+const MAX_DEPTH: usize = 32;
+
+/// A presentation that was read.
+pub struct Deck<'a> {
+    pub package: &'a Package,
+    pub limits: &'a Limits,
+    pub slides: Vec<String>,
+    /// The size of the slides in points.
+    pub size: (f64, f64),
+    root: Element,
+    table_styles: Option<Element>,
+    parts: std::cell::RefCell<HashMap<String, Rc<Element>>>,
+    pictures: std::cell::RefCell<Pictures>,
+    pub deadline: Instant,
+}
+
+#[derive(Default)]
+struct Pictures {
+    known: HashMap<String, Option<Rc<Pixels>>>,
+    /// How many pixels were read; what is too much is not kept.
+    read: u64,
+}
+
+/// Where a shape lies, and how its neighbours in a group are placed.
+#[derive(Clone, Copy)]
+struct Space2 {
+    m: Matrix,
+    scale: (f64, f64),
+    shift: (f64, f64),
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Frame {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    turn: f64,
+    flip_h: bool,
+    flip_v: bool,
+}
+
+/// The part a shape is in: whose relationships it uses.
+#[derive(Clone, Copy)]
+struct Source<'a> {
+    part: &'a str,
+    group_fill: Option<&'a (Fill, Frame)>,
+}
+
+/// Everything one slide is drawn with.
+pub struct Page<'d, 'a> {
+    pub deck: &'d Deck<'a>,
+    pub canvas: Canvas,
+    pub look: Look,
+    /// From points to pixels.
+    pub zoom: Matrix,
+    number: usize,
+    layout: Option<Rc<Element>>,
+    master: Option<Rc<Element>>,
+    shapes: usize,
+}
+
+impl<'a> Deck<'a> {
+    pub fn new(package: &'a Package, limits: &'a Limits) -> Result<Self, String> {
+        let main = package
+            .targets_by_type(kheru_ooxml::opc::ROOT, rel::OFFICE_DOCUMENT)
+            .into_iter()
+            .next()
+            .ok_or("the file has no main part")?;
+        let read = |name: &str| {
+            package
+                .xml(name, &limits.package)
+                .map_err(|e| e.to_string())
+        };
+        let root = read(&main)?;
+        if !root.is(ns::P, "presentation") {
+            return Err("the file is not a presentation".into());
+        }
+        let size = root.child(ns::P, "sldSz");
+        let side = |n: &str, usual: f64| {
+            size.and_then(|s| length(s, n))
+                .unwrap_or(usual)
+                .clamp(36.0, 4032.0)
+        };
+        let slides = root
+            .child(ns::P, "sldIdLst")
+            .into_iter()
+            .flat_map(Element::elements)
+            .filter_map(|s| package.target(&main, s.attr_ns(ns::R, "id")?))
+            .collect();
+        let table_styles = package
+            .targets_by_type(&main, rel::TABLE_STYLES)
+            .first()
+            .and_then(|n| read(n).ok());
+        Ok(Self {
+            size: (side("cx", 960.0), side("cy", 540.0)),
+            package,
+            limits,
+            slides,
+            root,
+            table_styles,
+            parts: Default::default(),
+            pictures: Default::default(),
+            deadline: Instant::now() + limits.max_time,
+        })
+    }
+
+    /// A part, read once.
+    pub fn part(&self, name: &str) -> Result<Rc<Element>, String> {
+        if let Some(p) = self.parts.borrow().get(name) {
+            return Ok(p.clone());
+        }
+        let read = self
+            .package
+            .xml(name, &self.limits.package)
+            .map_err(|e| format!("{name}: {e}"))?;
+        let read = Rc::new(read);
+        self.parts
+            .borrow_mut()
+            .insert(name.to_owned(), read.clone());
+        Ok(read)
+    }
+
+    /// Forgets the parts of a slide that is drawn.
+    pub fn forget(&self, name: &str) {
+        self.parts.borrow_mut().remove(name);
+    }
+
+    fn picture(&self, name: &str) -> Option<Rc<Pixels>> {
+        let mut all = self.pictures.borrow_mut();
+        if let Some(p) = all.known.get(name) {
+            return p.clone();
+        }
+        let mut read = || -> Option<Pixels> {
+            let data = &self.package.get(name)?.data;
+            let info =
+                kheru_ooxml::image::sniff(data, self.limits.max_side, &self.limits.package).ok()?;
+            let count = u64::from(info.width) * u64::from(info.height);
+            if all.read + count > self.limits.max_pixels_read {
+                return None;
+            }
+            all.read += count;
+            Pixels::read(data, &info).ok()
+        };
+        let found = read().map(Rc::new);
+        all.known.insert(name.to_owned(), found.clone());
+        found
+    }
+
+    pub fn late(&self) -> bool {
+        Instant::now() > self.deadline
+    }
+}
+
+/// The properties of a shape: `p:spPr`, or `p:grpSpPr` of a group.
+fn properties(el: &Element) -> Option<&Element> {
+    el.elements()
+        .find(|e| matches!(e.local(), "spPr" | "grpSpPr"))
+}
+
+fn frame_of(xfrm: &Element) -> Frame {
+    let (off, ext) = (xfrm.child(ns::A, "off"), xfrm.child(ns::A, "ext"));
+    let of = |e: Option<&Element>, n: &str| e.and_then(|e| length(e, n)).unwrap_or(0.0);
+    Frame {
+        x: of(off, "x"),
+        y: of(off, "y"),
+        w: of(ext, "cx").max(0.0),
+        h: of(ext, "cy").max(0.0),
+        turn: number(xfrm, "rot").unwrap_or(0.0) / 60_000.0,
+        flip_h: yes(xfrm, "flipH").unwrap_or(false),
+        flip_v: yes(xfrm, "flipV").unwrap_or(false),
+    }
+}
+
+/// The placeholder a shape is, if it is one.
+fn placeholder(el: &Element) -> Option<&Element> {
+    el.elements()
+        .find(|e| e.local().starts_with("nv"))?
+        .child(ns::P, "nvPr")?
+        .child(ns::P, "ph")
+}
+
+fn is_hidden(el: &Element) -> bool {
+    el.elements()
+        .find(|e| e.local().starts_with("nv"))
+        .and_then(|n| n.child(ns::P, "cNvPr"))
+        .is_some_and(|c| yes(c, "hidden") == Some(true))
+}
+
+/// The group a kind of placeholder belongs to on the master.
+fn family(kind: &str) -> &str {
+    match kind {
+        "title" | "ctrTitle" => "title",
+        "dt" | "ftr" | "sldNum" | "hdr" => kind,
+        _ => "body",
+    }
+}
+
+/// Finds the placeholder a shape takes its place and style from.
+fn matching<'e>(tree: &'e Element, ph: &Element, by_index: bool) -> Option<&'e Element> {
+    let kind = ph.attr("type").unwrap_or("obj");
+    let index = ph.attr("idx").unwrap_or("0");
+    let all = || tree.elements().filter_map(|s| Some((s, placeholder(s)?)));
+    let same_index = all()
+        .find(|(_, p)| by_index && p.attr("idx").unwrap_or("0") == index && index != "0")
+        .map(|(s, _)| s);
+    let same_kind = || {
+        all()
+            .find(|(_, p)| p.attr("type").unwrap_or("obj") == kind)
+            .map(|(s, _)| s)
+    };
+    let same_family = || {
+        all()
+            .find(|(_, p)| family(p.attr("type").unwrap_or("obj")) == family(kind))
+            .map(|(s, _)| s)
+    };
+    same_index.or_else(same_kind).or_else(same_family)
+}
+
+fn tree(part: &Element) -> Option<&Element> {
+    part.path(ns::P, &["cSld", "spTree"])
+}
+
+/// What paragraphs take their style from, the nearest first.
+#[derive(Default)]
+struct Styles<'e> {
+    /// List styles of the shape and its placeholders.
+    own: Vec<&'e Element>,
+    /// The colour the style of the shape gives, and the typeface.
+    color: Option<Rgba>,
+    face: Option<&'e str>,
+    bold: Option<bool>,
+    italic: Option<bool>,
+    /// The usual styles of the presentation.
+    usual: Vec<&'e Element>,
+    /// What an automatic fit makes of sizes and line spacing.
+    scale: f64,
+    less: f64,
+}
+
+const LEVELS: [&str; 9] = [
+    "lvl1pPr", "lvl2pPr", "lvl3pPr", "lvl4pPr", "lvl5pPr", "lvl6pPr", "lvl7pPr", "lvl8pPr",
+    "lvl9pPr",
+];
+
+impl<'d, 'a> Page<'d, 'a> {
+    /// Draws a slide, counted from 0, at a width in pixels.
+    pub fn draw(deck: &'d Deck<'a>, index: usize, width: usize) -> Result<Self, String> {
+        let name = deck.slides.get(index).ok_or("there is no such slide")?;
+        let slide = deck.part(name)?;
+        let next = |from: &str, kind: &str| {
+            deck.package
+                .targets_by_type(from, kind)
+                .into_iter()
+                .next()
+                .unwrap_or_default()
+        };
+        let layout_name = next(name, rel::SLIDE_LAYOUT);
+        let master_name = next(&layout_name, rel::SLIDE_MASTER);
+        let theme_name = next(&master_name, rel::THEME);
+        let (layout, master) = (deck.part(&layout_name).ok(), deck.part(&master_name).ok());
+        let theme = deck.part(&theme_name)?;
+        let own_map = |p: &'_ Rc<Element>| {
+            p.path(ns::P, &["clrMapOvr"])
+                .and_then(|m| m.child(ns::A, "overrideClrMapping"))
+                .cloned()
+        };
+        let maps = [
+            own_map(&slide),
+            layout.as_ref().and_then(own_map),
+            master
+                .as_ref()
+                .and_then(|m| m.child(ns::P, "clrMap"))
+                .cloned(),
+        ];
+        let maps: Vec<Option<&Element>> = maps.iter().map(Option::as_ref).collect();
+        let look = Look::new(
+            Theme::from_element(&theme).map_err(|e| e.to_string())?,
+            (*theme).clone(),
+            &maps,
+        );
+        let scale = width as f64 / deck.size.0;
+        let height = ((deck.size.1 * scale).round() as usize).max(1);
+        let mut page = Self {
+            deck,
+            canvas: Canvas::new(width, height),
+            look,
+            zoom: Matrix::scale(scale, height as f64 / deck.size.1),
+            number: index
+                + number(&deck.root, "firstSlideNum")
+                    .filter(|n| (0.0..=1.0e6).contains(n))
+                    .map_or(1, |n| n as usize),
+            layout: layout.clone(),
+            master: master.clone(),
+            shapes: 0,
+        };
+        // The background: that of the slide, or of what is behind it.
+        let sources = [
+            (Some(&slide), name.as_str()),
+            (layout.as_ref(), layout_name.as_str()),
+            (master.as_ref(), master_name.as_str()),
+        ];
+        for (part, at) in sources {
+            if let Some(bg) = part.and_then(|p| p.path(ns::P, &["cSld", "bg"])) {
+                page.background(bg, at);
+                break;
+            }
+        }
+        let shows =
+            |p: Option<&Rc<Element>>| p.and_then(|p| yes(p, "showMasterSp")).unwrap_or(true);
+        let all = Space2 {
+            m: Matrix::ONE,
+            scale: (1.0, 1.0),
+            shift: (0.0, 0.0),
+        };
+        if shows(Some(&slide)) {
+            if shows(layout.as_ref())
+                && let Some(t) = master.as_ref().and_then(|m| tree(m))
+            {
+                page.tree(t, &master_name, all, true);
+            }
+            if let Some(t) = layout.as_ref().and_then(|l| tree(l)) {
+                page.tree(t, &layout_name, all, true);
+            }
+        }
+        if let Some(t) = tree(&slide) {
+            page.tree(t, name, all, false);
+        }
+        deck.forget(name);
+        Ok(page)
+    }
+
+    /// Draws the shapes of a tree. Those of masters and layouts leave out
+    /// their placeholders.
+    fn tree(&mut self, tree: &Element, part: &str, space: Space2, behind: bool) {
+        let source = Source {
+            part,
+            group_fill: None,
+        };
+        for el in tree.elements() {
+            if behind && placeholder(el).is_some() {
+                continue;
+            }
+            self.shape(el, source, space, 0);
+        }
+    }
+
+    fn background(&mut self, bg: &Element, part: &str) {
+        let (w, h) = self.deck.size;
+        let fill = if let Some(p) = bg.child(ns::P, "bgPr") {
+            fill_of(p).map_or(Fill::None, |f| self.look.fill(f, None))
+        } else if let Some(r) = bg.child(ns::P, "bgRef") {
+            let ph = self.look.color_in(r, None);
+            let i = number(r, "idx").unwrap_or(0.0) as u32;
+            self.look.style_fill(i, ph)
+        } else {
+            return;
+        };
+        let source = Source {
+            part,
+            group_fill: None,
+        };
+        let frame = Frame {
+            w,
+            h,
+            ..Frame::default()
+        };
+        let m = self.zoom;
+        self.fill(&Outline::rect(0.0, 0.0, w, h), &m, &fill, frame, source);
+    }
+
+    /// Whether another shape may be drawn.
+    fn count(&mut self) -> bool {
+        self.shapes += 1;
+        if self.shapes > self.deck.limits.max_shapes {
+            self.look
+                .note("the slide has too many shapes; the last ones are missing");
+            return false;
+        }
+        if self.deck.late() {
+            self.look
+                .note("drawing took too long; the last shapes are missing");
+            return false;
+        }
+        true
+    }
+
+    fn shape(&mut self, el: &Element, source: Source, space: Space2, depth: usize) {
+        if depth > MAX_DEPTH || is_hidden(el) {
+            return;
+        }
+        match el.local() {
+            "AlternateContent" => {
+                // What older programs get instead of a formula is a picture
+                // or plain text.
+                let formula = el.child(ns::MC, "Choice").filter(|c| {
+                    let mut math = false;
+                    c.walk(&mut |e| math |= e.local() == "oMath");
+                    math
+                });
+                if let Some(choice) = formula {
+                    for e in choice.elements() {
+                        self.shape(e, source, space, depth + 1);
+                    }
+                    return;
+                }
+                let other = el
+                    .child(ns::MC, "Fallback")
+                    .filter(|f| f.elements().next().is_some());
+                if let Some(other) = other {
+                    for e in other.elements() {
+                        self.shape(e, source, space, depth + 1);
+                    }
+                } else if let Some(choice) = el.child(ns::MC, "Choice") {
+                    for e in choice.elements() {
+                        self.shape(e, source, space, depth + 1);
+                    }
+                }
+            }
+            "grpSp" => self.group(el, source, space, depth),
+            "sp" | "cxnSp" | "pic" if self.count() => self.single(el, source, space),
+            "graphicFrame" if self.count() => self.graphic(el, source, space),
+            "contentPart" => self.look.note("ink is not drawn"),
+            _ => {}
+        }
+    }
+
+    fn group(&mut self, el: &Element, source: Source, space: Space2, depth: usize) {
+        let Some(props) = el.child(ns::P, "grpSpPr") else {
+            return;
+        };
+        let Some(xfrm) = props.child(ns::A, "xfrm") else {
+            for e in el.elements().skip(2) {
+                self.shape(e, source, space, depth + 1);
+            }
+            return;
+        };
+        let frame = space.place(frame_of(xfrm));
+        let of = |n: &str, a: &str| xfrm.child(ns::A, n).and_then(|e| length(e, a));
+        let (cx, cy) = (
+            of("chOff", "x").unwrap_or(frame.x),
+            of("chOff", "y").unwrap_or(frame.y),
+        );
+        let by = |full: f64, inner: Option<f64>| match inner {
+            Some(n) if n > 0.0 => full / n,
+            _ => 1.0,
+        };
+        let scale = (
+            by(frame.w, of("chExt", "cx")),
+            by(frame.h, of("chExt", "cy")),
+        );
+        let inner = Space2 {
+            m: space
+                .m
+                .then_inner(frame.matrix())
+                .then_inner(Matrix::shift(-frame.x, -frame.y)),
+            scale,
+            shift: (frame.x - cx * scale.0, frame.y - cy * scale.1),
+        };
+        let fill = match fill_of(props).map(|f| self.look.fill(f, None)) {
+            Some(Fill::Group) => source.group_fill.cloned(),
+            Some(f) => Some((f, frame)),
+            None => None,
+        };
+        let source = Source {
+            group_fill: fill.as_ref(),
+            ..source
+        };
+        for e in el.elements() {
+            self.shape(e, source, inner, depth + 1);
+        }
+    }
+
+    /// A shape, a line or a picture.
+    fn single(&mut self, el: &Element, source: Source, space: Space2) {
+        // The shape itself, then the placeholders it follows.
+        let (layout, master) = (self.layout.clone(), self.master.clone());
+        let ph = placeholder(el);
+        let mut chain = vec![el];
+        if let Some(ph) = ph {
+            let on_layout = layout.as_ref().and_then(|l| matching(tree(l)?, ph, true));
+            chain.extend(on_layout);
+            let ph = on_layout.and_then(placeholder).unwrap_or(ph);
+            chain.extend(master.as_ref().and_then(|m| matching(tree(m)?, ph, false)));
+        }
+        let props: Vec<&Element> = chain.iter().filter_map(|e| properties(e)).collect();
+        let Some(xfrm) = props.iter().find_map(|p| p.child(ns::A, "xfrm")) else {
+            return;
+        };
+        let frame = space.place(frame_of(xfrm));
+        let m = self.zoom.then_inner(space.m).then_inner(frame.matrix());
+        let (w, h) = (frame.w, frame.h);
+
+        // The outline.
+        let geometry = props
+            .iter()
+            .flat_map(|p| p.elements())
+            .find(|e| matches!(e.local(), "prstGeom" | "custGeom"));
+        let mut name = "rect";
+        let mut adjust = Vec::new();
+        let parts = match geometry {
+            Some(g) if g.local() == "custGeom" => custom::parts(g, w, h),
+            Some(g) => {
+                name = g.attr("prst").unwrap_or("rect");
+                let list = g.child(ns::A, "avLst");
+                adjust = list
+                    .into_iter()
+                    .flat_map(Element::elements)
+                    .take(20)
+                    .filter_map(|a| {
+                        let v = a.attr("fmla")?.strip_prefix("val ")?.trim().parse().ok()?;
+                        Some((a.attr("name")?.to_owned(), v))
+                    })
+                    .collect();
+                let f = preset::Frame {
+                    w,
+                    h,
+                    adjust: &adjust,
+                };
+                preset::parts(name, &f).unwrap_or_else(|| {
+                    self.look
+                        .note(format!("the shape \"{name}\" is drawn as a rectangle"));
+                    preset::parts("rect", &f).unwrap_or_default()
+                })
+            }
+            None => preset::parts("rect", &preset::Frame { w, h, adjust: &[] }).unwrap_or_default(),
+        };
+
+        // Fill, line and effects, with the style of the theme behind them.
+        let style = chain.iter().find_map(|e| e.child(ns::P, "style"));
+        let styled = |look: &Look, n: &str| -> Option<(u32, Option<Rgba>)> {
+            let r = style?.child(ns::A, n)?;
+            let i = number(r, "idx").unwrap_or(0.0).clamp(0.0, 2000.0) as u32;
+            Some((i, look.color_in(r, None)))
+        };
+        let mut fill = match props.iter().find_map(|p| fill_of(p)) {
+            Some(f) => self.look.fill(f, None),
+            None => styled(&self.look, "fillRef")
+                .map_or(Fill::None, |(i, c)| self.look.style_fill(i, c)),
+        };
+        if el.local() == "pic" {
+            let blip = el.child(ns::P, "blipFill");
+            let picture = blip.and_then(picture_fill).unwrap_or_else(|| {
+                self.look
+                    .note("a picture that is not in the file is missing");
+                Fill::None
+            });
+            // What is transparent in a picture shows its fill.
+            if fill != Fill::None {
+                self.parts(&parts, &m, &fill, None, &Effects::default(), frame, source);
+            }
+            fill = picture;
+        } else if el.local() == "cxnSp" {
+            fill = Fill::None;
+        }
+        let lines: Vec<&Element> = props.iter().filter_map(|p| p.child(ns::A, "ln")).collect();
+        let line = self.look.line(&lines, styled(&self.look, "lnRef"));
+        let effects = self.look.effects(
+            props.iter().find_map(|p| p.child(ns::A, "effectLst")),
+            styled(&self.look, "effectRef"),
+        );
+        if props.iter().any(|p| {
+            p.child(ns::A, "sp3d")
+                .is_some_and(|s| s.elements().next().is_some())
+        }) {
+            self.look.note("shapes in three dimensions are drawn flat");
+        }
+        self.parts(&parts, &m, &fill, line.as_ref(), &effects, frame, source);
+
+        // The text.
+        let Some(body) = el.child(ns::P, "txBody") else {
+            return;
+        };
+        let bodies: Vec<&Element> = chain
+            .iter()
+            .filter_map(|e| e.child(ns::P, "txBody"))
+            .collect();
+        let kind = ph.map(|p| {
+            let p = chain
+                .get(1)
+                .and_then(|l| placeholder(l))
+                .filter(|_| p.attr("type").is_none())
+                .unwrap_or(p);
+            family(p.attr("type").unwrap_or("obj")).to_owned()
+        });
+        let mut styles = Styles {
+            scale: 1.0,
+            ..Styles::default()
+        };
+        styles
+            .own
+            .extend(bodies.iter().filter_map(|b| b.child(ns::A, "lstStyle")));
+        if let Some(m) = &master
+            && let Some(all) = m.child(ns::P, "txStyles")
+            && let Some(kind) = &kind
+        {
+            styles.own.extend(all.child(
+                ns::P,
+                match kind.as_str() {
+                    "title" => "titleStyle",
+                    "body" => "bodyStyle",
+                    _ => "otherStyle",
+                },
+            ));
+        }
+        let deck = self.deck;
+        styles
+            .usual
+            .extend(deck.root.child(ns::P, "defaultTextStyle"));
+        if let Some(font) = style.and_then(|s| s.child(ns::A, "fontRef")) {
+            styles.color = self.look.color_in(font, None);
+            styles.face = match font.attr("idx") {
+                Some("major") => Some("+mj-lt"),
+                Some("minor") => Some("+mn-lt"),
+                _ => None,
+            };
+        }
+        let inner = text_frame(name, &adjust, w, h);
+        // Text is never mirrored, and stands on its head if the shape does.
+        let mut tm = self.zoom.then_inner(space.m).then_inner(frame.upright());
+        let [a, b, c, d, ..] = tm.0;
+        if a * d - b * c < 0.0 {
+            tm = tm
+                .then_inner(Matrix::shift(w, 0.0))
+                .then_inner(Matrix::scale(-1.0, 1.0));
+        }
+        self.body(body, &bodies, styles, inner, &tm);
+    }
+
+    /// Draws the parts of a shape.
+    #[allow(clippy::too_many_arguments)]
+    fn parts(
+        &mut self,
+        parts: &[Part],
+        m: &Matrix,
+        fill: &Fill,
+        line: Option<&Line>,
+        effects: &Effects,
+        frame: Frame,
+        source: Source,
+    ) {
+        // A group may give the fill: then it goes over the whole group.
+        let filled = *fill != Fill::None;
+        for soft in &effects.soft {
+            if soft.color[3] == 0 {
+                continue;
+            }
+            // Shadows fall in the direction of the slide, not of the shape.
+            let [a, b, c, d, e, f] = m.0;
+            let z = self.zoom.0;
+            let at = Matrix([a, b, c, d, e + z[0] * soft.dx, f + z[3] * soft.dy]);
+            let blur = soft.blur * self.zoom.size();
+            for part in parts {
+                let mut covers = Vec::new();
+                if part.fill && filled {
+                    covers.extend(self.canvas.cover(&part.outline, &at, None));
+                }
+                if part.stroke
+                    && let Some(l) = line
+                {
+                    covers.extend(self.canvas.cover(&part.outline, &at, Some(&l.pen)));
+                }
+                if soft.grow > 0.0 && part.fill && filled {
+                    let pen = crate::canvas::Pen {
+                        width: soft.grow * 2.0,
+                        dash: Vec::new(),
+                        cap: zeno::Cap::Round,
+                        join: zeno::Join::Round,
+                    };
+                    covers.extend(self.canvas.cover(&part.outline, &at, Some(&pen)));
+                }
+                // A line of the colour of the fill adds little to the shadow.
+                if filled && soft.grow == 0.0 {
+                    covers.truncate(1);
+                }
+                for cover in covers {
+                    let cover = cover.blurred(blur);
+                    self.canvas.paint(&cover, &Paint::Solid(soft.color), &at);
+                }
+            }
+        }
+        for part in parts {
+            if part.fill && filled {
+                if effects.edge > 0.0 {
+                    let by = effects.edge * self.zoom.size();
+                    if let Some(c) = self.canvas.cover(&part.outline, m, None) {
+                        let c = c.softened(by);
+                        self.cover(&c, m, fill, frame, source);
+                    }
+                } else {
+                    self.fill(&part.outline, m, fill, frame, source);
+                }
+                for soft in &effects.inner {
+                    let [a, b, c, d, e, f] = m.0;
+                    let z = self.zoom.0;
+                    let at = Matrix([a, b, c, d, e - z[0] * soft.dx, f - z[3] * soft.dy]);
+                    if let Some(whole) = self.canvas.cover(&part.outline, m, None)
+                        && let Some(hole) = self.canvas.cover(&part.outline, &at, None)
+                    {
+                        let hole = hole.blurred(soft.blur * self.zoom.size());
+                        self.canvas
+                            .paint(&whole.without(&hole), &Paint::Solid(soft.color), m);
+                    }
+                }
+            }
+            if part.stroke
+                && let Some(l) = line
+            {
+                self.line(&part.outline, m, l, frame, source);
+            }
+        }
+    }
+
+    fn fill(&mut self, o: &Outline, m: &Matrix, fill: &Fill, frame: Frame, source: Source) {
+        if let Some(c) = self.canvas.cover(o, m, None) {
+            self.cover(&c, m, fill, frame, source);
+        }
+    }
+
+    /// Paints what is covered with a fill laid out in a frame.
+    fn cover(
+        &mut self,
+        cover: &crate::canvas::Cover,
+        m: &Matrix,
+        fill: &Fill,
+        frame: Frame,
+        source: Source,
+    ) {
+        let (w, h) = (frame.w, frame.h);
+        let paint = match fill {
+            Fill::None => return,
+            Fill::Solid(c) => Paint::Solid(*c),
+            Fill::Linear {
+                stops,
+                angle,
+                scaled,
+            } => {
+                let mut a = angle.to_radians();
+                if *scaled && w > 0.0 && h > 0.0 {
+                    a = (a.sin() * h).atan2(a.cos() * w);
+                }
+                let (s, c) = a.sin_cos();
+                // Long enough to reach the corners.
+                let half = (w * c.abs() + h * s.abs()) / 2.0;
+                Paint::Linear {
+                    stops: stops.clone(),
+                    from: (w / 2.0 - c * half, h / 2.0 - s * half),
+                    to: (w / 2.0 + c * half, h / 2.0 + s * half),
+                }
+            }
+            Fill::Path {
+                stops,
+                center,
+                square,
+            } => {
+                let at = (center.0 * w, center.1 * h);
+                let (rx, ry) = (at.0.max(w - at.0), at.1.max(h - at.1));
+                // A circle goes through the furthest corner.
+                let by = if *square {
+                    1.0
+                } else {
+                    std::f64::consts::SQRT_2
+                };
+                Paint::Radial {
+                    stops: stops.clone(),
+                    center: at,
+                    reach: (rx * by, ry * by),
+                    square: *square,
+                }
+            }
+            Fill::Pattern { tile, fore, back } => Paint::Pattern {
+                tile: *tile,
+                fore: *fore,
+                back: *back,
+            },
+            Fill::Group => {
+                if let Some((fill, _)) = source.group_fill
+                    && *fill != Fill::Group
+                {
+                    self.cover(cover, m, fill, frame, source);
+                }
+                return;
+            }
+            Fill::Picture {
+                id,
+                crop,
+                inset,
+                opacity,
+                tiled,
+            } => {
+                let name = self.deck.package.target(source.part, id);
+                let Some(mut pixels) = name.and_then(|n| self.deck.picture(&n)) else {
+                    self.look
+                        .note("a picture is shown as a grey box: its kind cannot be drawn here");
+                    self.canvas
+                        .paint(cover, &Paint::Solid([128, 128, 128, 70]), m);
+                    return;
+                };
+                if *tiled {
+                    self.look.note("a picture that is repeated is drawn once");
+                }
+                let (cw, ch) = (
+                    (1.0 - crop[0] - crop[2]).max(1.0e-3),
+                    (1.0 - crop[1] - crop[3]).max(1.0e-3),
+                );
+                let (x, y) = (inset[0] * w, inset[1] * h);
+                let (iw, ih) = (
+                    (1.0 - inset[0] - inset[2]).max(1.0e-3) * w,
+                    (1.0 - inset[1] - inset[3]).max(1.0e-3) * h,
+                );
+                let (fw, fh) = (iw / cw, ih / ch);
+                let at = (x - crop[0] * fw, y - crop[1] * fh, fw, fh);
+                // A picture shown small is made smaller first, so that no
+                // pixel is passed over.
+                let size = m.size();
+                while pixels.width > 2
+                    && pixels.height > 2
+                    && pixels.width as f64 > 2.0 * fw * size
+                    && pixels.height as f64 > 2.0 * fh * size
+                {
+                    pixels = Rc::new(pixels.halved());
+                }
+                let paint = Paint::Picture {
+                    pixels: &pixels,
+                    frame: at,
+                    opacity: *opacity,
+                };
+                self.canvas.paint(cover, &paint, m);
+                return;
+            }
+        };
+        self.canvas.paint(cover, &paint, m);
+    }
+
+    /// Draws a line with its ends.
+    fn line(&mut self, o: &Outline, m: &Matrix, line: &Line, frame: Frame, source: Source) {
+        let mut body = o.clone();
+        let mut ends = Outline::default();
+        let mut strokes = Outline::default();
+        let closed = matches!(o.0.last(), Some(Step::Close));
+        if !closed && (line.head.is_some() || line.tail.is_some()) {
+            // A thin line still gets ends that can be seen.
+            let w = line.pen.width.max(2.0);
+            for (end, first) in [(line.head, true), (line.tail, false)] {
+                let Some(end) = end else { continue };
+                let Some((tip, dir)) = direction(&body, first) else {
+                    continue;
+                };
+                let (l, half) = (end.length * w, end.width * w / 2.0);
+                let at = |along: f64, across: f64| {
+                    (
+                        tip.0 - dir.0 * along - dir.1 * across,
+                        tip.1 - dir.1 * along + dir.0 * across,
+                    )
+                };
+                let mut back = 0.0;
+                match end.kind {
+                    EndKind::Triangle => {
+                        ends.figure(&[tip, at(l, half), at(l, -half)]);
+                        back = l * 0.8;
+                    }
+                    EndKind::Stealth => {
+                        ends.figure(&[tip, at(l, half), at(l * 0.6, 0.0), at(l, -half)]);
+                        back = l * 0.5;
+                    }
+                    EndKind::Diamond => {
+                        ends.figure(&[
+                            at(-l / 2.0, 0.0),
+                            at(0.0, half),
+                            at(l / 2.0, 0.0),
+                            at(0.0, -half),
+                        ]);
+                    }
+                    EndKind::Oval => {
+                        ends.add_ellipse(tip.0 - half, tip.1 - half, 2.0 * half, 2.0 * half);
+                    }
+                    EndKind::Arrow => {
+                        let (a, b) = (at(l, half), at(l, -half));
+                        strokes.0.extend([
+                            Step::Move(a.0, a.1),
+                            Step::Line(tip.0, tip.1),
+                            Step::Line(b.0, b.1),
+                        ]);
+                    }
+                }
+                shorten(&mut body, first, dir, back);
+            }
+        }
+        let pen = &line.pen;
+        if let Some(c) = self.canvas.cover(&body, m, Some(pen)) {
+            self.cover(&c, m, &line.fill, frame, source);
+        }
+        if !ends.0.is_empty() {
+            self.fill(&ends, m, &line.fill, frame, source);
+        }
+        if !strokes.0.is_empty() {
+            let pen = crate::canvas::Pen {
+                dash: Vec::new(),
+                ..pen.clone()
+            };
+            if let Some(c) = self.canvas.cover(&strokes, m, Some(&pen)) {
+                self.cover(&c, m, &line.fill, frame, source);
+            }
+        }
+    }
+
+    /// Draws the text of a shape in its frame: x, y, width, height.
+    fn body(
+        &mut self,
+        body: &Element,
+        bodies: &[&Element],
+        mut styles: Styles,
+        frame: (f64, f64, f64, f64),
+        m: &Matrix,
+    ) {
+        let props: Vec<&Element> = bodies
+            .iter()
+            .filter_map(|b| b.child(ns::A, "bodyPr"))
+            .collect();
+        let attr = |n: &str| props.iter().find_map(|p| p.attr(n));
+        let inset = |n: &str, usual: f64| props.iter().find_map(|p| length(p, n)).unwrap_or(usual);
+        let fit = props.iter().find_map(|p| {
+            p.elements()
+                .find(|e| matches!(e.local(), "normAutofit" | "noAutofit" | "spAutoFit"))
+        });
+        if let Some(f) = fit.filter(|f| f.local() == "normAutofit") {
+            styles.scale = share(f, "fontScale").unwrap_or(1.0).clamp(0.01, 10.0);
+            styles.less = share(f, "lnSpcReduction").unwrap_or(0.0).clamp(0.0, 0.9);
+        }
+        let paras = self.paragraphs(body, &styles);
+        if paras
+            .iter()
+            .all(|p| p.bullet.is_none() && p.spans.iter().all(|s| s.text.trim().is_empty()))
+        {
+            return;
+        }
+        let (mut x, mut y, mut w, mut h) = frame;
+        let mut m = *m;
+        // Text that runs downwards or upwards: the frame lies on its side.
+        let turned = match attr("vert") {
+            Some("vert" | "eaVert") => Some(90.0),
+            Some("vert270") => Some(-90.0),
+            Some("horz") | None => None,
+            Some(_) => {
+                self.look.note("stacked text is drawn in lines");
+                None
+            }
+        };
+        if let Some(turn) = turned {
+            let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+            m = m.then_inner(Matrix::turn(turn, cx, cy));
+            (x, y, w, h) = (cx - h / 2.0, cy - w / 2.0, h, w);
+        }
+        if let Some(turn) = props.iter().find_map(|p| number(p, "rot")) {
+            m = m.then_inner(Matrix::turn(turn / 60_000.0, x + w / 2.0, y + h / 2.0));
+        }
+        let (l, t, r, b) = (
+            inset("lIns", 7.2),
+            inset("tIns", 3.6),
+            inset("rIns", 7.2),
+            inset("bIns", 3.6),
+        );
+        let frame = (x + l, y + t, (w - l - r).max(1.0), (h - t - b).max(0.0));
+        let columns = attr("numCol")
+            .and_then(|n| n.parse::<usize>().ok())
+            .unwrap_or(1)
+            .clamp(1, 16);
+        let gap = inset("spcCol", 0.0);
+        let wraps = attr("wrap") != Some("none");
+        let width = (frame.2 - gap * (columns - 1) as f64) / columns as f64;
+        let laid = text::lay(&paras, wraps.then_some(width), styles.scale, styles.less);
+        let anchor = match attr("anchor") {
+            Some("ctr") => Anchor::Middle,
+            Some("b") => Anchor::Bottom,
+            _ => Anchor::Top,
+        };
+        let middle = attr("anchorCtr").is_some_and(|v| v == "1" || v == "true");
+        let whole = laid.draw(
+            &mut self.canvas,
+            &m,
+            &paras,
+            (frame.0, frame.1, width, frame.3),
+            anchor,
+            (columns, gap),
+            middle,
+        );
+        self.tell_missing(whole);
+    }
+
+    pub fn tell_missing(&self, whole: bool) {
+        if !whole {
+            self.look
+                .note("characters the font of the pictures lacks are drawn as boxes");
+        }
+    }
+
+    /// Reads the paragraphs of a text with everything that gives them style.
+    fn paragraphs(&self, body: &Element, styles: &Styles) -> Vec<Para> {
+        let mut out = Vec::new();
+        // The numbers of lists, by level.
+        let mut counts: [(String, u32); 9] = Default::default();
+        for p in body.children_named(ns::A, "p").take(20_000) {
+            let own = p.child(ns::A, "pPr");
+            let level = own
+                .and_then(|o| number(o, "lvl"))
+                .unwrap_or(0.0)
+                .clamp(0.0, 8.0) as usize;
+            let of = |list: &[&'_ Element]| -> Vec<Element> {
+                list.iter()
+                    .flat_map(|s| {
+                        [LEVELS[level], "defPPr"]
+                            .into_iter()
+                            .filter_map(|n| s.child(ns::A, n))
+                    })
+                    .cloned()
+                    .collect()
+            };
+            let (near, far) = (of(&styles.own), of(&styles.usual));
+            let all: Vec<&Element> = own.into_iter().chain(&near).chain(&far).collect();
+            let chars = Chars {
+                near: near
+                    .iter()
+                    .filter_map(|l| l.child(ns::A, "defRPr"))
+                    .collect(),
+                far: far
+                    .iter()
+                    .filter_map(|l| l.child(ns::A, "defRPr"))
+                    .collect(),
+                styles,
+            };
+            let space = |name: &str| -> Option<Space> {
+                let e = all.iter().find_map(|l| l.child(ns::A, name))?;
+                let inner = e.elements().next()?;
+                Some(match inner.local() {
+                    "spcPct" => Space::Share(share(inner, "val")?.clamp(0.0, 100.0)),
+                    _ => Space::Points((number(inner, "val")? / 100.0).clamp(0.0, 4000.0)),
+                })
+            };
+            let lengths = |n: &str| all.iter().find_map(|l| length(l, n)).unwrap_or(0.0);
+            let mut spans = Vec::new();
+            let mut middle = None;
+            for r in p.elements().take(20_000) {
+                let props = r.child(ns::A, "rPr");
+                let text = match r.local() {
+                    "r" => r.child(ns::A, "t").map(Element::text).unwrap_or_default(),
+                    "br" => "\n".to_owned(),
+                    "fld" => match r.attr("type") {
+                        Some("slidenum") => self.number.to_string(),
+                        _ => r.child(ns::A, "t").map(Element::text).unwrap_or_default(),
+                    },
+                    "m" => {
+                        middle = self.formula(r, &chars, &mut spans).or(middle);
+                        continue;
+                    }
+                    _ => continue,
+                };
+                self.spans(&text, props, &chars, &mut spans);
+            }
+            let end = self.span("", p.child(ns::A, "endParaRPr"), &chars);
+            let first = spans.first().unwrap_or(&end).clone();
+            let shows = spans.iter().any(|s| !s.text.trim().is_empty());
+            let bullet = shows
+                .then(|| self.bullet(&all, &first, &mut counts, level, styles.scale))
+                .flatten();
+            if shows && bullet.is_none() {
+                counts[level] = Default::default();
+            }
+            let tabs = all.iter().find_map(|l| l.child(ns::A, "tabLst"));
+            out.push(Para {
+                bullet,
+                align: match all.iter().find_map(|l| l.attr("algn")) {
+                    _ if middle.is_some() => middle.unwrap_or_default(),
+                    Some("ctr") => Align::Center,
+                    Some("r") => Align::Right,
+                    Some("just" | "dist" | "justLow") => Align::Justify,
+                    _ if all.iter().find_map(|l| yes(l, "rtl")) == Some(true) => Align::Right,
+                    _ => Align::Left,
+                },
+                margin: lengths("marL"),
+                right: lengths("marR"),
+                indent: lengths("indent"),
+                leading: space("lnSpc").unwrap_or(Space::Share(1.0)),
+                before: space("spcBef").unwrap_or(Space::Points(0.0)),
+                after: space("spcAft").unwrap_or(Space::Points(0.0)),
+                tabs: tabs
+                    .into_iter()
+                    .flat_map(Element::elements)
+                    .take(32)
+                    .filter_map(|t| length(t, "pos"))
+                    .collect(),
+                size: if spans.is_empty() {
+                    end.size
+                } else {
+                    first.size
+                },
+                face: first.face,
+                spans,
+            });
+        }
+        out
+    }
+
+    /// The style of a run; its text is filled in by the caller.
+    fn span(&self, text: &str, own: Option<&Element>, chars: &Chars) -> Span {
+        let styles = chars.styles;
+        let near = || own.into_iter().chain(chars.near.iter().copied());
+        let all = || near().chain(chars.far.iter().copied());
+        let flag = |n: &str| all().find_map(|e| yes(e, n));
+        let solid = |e: &Element| -> Option<Rgba> {
+            match self.look.fill(fill_of(e)?, None) {
+                Fill::Solid(c) => Some(c),
+                Fill::Linear { stops, .. } | Fill::Path { stops, .. } => {
+                    self.look
+                        .note("text with a gradient is drawn in one colour");
+                    stops.first().map(|s| s.1)
+                }
+                Fill::None => Some([0; 4]),
+                _ => None,
+            }
+        };
+        let link = own.and_then(|o| o.child(ns::A, "hlinkClick"));
+        // A link has the colour of links, unless it says that it keeps its own.
+        let keeps = link.is_some_and(|l| {
+            let mut keeps = false;
+            l.walk(&mut |e| keeps |= e.local() == "hlinkClr" && e.attr("val") == Some("tx"));
+            keeps
+        });
+        let linked = link
+            .filter(|_| !keeps)
+            .and_then(|_| self.look.slot("hlink"))
+            .map(|[r, g, b]| [r, g, b, 255]);
+        let color = linked
+            .or_else(|| near().find_map(solid))
+            .or(styles.color)
+            .or_else(|| chars.far.iter().find_map(|e| solid(e)))
+            .or_else(|| {
+                let [r, g, b] = self.look.slot("tx1")?;
+                Some([r, g, b, 255])
+            })
+            .unwrap_or([0, 0, 0, 255]);
+        let face = |e: &'_ Element| -> Option<String> {
+            let name = e.child(ns::A, "latin")?.attr("typeface")?;
+            Some(self.look.typeface(name).to_owned())
+        };
+        let face = near()
+            .find_map(face)
+            .or_else(|| styles.face.map(|f| self.look.typeface(f).to_owned()))
+            .or_else(|| chars.far.iter().find_map(|e| face(e)))
+            .unwrap_or_else(|| self.look.typeface("+mn-lt").to_owned());
+        let raise = own.and_then(|o| share(o, "baseline")).unwrap_or(0.0);
+        let size = all().find_map(|e| number(e, "sz")).unwrap_or(1800.0) / 100.0;
+        // PowerPoint rounds sizes an automatic fit made to whole points.
+        let mut size = if styles.scale == 1.0 {
+            size
+        } else {
+            size * styles.scale
+        }
+        .clamp(0.5, 4000.0);
+        if raise != 0.0 {
+            size *= 0.66;
+        }
+        let bold = flag("b").or(styles.bold).unwrap_or(false);
+        let heavy = face.to_ascii_lowercase();
+        Span {
+            text: text.to_owned(),
+            size,
+            bold: bold || heavy.contains("semibold") || heavy.contains("black"),
+            italic: flag("i").or(styles.italic).unwrap_or(false),
+            underline: link.is_some()
+                || all().find_map(|e| e.attr("u")).is_some_and(|u| u != "none"),
+            strike: all()
+                .find_map(|e| e.attr("strike"))
+                .is_some_and(|u| u != "noStrike"),
+            color,
+            highlight: own
+                .and_then(|o| o.child(ns::A, "highlight"))
+                .and_then(|h| self.look.color_in(h, None)),
+            raise: if raise == 0.0 { 0.0 } else { raise / 0.66 },
+            tracking: all().find_map(|e| number(e, "spc")).unwrap_or(0.0) / 100.0,
+            face: Face::of(&face),
+            formula: None,
+        }
+    }
+
+    /// Adds a formula. One that stands by itself says how it is set.
+    fn formula(&self, el: &Element, chars: &Chars, out: &mut Vec<Span>) -> Option<Align> {
+        let para = el.elements().find(|e| e.local() == "oMathPara");
+        let mut first = None;
+        el.walk(&mut |e| {
+            if first.is_none() && e.is(ns::A, "rPr") {
+                first = Some(e);
+            }
+        });
+        let base = self.span(OBJECT, first, chars);
+        let run = |props: &Element, _: &Span| self.span("", Some(props), chars);
+        for (i, math) in para
+            .unwrap_or(el)
+            .elements()
+            .filter(|e| e.local() == "oMath")
+            .take(1000)
+            .enumerate()
+        {
+            if i > 0 && para.is_some() {
+                out.push(Span {
+                    text: "\n".into(),
+                    ..base.clone()
+                });
+            }
+            out.push(Span {
+                formula: Some(math::lay(math, &base, para.is_some(), &run)),
+                ..base.clone()
+            });
+        }
+        let mut side = Align::Center;
+        para?.walk(&mut |e| {
+            if e.local() == "jc" {
+                side = match e.attrs.first().map(|a| a.value.as_str()) {
+                    Some("left") => Align::Left,
+                    Some("right") => Align::Right,
+                    _ => side,
+                };
+            }
+        });
+        Some(side)
+    }
+
+    /// Adds a run, with capitals as they are set.
+    fn spans(&self, text: &str, own: Option<&Element>, chars: &Chars, out: &mut Vec<Span>) {
+        let span = self.span("", own, chars);
+        let text = text.replace(['\u{b}', '\r'], "\n");
+        let caps = own
+            .into_iter()
+            .chain(chars.near.iter().copied())
+            .chain(chars.far.iter().copied())
+            .find_map(|e| e.attr("cap"))
+            .unwrap_or("none");
+        match caps {
+            "all" => out.push(Span {
+                text: text.to_uppercase(),
+                ..span
+            }),
+            "small" => {
+                // Small letters become smaller capitals.
+                let mut rest = text.as_str();
+                while let Some(first) = rest.chars().next() {
+                    let small = first.is_lowercase();
+                    let end = rest
+                        .find(|c: char| c.is_lowercase() != small)
+                        .unwrap_or(rest.len());
+                    let (head, tail) = rest.split_at(end);
+                    out.push(Span {
+                        text: head.to_uppercase(),
+                        size: if small { span.size * 0.8 } else { span.size },
+                        ..span.clone()
+                    });
+                    rest = tail;
+                }
+            }
+            _ => out.push(Span { text, ..span }),
+        }
+    }
+
+    /// The mark in front of a paragraph.
+    fn bullet(
+        &self,
+        all: &[&Element],
+        first: &Span,
+        counts: &mut [(String, u32); 9],
+        level: usize,
+        scale: f64,
+    ) -> Option<Span> {
+        let kind = all
+            .iter()
+            .flat_map(|l| l.elements())
+            .find(|e| matches!(e.local(), "buNone" | "buChar" | "buAutoNum" | "buBlip"))?;
+        let text = match kind.local() {
+            "buChar" => {
+                let font = all
+                    .iter()
+                    .flat_map(|l| l.elements())
+                    .find(|e| matches!(e.local(), "buFont" | "buFontTx"))
+                    .and_then(|f| f.attr("typeface"))
+                    .unwrap_or_default();
+                symbol(kind.attr("char")?, font)
+            }
+            "buAutoNum" => {
+                let scheme = kind.attr("type").unwrap_or("arabicPeriod");
+                let start = number(kind, "startAt").unwrap_or(1.0).clamp(0.0, 32_767.0) as u32;
+                let key = format!("{scheme} {start}");
+                let count = &mut counts[level];
+                if count.0 == key {
+                    count.1 += 1;
+                } else {
+                    *count = (key, start);
+                }
+                let n = count.1;
+                for deeper in &mut counts[level + 1..] {
+                    *deeper = Default::default();
+                }
+                numeral(n, scheme)
+            }
+            "buBlip" => "•".to_owned(),
+            _ => return None,
+        };
+        let props = || all.iter().flat_map(|l| l.elements());
+        let size = props()
+            .find_map(|e| match e.local() {
+                "buSzPct" => Some(first.size * share(e, "val")?.clamp(0.25, 4.0)),
+                "buSzPts" => Some(number(e, "val")? / 100.0 * scale),
+                "buSzTx" => Some(first.size),
+                _ => None,
+            })
+            .unwrap_or(first.size);
+        let color = props()
+            .find_map(|e| match e.local() {
+                "buClr" => self.look.color_in(e, None),
+                "buClrTx" => Some(first.color),
+                _ => None,
+            })
+            .unwrap_or(first.color);
+        let numbered = kind.local() == "buAutoNum";
+        Some(Span {
+            text,
+            size: size.clamp(0.5, 4000.0),
+            color,
+            bold: first.bold && numbered,
+            italic: first.italic && numbered,
+            underline: false,
+            strike: false,
+            highlight: None,
+            raise: 0.0,
+            tracking: 0.0,
+            face: if numbered { first.face } else { Face::ARIAL },
+            formula: None,
+        })
+    }
+
+    /// A table, a chart or something else in a frame.
+    fn graphic(&mut self, el: &Element, source: Source, space: Space2) {
+        let Some(xfrm) = el.child(ns::P, "xfrm") else {
+            return;
+        };
+        let frame = space.place(frame_of(xfrm));
+        let m = self.zoom.then_inner(space.m).then_inner(frame.matrix());
+        let Some(data) = el.path(ns::A, &["graphic", "graphicData"]) else {
+            return;
+        };
+        if let Some(table) = data.child(ns::A, "tbl") {
+            self.table(table, &m, source);
+            return;
+        }
+        if let Some(chart) = data.child(ns::C, "chart") {
+            let name = chart
+                .attr_ns(ns::R, "id")
+                .and_then(|id| self.deck.package.target(source.part, id));
+            let part = name.and_then(|n| self.deck.part(&n).ok().inspect(|_| self.deck.forget(&n)));
+            if let Some(part) = part {
+                crate::chart::draw(self, &part, &m, frame.w, frame.h);
+                return;
+            }
+        }
+        // What a program left as a picture of its content.
+        let mut picture = None;
+        data.walk(&mut |e| {
+            if picture.is_none() && e.local() == "pic" {
+                picture = Some(e);
+            }
+        });
+        if let Some(p) = picture {
+            self.single(p, source, space);
+            return;
+        }
+        let what = match data.attr("uri").unwrap_or_default() {
+            u if u.contains("diagram") => "a SmartArt graphic",
+            u if u.contains("ole") => "an embedded object",
+            u if u.contains("chart") => "a chart of a newer kind",
+            _ => "an object",
+        };
+        self.missing(&m, frame.w, frame.h, what);
+    }
+
+    /// A box in place of what is not drawn.
+    pub fn missing(&mut self, m: &Matrix, w: f64, h: f64, what: &str) {
+        self.look.note(format!("{what} is shown as a grey box"));
+        let o = Outline::rect(0.0, 0.0, w, h);
+        self.canvas.fill(&o, m, &Paint::Solid([128, 128, 128, 70]));
+    }
+
+    fn table(&mut self, table: &Element, m: &Matrix, source: Source) {
+        let widths: Vec<f64> = table
+            .child(ns::A, "tblGrid")
+            .into_iter()
+            .flat_map(Element::elements)
+            .take(1000)
+            .map(|c| length(c, "w").unwrap_or(0.0).max(0.0))
+            .collect();
+        let rows: Vec<&Element> = table.children_named(ns::A, "tr").take(1000).collect();
+        if widths.is_empty() || rows.is_empty() {
+            return;
+        }
+        let props = table.child(ns::A, "tblPr");
+        let on = |n: &str| props.and_then(|p| yes(p, n)).unwrap_or(false);
+        let id = props
+            .and_then(|p| p.child(ns::A, "tableStyleId"))
+            .map(|e| e.text().trim().to_owned());
+        let usual = MEDIUM_2.get_or_init(medium_2);
+        let style: Option<Element> = id.as_deref().and_then(|id| {
+            let listed = self
+                .deck
+                .table_styles
+                .iter()
+                .flat_map(Element::elements)
+                .find(|s| s.attr("styleId") == Some(id));
+            match listed {
+                Some(s) => Some(s.clone()),
+                None if id.eq_ignore_ascii_case("{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}") => {
+                    usual.clone()
+                }
+                // No style, and no style with a grid.
+                None if id.eq_ignore_ascii_case("{2D5ABB26-0587-4C30-8999-92F81FD0307C}") => None,
+                None => {
+                    self.look
+                        .note("a table style that is not in the file is left out");
+                    None
+                }
+            }
+        });
+        let (count_r, count_c) = (rows.len(), widths.len());
+        // The pieces of the style for a cell, the strongest first.
+        let pieces = |r: usize, c: usize| -> Vec<&Element> {
+            let Some(s) = &style else { return Vec::new() };
+            let (first_r, last_r) = (on("firstRow"), on("lastRow"));
+            let (first_c, last_c) = (on("firstCol"), on("lastCol"));
+            let mut names = Vec::new();
+            if first_r && r == 0 {
+                names.push("firstRow");
+            }
+            if last_r && r + 1 == count_r {
+                names.push("lastRow");
+            }
+            if first_c && c == 0 {
+                names.push("firstCol");
+            }
+            if last_c && c + 1 == count_c {
+                names.push("lastCol");
+            }
+            let head = first_r && r == 0 || last_r && r + 1 == count_r;
+            if on("bandRow") && !head {
+                let r = r - usize::from(first_r);
+                names.push(if r.is_multiple_of(2) {
+                    "band1H"
+                } else {
+                    "band2H"
+                });
+            }
+            if on("bandCol") {
+                let c = c.saturating_sub(usize::from(first_c));
+                names.push(if c.is_multiple_of(2) {
+                    "band1V"
+                } else {
+                    "band2V"
+                });
+            }
+            names.push("wholeTbl");
+            names
+                .into_iter()
+                .filter_map(|n| s.child(ns::A, n))
+                .collect()
+        };
+
+        struct Cell<'e> {
+            r: usize,
+            c: usize,
+            rows: usize,
+            cols: usize,
+            props: Option<&'e Element>,
+            body: Option<&'e Element>,
+            paras: Vec<Para>,
+            tall: f64,
+            insets: [f64; 4],
+        }
+        let mut heights: Vec<f64> = rows
+            .iter()
+            .map(|r| length(r, "h").unwrap_or(0.0).max(0.0))
+            .collect();
+        let mut cells: Vec<Cell> = Vec::new();
+        for (r, row) in rows.iter().enumerate() {
+            if self.deck.late() {
+                return;
+            }
+            for (c, tc) in row.children_named(ns::A, "tc").take(count_c).enumerate() {
+                if yes(tc, "hMerge") == Some(true) || yes(tc, "vMerge") == Some(true) {
+                    continue;
+                }
+                let span = |n: &str, most: usize| {
+                    tc.attr(n)
+                        .and_then(|v| v.parse::<usize>().ok())
+                        .unwrap_or(1)
+                        .clamp(1, most)
+                };
+                let props = tc.child(ns::A, "tcPr");
+                let inset = |n: &str, usual: f64| props.and_then(|p| length(p, n)).unwrap_or(usual);
+                let insets = [
+                    inset("marL", 7.2),
+                    inset("marT", 3.6),
+                    inset("marR", 7.2),
+                    inset("marB", 3.6),
+                ];
+                let body = tc.child(ns::A, "txBody");
+                let texts: Vec<&Element> = pieces(r, c)
+                    .into_iter()
+                    .filter_map(|p| p.child(ns::A, "tcTxStyle"))
+                    .collect();
+                let mut styles = Styles {
+                    scale: 1.0,
+                    ..Styles::default()
+                };
+                let master = self.master.clone();
+                styles.color = texts.iter().find_map(|t| self.look.color_in(t, None));
+                let flag = |n: &str| texts.iter().find_map(|t| t.attr(n)).map(|v| v == "on");
+                (styles.bold, styles.italic) = (flag("b"), flag("i"));
+                styles
+                    .own
+                    .extend(body.and_then(|b| b.child(ns::A, "lstStyle")));
+                let deck = self.deck;
+                styles
+                    .usual
+                    .extend(deck.root.child(ns::P, "defaultTextStyle"));
+                if let Some(m) = &master {
+                    styles
+                        .usual
+                        .extend(m.path(ns::P, &["txStyles", "otherStyle"]));
+                }
+                let paras = body
+                    .map(|b| self.paragraphs(b, &styles))
+                    .unwrap_or_default();
+                let (rs, cs) = (span("rowSpan", count_r - r), span("gridSpan", count_c - c));
+                let w: f64 = widths[c..c + cs].iter().sum();
+                let tall =
+                    text::lay(&paras, Some((w - insets[0] - insets[2]).max(1.0)), 1.0, 0.0).height;
+                if rs == 1 {
+                    heights[r] = heights[r].max(tall + insets[1] + insets[3]);
+                }
+                cells.push(Cell {
+                    r,
+                    c,
+                    rows: rs,
+                    cols: cs,
+                    props,
+                    body,
+                    paras,
+                    tall,
+                    insets,
+                });
+            }
+        }
+        for c in cells.iter().filter(|c| c.rows > 1) {
+            let have: f64 = heights[c.r..c.r + c.rows].iter().sum();
+            let need = c.tall + c.insets[1] + c.insets[3];
+            if need > have {
+                heights[c.r + c.rows - 1] += need - have;
+            }
+        }
+        let starts = |sizes: &[f64]| -> Vec<f64> {
+            let mut at = 0.0;
+            let mut out = vec![0.0];
+            for s in sizes {
+                at += s;
+                out.push(at);
+            }
+            out
+        };
+        let (xs, ys) = (starts(&widths), starts(&heights));
+        let place = |c: &Cell| {
+            let (x, y) = (xs[c.c], ys[c.r]);
+            (x, y, xs[c.c + c.cols] - x, ys[c.r + c.rows] - y)
+        };
+        // Fills, then lines, then text, so that no cell hides its neighbour.
+        for cell in &cells {
+            let (x, y, w, h) = place(cell);
+            let own = cell.props.and_then(fill_of);
+            let styled = || {
+                pieces(cell.r, cell.c).into_iter().find_map(|p| {
+                    let s = p.child(ns::A, "tcStyle")?;
+                    s.child(ns::A, "fill")
+                        .and_then(fill_of)
+                        .map(|f| self.look.fill(f, None))
+                        .or_else(|| {
+                            let r = s.child(ns::A, "fillRef")?;
+                            let i = number(r, "idx")? as u32;
+                            Some(self.look.style_fill(i, self.look.color_in(r, None)))
+                        })
+                })
+            };
+            let fill = match own {
+                Some(f) => self.look.fill(f, None),
+                None => styled().unwrap_or(Fill::None),
+            };
+            let frame = Frame {
+                w,
+                h,
+                ..Frame::default()
+            };
+            let at = m.then_inner(Matrix::shift(x, y));
+            self.fill(&Outline::rect(0.0, 0.0, w, h), &at, &fill, frame, source);
+        }
+        // Where cells meet, what the one above or on the left says counts:
+        // the cells that need not draw their upper or left line.
+        let mut said = HashSet::new();
+        for cell in &cells {
+            if self.deck.late() {
+                return;
+            }
+            let says = |n: &str| cell.props.is_some_and(|p| p.child(ns::A, n).is_some());
+            if says("lnB") {
+                let below = cell.r + cell.rows;
+                said.extend((cell.c..cell.c + cell.cols).map(|c| (below, c, true)));
+            }
+            if says("lnR") {
+                let beside = cell.c + cell.cols;
+                said.extend((cell.r..cell.r + cell.rows).map(|r| (r, beside, false)));
+            }
+        }
+        for cell in &cells {
+            let (x, y, w, h) = place(cell);
+            let sides = [
+                ("lnL", "left", "insideV", cell.c == 0, [(x, y), (x, y + h)]),
+                (
+                    "lnR",
+                    "right",
+                    "insideV",
+                    cell.c + cell.cols == count_c,
+                    [(x + w, y), (x + w, y + h)],
+                ),
+                ("lnT", "top", "insideH", cell.r == 0, [(x, y), (x + w, y)]),
+                (
+                    "lnB",
+                    "bottom",
+                    "insideH",
+                    cell.r + cell.rows == count_r,
+                    [(x, y + h), (x + w, y + h)],
+                ),
+                ("lnTlToBr", "", "", true, [(x, y), (x + w, y + h)]),
+                ("lnBlToTr", "", "", true, [(x, y + h), (x + w, y)]),
+            ];
+            for (own, outer, inner, edge, [a, b]) in sides {
+                if own == "lnT" && said.contains(&(cell.r, cell.c, true))
+                    || own == "lnL" && said.contains(&(cell.r, cell.c, false))
+                {
+                    continue;
+                }
+                let line = match cell.props.and_then(|p| p.child(ns::A, own)) {
+                    Some(l) => self.look.line(&[l], None),
+                    None => pieces(cell.r, cell.c)
+                        .into_iter()
+                        .find_map(|p| {
+                            let name = if edge || p.local() != "wholeTbl" {
+                                outer
+                            } else {
+                                inner
+                            };
+                            let side = p.path(ns::A, &["tcStyle", "tcBdr", name])?;
+                            if let Some(l) = side.child(ns::A, "ln") {
+                                return Some(self.look.line(&[l], None));
+                            }
+                            let r = side.child(ns::A, "lnRef")?;
+                            let i = number(r, "idx")? as u32;
+                            Some(self.look.line(&[], Some((i, self.look.color_in(r, None)))))
+                        })
+                        .flatten(),
+                };
+                if let Some(line) = line {
+                    let o = Outline(vec![Step::Move(a.0, a.1), Step::Line(b.0, b.1)]);
+                    let frame = Frame::default();
+                    if let Some(c) = self.canvas.cover(&o, m, Some(&line.pen)) {
+                        self.cover(&c, m, &line.fill, frame, source);
+                    }
+                }
+            }
+        }
+        for cell in &cells {
+            if cell.body.is_none() {
+                continue;
+            }
+            let (x, y, w, h) = place(cell);
+            let [l, t, r, b] = cell.insets;
+            let width = (w - l - r).max(1.0);
+            let laid = text::lay(&cell.paras, Some(width), 1.0, 0.0);
+            let anchor = match cell.props.and_then(|p| p.attr("anchor")) {
+                Some("ctr") => Anchor::Middle,
+                Some("b") => Anchor::Bottom,
+                _ => Anchor::Top,
+            };
+            if cell
+                .props
+                .and_then(|p| p.attr("vert"))
+                .is_some_and(|v| v != "horz")
+            {
+                self.look.note("turned text in a table is drawn upright");
+            }
+            let whole = laid.draw(
+                &mut self.canvas,
+                m,
+                &cell.paras,
+                (x + l, y + t, width, h - t - b),
+                anchor,
+                (1, 0.0),
+                false,
+            );
+            self.tell_missing(whole);
+        }
+    }
+
+    /// A text style of a chart: what its `c:txPr` says, or the one around.
+    pub fn chart_text(&self, props: &[&Element], size: f64) -> Span {
+        let runs: Vec<&Element> = props
+            .iter()
+            .filter_map(|p| {
+                p.child(ns::A, "p")?
+                    .child(ns::A, "pPr")?
+                    .child(ns::A, "defRPr")
+            })
+            .collect();
+        let styles = Styles {
+            scale: 1.0,
+            ..Styles::default()
+        };
+        let chars = Chars {
+            near: runs,
+            far: Vec::new(),
+            styles: &styles,
+        };
+        let sized = chars.near.iter().any(|r| r.attr("sz").is_some());
+        let mut span = self.span("", None, &chars);
+        if !sized {
+            span.size = size;
+        }
+        span
+    }
+
+    /// Draws a fill or a line of a chart.
+    pub fn chart_fill(&mut self, o: &Outline, m: &Matrix, fill: &Fill, w: f64, h: f64, part: &str) {
+        let frame = Frame {
+            w,
+            h,
+            ..Frame::default()
+        };
+        let source = Source {
+            part,
+            group_fill: None,
+        };
+        self.fill(o, m, fill, frame, source);
+    }
+
+    pub fn chart_line(&mut self, o: &Outline, m: &Matrix, line: &Line) {
+        let source = Source {
+            part: "",
+            group_fill: None,
+        };
+        if let Some(c) = self.canvas.cover(o, m, Some(&line.pen)) {
+            self.cover(&c, m, &line.fill, Frame::default(), source);
+        }
+    }
+}
+
+/// The character styles of a level.
+struct Chars<'e> {
+    near: Vec<&'e Element>,
+    far: Vec<&'e Element>,
+    styles: &'e Styles<'e>,
+}
+
+impl Space2 {
+    /// Where a frame of this group lies on the slide, before the group is
+    /// turned.
+    fn place(&self, f: Frame) -> Frame {
+        Frame {
+            x: self.shift.0 + f.x * self.scale.0,
+            y: self.shift.1 + f.y * self.scale.1,
+            w: f.w * self.scale.0,
+            h: f.h * self.scale.1,
+            ..f
+        }
+    }
+}
+
+impl Frame {
+    /// From the points of the shape to those of the slide.
+    fn matrix(&self) -> Matrix {
+        let (cx, cy) = (self.w / 2.0, self.h / 2.0);
+        let flip = |on: bool| if on { -1.0 } else { 1.0 };
+        Matrix::shift(self.x, self.y)
+            .then_inner(Matrix::turn(self.turn, cx, cy))
+            .then_inner(Matrix::shift(cx, cy))
+            .then_inner(Matrix::scale(flip(self.flip_h), flip(self.flip_v)))
+            .then_inner(Matrix::shift(-cx, -cy))
+    }
+
+    /// The same for text, which is not mirrored.
+    fn upright(&self) -> Matrix {
+        let turn = self.turn + if self.flip_v { 180.0 } else { 0.0 };
+        Matrix::shift(self.x, self.y).then_inner(Matrix::turn(turn, self.w / 2.0, self.h / 2.0))
+    }
+}
+
+/// The room for text in a preset shape: x, y, width and height.
+fn text_frame(name: &str, adjust: &[(String, f64)], w: f64, h: f64) -> (f64, f64, f64, f64) {
+    let ss = w.min(h);
+    let adj = |n: &str, usual: f64| {
+        let v = adjust.iter().find(|(a, _)| a == n).map_or(usual, |a| a.1);
+        (v / 100_000.0).clamp(0.0, 1.0)
+    };
+    let inset = |x: f64, y: f64| (x, y, (w - 2.0 * x).max(0.0), (h - 2.0 * y).max(0.0));
+    match name {
+        "ellipse" | "flowChartConnector" | "donut" | "wedgeEllipseCallout" => {
+            inset(w * 0.146_45, h * 0.146_45)
+        }
+        "roundRect" | "flowChartAlternateProcess" | "wedgeRoundRectCallout" => {
+            let d = ss * adj("adj", 16_667.0).min(0.5) * 0.292_89;
+            inset(d, d)
+        }
+        "flowChartTerminator" => inset(w * 0.047, h * 0.146_45),
+        "diamond" | "flowChartDecision" => inset(w / 4.0, h / 4.0),
+        "triangle" => {
+            let a = adj("adj", 50_000.0);
+            (w * a / 2.0, h / 2.0, w / 2.0, h / 2.0)
+        }
+        "rtTriangle" => (w / 12.0, h * 7.0 / 12.0, w * 0.5, h / 3.0),
+        "parallelogram" | "flowChartInputOutput" => inset(w / 5.0, 0.0),
+        "trapezoid" => (w / 6.0, h / 5.0, w * 2.0 / 3.0, h * 0.8),
+        "hexagon" | "octagon" | "flowChartPreparation" => {
+            let d = ss * 0.15;
+            inset(d.max(w * 0.08), d * 0.6)
+        }
+        "homePlate" => (0.0, 0.0, w - ss * adj("adj", 50_000.0) / 2.0, h),
+        "chevron" => {
+            let d = (ss * adj("adj", 50_000.0)).min(w / 2.0);
+            inset(d, 0.0)
+        }
+        "can" | "flowChartMagneticDisk" => {
+            let d = if name == "can" {
+                ss * adj("adj", 25_000.0).min(0.5)
+            } else {
+                h / 3.0
+            };
+            (0.0, d, w, (h - d * 1.5).max(0.0))
+        }
+        "rightArrow" => {
+            let a = adj("adj1", 50_000.0);
+            (
+                0.0,
+                h * (1.0 - a) / 2.0,
+                w - ss * adj("adj2", 50_000.0) * (1.0 - a),
+                h * a,
+            )
+        }
+        "leftArrow" => {
+            let a = adj("adj1", 50_000.0);
+            let d = ss * adj("adj2", 50_000.0) * (1.0 - a);
+            (d, h * (1.0 - a) / 2.0, w - d, h * a)
+        }
+        "cloud" | "cloudCallout" => inset(w * 0.14, h * 0.15),
+        "flowChartPredefinedProcess" => inset(w / 8.0, 0.0),
+        "cube" => {
+            let d = ss * adj("adj", 25_000.0);
+            (0.0, d, w - d, h - d)
+        }
+        "flowChartDocument" => (0.0, 0.0, w, h * 0.8),
+        "star5" => inset(w * 0.31, h * 0.38),
+        "heart" => (w * 0.17, h / 4.0, w * 0.66, h * 0.42),
+        _ => (0.0, 0.0, w, h),
+    }
+}
+
+/// The first or last point of an open outline, and the direction in which
+/// the line arrives there.
+fn direction(o: &Outline, first: bool) -> Option<((f64, f64), (f64, f64))> {
+    // All points in order, controls included.
+    let mut points: Vec<(f64, f64)> = Vec::new();
+    for s in &o.0 {
+        match *s {
+            Step::Move(x, y) | Step::Line(x, y) => points.push((x, y)),
+            Step::Quad(a, b, x, y) => points.extend([(a, b), (x, y)]),
+            Step::Cubic(a, b, c, d, x, y) => points.extend([(a, b), (c, d), (x, y)]),
+            Step::Close => {}
+        }
+    }
+    if !first {
+        points.reverse();
+    }
+    let tip = *points.first()?;
+    let from = points
+        .iter()
+        .find(|p| (p.0 - tip.0).hypot(p.1 - tip.1) > 1.0e-6)?;
+    let (dx, dy) = (tip.0 - from.0, tip.1 - from.1);
+    let len = dx.hypot(dy);
+    Some((tip, (dx / len, dy / len)))
+}
+
+/// Takes a piece off the start or end of a line, so that it does not show
+/// beside the point of its arrow.
+fn shorten(o: &mut Outline, first: bool, dir: (f64, f64), by: f64) {
+    let moved = |x: f64, y: f64| (x - dir.0 * by, y - dir.1 * by);
+    if first {
+        if let Some(Step::Move(x, y)) = o.0.first_mut() {
+            (*x, *y) = moved(*x, *y);
+        }
+        return;
+    }
+    if let Some(Step::Line(x, y) | Step::Quad(.., x, y) | Step::Cubic(.., x, y)) = o.0.last_mut() {
+        (*x, *y) = moved(*x, *y);
+    }
+}
+
+/// A mark of a list whose font holds signs instead of letters.
+fn symbol(text: &str, font: &str) -> String {
+    let font = font.to_ascii_lowercase();
+    let first = text.chars().next().unwrap_or('•');
+    // Such fonts are also addressed in a range of their own.
+    let low = match u32::from(first) {
+        c @ 0xF000..=0xF0FF => char::from_u32(c - 0xF000).unwrap_or(first),
+        _ => first,
+    };
+    let sign = if font.starts_with("wingdings") {
+        match low {
+            'n' | '§' | 'o' | 'q' | 'r' | 'p' => '■',
+            'l' | '¡' | 'm' => '●',
+            'Ø' | 'à' | 'è' | 'Ü' | 'ð' => '►',
+            'u' | 'v' | 'w' => '◊',
+            _ => '•',
+        }
+    } else if font.starts_with("symbol") {
+        '•'
+    } else {
+        return text.chars().take(4).collect();
+    };
+    sign.to_string()
+}
+
+/// A number as a list shows it.
+fn numeral(n: u32, scheme: &str) -> String {
+    let letters = |upper: bool| {
+        // a to z, then aa to zz.
+        let n = n.max(1) - 1;
+        let c = char::from(b'a' + (n % 26) as u8);
+        let s = c.to_string().repeat((n / 26 + 1).min(20) as usize);
+        if upper { s.to_uppercase() } else { s }
+    };
+    let roman = |upper: bool| {
+        let mut left = n.min(3999);
+        let mut out = String::new();
+        for (v, s) in [
+            (1000, "m"),
+            (900, "cm"),
+            (500, "d"),
+            (400, "cd"),
+            (100, "c"),
+            (90, "xc"),
+            (50, "l"),
+            (40, "xl"),
+            (10, "x"),
+            (9, "ix"),
+            (5, "v"),
+            (4, "iv"),
+            (1, "i"),
+        ] {
+            while left >= v {
+                out.push_str(s);
+                left -= v;
+            }
+        }
+        if upper { out.to_uppercase() } else { out }
+    };
+    let body = if scheme.starts_with("alphaLc") {
+        letters(false)
+    } else if scheme.starts_with("alphaUc") {
+        letters(true)
+    } else if scheme.starts_with("romanLc") {
+        roman(false)
+    } else if scheme.starts_with("romanUc") {
+        roman(true)
+    } else {
+        n.to_string()
+    };
+    if scheme.ends_with("ParenBoth") {
+        format!("({body})")
+    } else if scheme.ends_with("ParenR") {
+        format!("{body})")
+    } else if scheme.ends_with("Plain") {
+        body
+    } else {
+        format!("{body}.")
+    }
+}
+
+/// The style PowerPoint gives new tables; files name it without holding it.
+static MEDIUM_2: std::sync::OnceLock<Option<Element>> = std::sync::OnceLock::new();
+
+fn medium_2() -> Option<Element> {
+    let line = |n: &str, w: u32| {
+        format!(
+            r#"<a:{n}><a:ln w="{w}"><a:solidFill><a:schemeClr val="bg1"/></a:solidFill></a:ln></a:{n}>"#
+        )
+    };
+    let all: String = ["left", "right", "top", "bottom", "insideH", "insideV"]
+        .map(|n| line(n, 12_700))
+        .concat();
+    let fill = |tint: &str| {
+        format!(
+            r#"<a:fill><a:solidFill><a:schemeClr val="accent1">{tint}</a:schemeClr></a:solidFill></a:fill>"#
+        )
+    };
+    let head = |n: &str, edge: &str| {
+        format!(
+            r#"<a:{n}><a:tcTxStyle b="on"><a:schemeClr val="bg1"/></a:tcTxStyle><a:tcStyle><a:tcBdr>{edge}</a:tcBdr>{}</a:tcStyle></a:{n}>"#,
+            fill("")
+        )
+    };
+    let band = |n: &str| {
+        format!(
+            "<a:{n}><a:tcStyle><a:tcBdr/>{}</a:tcStyle></a:{n}>",
+            fill(r#"<a:tint val="40000"/>"#)
+        )
+    };
+    let xml = format!(
+        r#"<a:tblStyle xmlns:a="{}"><a:wholeTbl><a:tcTxStyle><a:schemeClr val="dk1"/></a:tcTxStyle><a:tcStyle><a:tcBdr>{all}</a:tcBdr>{}</a:tcStyle></a:wholeTbl>{}{}{}{}{}{}</a:tblStyle>"#,
+        ns::A,
+        fill(r#"<a:tint val="20000"/>"#),
+        band("band1H"),
+        band("band1V"),
+        head("lastCol", ""),
+        head("firstCol", ""),
+        head("lastRow", &line("top", 38_100)),
+        head("firstRow", &line("bottom", 38_100)),
+    );
+    kheru_ooxml::xml::parse(xml.as_bytes(), &Default::default()).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lists_are_numbered() {
+        assert_eq!(numeral(28, "alphaLcPeriod"), "bb.");
+        assert_eq!(numeral(14, "romanUcParenBoth"), "(XIV)");
+        assert_eq!(numeral(3, "arabicParenR"), "3)");
+        assert_eq!(numeral(0, "alphaUcPlain"), "A");
+    }
+
+    #[test]
+    fn signs_of_symbol_fonts_are_known() {
+        assert_eq!(symbol("\u{F0A7}", "Wingdings"), "■");
+        assert_eq!(symbol("–", "Arial"), "–");
+        assert!(medium_2().is_some());
+    }
+
+    #[test]
+    fn lines_know_where_they_point() {
+        let o = Outline(vec![Step::Move(0.0, 0.0), Step::Line(10.0, 0.0)]);
+        assert_eq!(direction(&o, true).unwrap().1, (-1.0, 0.0));
+        assert_eq!(direction(&o, false).unwrap(), ((10.0, 0.0), (1.0, 0.0)));
+        let dot = Outline(vec![Step::Move(1.0, 1.0), Step::Line(1.0, 1.0)]);
+        assert!(direction(&dot, true).is_none());
+    }
+}

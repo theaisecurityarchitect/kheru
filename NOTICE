@@ -6,14 +6,17 @@ Third-party material
 Character widths in crates/kheru/src/metrics.rs were read from the fonts
 Liberation Sans Regular and Bold, version 2, with tools/font_metrics.py.
 Liberation Sans is licensed under the SIL Open Font License 1.1 and its
-widths equal those of Arial and Helvetica. Only the numbers are included;
-Kheru itself ships no font.
+widths equal those of Arial and Helvetica. Only the numbers are included.
 
 Iteru, the sister project that draws the diagrams, is compiled in and brings
 Liberation Sans 2.1.5 Regular and Bold (about 825 KB in the program) to
 measure text: Copyright (c) 2010 Google Corporation, (c) 2012 Red Hat, Inc.,
-with Reserved Font Name Liberation, under the SIL Open Font License 1.1. No
-presentation holds these fonts. The licence is in
+with Reserved Font Name Liberation, under the SIL Open Font License 1.1. Kheru
+also draws the text of slides as pictures with them. No presentation holds
+these fonts. The licence is in
 crates/iteru/fonts/LICENSE-LiberationFonts.txt of Iteru; see also its NOTICE.
+
+Slides are drawn as pictures with the crates zeno (outlines), png, zune-jpeg
+and gif (picture files), all in Rust and compiled in.
 
 Dependencies and their licences are listed by `cargo deny list`.

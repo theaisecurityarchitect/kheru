@@ -56,6 +56,12 @@ an AI agent that has been taken over.
 - The command line program reads the files a document names from one
   directory and nowhere else. Every file below that directory can end up in
   the presentation, so it should hold nothing that must not.
+- Slides are drawn as pictures from the file alone. Nothing is loaded from
+  outside it and nothing is executed. The width and the pixels of a picture,
+  the shapes of a slide, the pixels of pictures in the file, their nesting,
+  the characters of a text and the time are limited; numbers that make no
+  sense are cut to a range or left out. Tests draw files with values
+  damaged at random.
 - No `unsafe` code in Kheru's own crates.
 
 Report vulnerabilities privately to the maintainer, not in public issues.

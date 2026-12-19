@@ -269,6 +269,18 @@ A presentation can be encrypted with a password, see
 
 ## Looking at the result
 
+```sh
+kheru render deck.json -o deck.png --sheet 4   # all slides on one picture
+kheru view deck.pptx -o slide.png --slides 3   # a slide of any presentation
+```
+
+Kheru draws the slides of a finished file itself, close to PowerPoint and
+without any other program, so that whoever wrote the JSON can look at the
+result. Text is shown in one font; what is not drawn faithfully is said. See
+[Slides as pictures](docs/FORMAT.md#slides-as-pictures).
+
+The tools below are for checking Kheru itself.
+
 `tools/preview.sh` renders every slide as a PNG with Quick Look, which is
 quick but draws charts poorly. `tools/powerpoint.sh` lets PowerPoint for Mac
 open a file and save it as PDF and PNGs: the test that counts.

@@ -720,6 +720,33 @@ impl Builder<'_> {
             }
         }
 
+        // Where two rows meet, PowerPoint shows what the upper one says: it
+        // has to know of a line above the lower one.
+        for r in 1..rows.len() {
+            for col in 0..ncols {
+                let cell = &rows[r].1[col];
+                let line = cell.borders[2].clone();
+                let real = line
+                    .as_ref()
+                    .is_some_and(|l| !matches!(l.fill, None | Some(Fill::None)));
+                if !real || cell.merged_across || cell.merged_down {
+                    continue;
+                }
+                for c in col..(col + cell.colspan as usize).min(ncols) {
+                    rows[r - 1].1[c].borders[3].clone_from(&line);
+                    // The upper cell may begin further up or to the left.
+                    let (mut up, mut left) = (r - 1, c);
+                    while rows[up].1[left].merged_across && left > 0 {
+                        left -= 1;
+                    }
+                    while rows[up].1[left].merged_down && up > 0 {
+                        up -= 1;
+                    }
+                    rows[up].1[left].borders[3].clone_from(&line);
+                }
+            }
+        }
+
         // Row heights by the text; smaller text if the table is too high.
         let min_row = 30.0 * s;
         let fonts = self.fonts.clone();
