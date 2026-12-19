@@ -112,10 +112,14 @@ when presenting. A comment is a text, or an object:
 | `date` | `"2026-01-31"` or `"2026-01-31T12:00:00Z"`, from the year 1900 on; the time is universal time. By default the `date` of `info`. A comment without any date gets the moment PowerPoint opens the file. |
 | `x`, `y` | Where the mark of the comment sits on the slide, as for [placing elements](#placing-elements). By default the marks stand one under the other at the top left, below those that stand there already. |
 | `replies` | Answers in order, each with `comment`, `author`, `initials`, `date`. Up to 100. |
+| `settled` | `true` marks the matter as settled ("Resolved" in PowerPoint). |
 
 A presentation has up to 2000 comments and answers. They are written in
 the form every PowerPoint since 2007 reads; a current PowerPoint shows
-them in its comments pane, with their answers.
+them in its comments pane, with their answers. Only the form PowerPoint
+writes since 2021 can say that a matter is settled: if one comment is, all
+are written in it. Then every comment and answer needs a date, its own or
+that of `info`, and older programs do not show them.
 
 ## Text
 
@@ -904,7 +908,7 @@ changes use.
 | Field | Meaning |
 |---|---|
 | `slide` | The slide the change is for. |
-| `replace` | Texts to exchange, old to new, wherever they stand on the slide, also in tables. The format stays. Without `slide`, on every slide. Texts are found within one paragraph, with the same upper and lower case; one that is not found is reported. All texts of one change are exchanged side by side: `{"A": "B", "B": "C"}` swaps them through, it does not turn A into C. Where two start at the same place, the longer one is taken. The new text holds no line end. Speaker notes, formulas, the data of charts, diagrams and the master are not searched. |
+| `replace` | Texts to exchange, old to new, wherever they stand on the slide, also in tables. The format stays. Without `slide`, on every slide. Texts are found within one paragraph, with the same upper and lower case; one that is not found is reported. All texts of one change are exchanged side by side: `{"A": "B", "B": "C"}` swaps them through, it does not turn A into C. Where two start at the same place, the longer one is taken. The new text holds no line end. Speaker notes, formulas, the data of charts and the master are not searched. |
 | `title`, `subtitle`, `body` | New text for the placeholders of the slide: a string, or a list of paragraphs. A paragraph is a string or `{"text": ..., "level": 1}`. The new text takes the format of what was there. |
 | `texts` | New text for any shape, by the name PowerPoint shows in its selection pane. A line end in a text starts a new line in the same paragraph. If several shapes have the name, all get the text, and that is reported. |
 | `pictures` | Another picture for a picture shape, by the name of the shape: a file name, or `{"src": ..., "alt": ...}` with a description for people who cannot see it. The description of the old picture does not stay. Place, size and frame of the shape stay; the picture is cut at the sides rather than distorted. |
@@ -912,10 +916,12 @@ changes use.
 | `tables` | New rows, columns and texts for tables, by the name of the shape, see the same place. |
 | `copy` | `true` leaves the slide as it is and makes a copy; everything else the change says is done to the copy. See [Copies of a slide](#copies-of-a-slide). |
 | `with` | Values by name that `fill` finds in this slide besides the data, see the same place. |
-| `fill` | `true` fills the placeholders `{{ ... }}` that stand in the text of the slide, also in tables, with the [data](#data) of the request: paths, calculating and formats as in a new presentation. Without `slide`, on every slide. It is done first and once, on the slide as the file holds it: what the data or another change puts on the slide is never read as a placeholder. A placeholder is found within one paragraph, not across a line break or a field, also if PowerPoint has split it into pieces; the value takes the format of the piece the placeholder starts in, and a line end in a value becomes a space. `\\{{` in the file stands for two braces that are meant as text. A value the data does not hold is an error that names the slide, and so are more than 2000 different placeholders on one slide or one longer than 1000 bytes. `each` and `if` do not work inside the file; to repeat a slide of the file, see [Copies of a slide](#copies-of-a-slide). Speaker notes, formulas, the data of charts, diagrams and the master are not searched. |
+| `fill` | `true` fills the placeholders `{{ ... }}` that stand in the text of the slide, also in tables, with the [data](#data) of the request: paths, calculating and formats as in a new presentation. Without `slide`, on every slide. It is done first and once, on the slide as the file holds it: what the data or another change puts on the slide is never read as a placeholder. A placeholder is found within one paragraph, not across a line break or a field, also if PowerPoint has split it into pieces; the value takes the format of the piece the placeholder starts in, and a line end in a value becomes a space. `\\{{` in the file stands for two braces that are meant as text. A value the data does not hold is an error that names the slide, and so are more than 2000 different placeholders on one slide or one longer than 1000 bytes. `each` and `if` do not work inside the file; to repeat a slide of the file, see [Copies of a slide](#copies-of-a-slide). Speaker notes, formulas, the data of charts and the master are not searched. |
 | `notes` | New speaker notes, in place of the old ones. |
-| `comments` | [Comments](#comments) to add to the slide; those it has stay, and so do their authors. No number of a comment is given twice, whatever the file says about the last one. A file that holds comments in the newer form PowerPoint writes since 2021, on any slide, cannot be added to yet: that is an error. |
+| `comments` | [Comments](#comments) to add to the slide; those it has stay, and so do their authors. No number of a comment is given twice, whatever the file says about the last one. They are written in the form the comments of the file have: the older one, or the one PowerPoint writes since 2021, in which each needs a date. |
 | `hidden` | Hides or shows the slide. |
+| `transition` | How the slide appears, in place of what it has, written as for a new slide; `"none"` takes the transition away. Without `slide`, on every slide of the file. |
+| `still` | `true` takes the effects off the slide: everything is there at once, and sounds and films start with a click on them. Without `slide`, on every slide. |
 | `remove` | Takes the slide out. Links to it from other slides and from the master are taken out too. What else the same change says about the slide is not done, and that is reported. |
 | `move_after` | Moves the slide behind this slide; 0 moves it to the start. |
 | `add`, `after` | A new slide, written as in a new presentation and laid out with the layouts, colours and fonts of the file; `after` says behind which slide it goes (0 for the start), without it at the end. `after` names a place in the file as it was: a new slide behind slide 3 stands where slide 3 stood, also if slide 3 is moved or removed. With `copy` it says where the copy goes; without it, the copy stands behind its original. |
@@ -926,10 +932,14 @@ it. Text that is not changed keeps the language it has, and so does the
 file as a whole. `info` does not change the file; its `author` and `date`
 sign comments that name nobody.
 
+`replace` and `fill` also reach the text of diagrams (SmartArt). PowerPoint
+lays a diagram out again when it opens the file, so boxes and letters may
+change their size with the text.
+
 A new slide may carry a `transition`, a `build` and elements with
 `animate`; `transition` at the top holds for the new slides only. The
-movement of the slides the file has stays as it is and cannot be changed
-yet.
+slides of the file keep their movement unless a change says `transition` or
+`still`. What is on them cannot be given new effects yet.
 
 The changes themselves may use the data as well: `{"slide": 1, "notes":
 "For {{customer}}"}`, or an `each` in `changes` that adds a slide for every
@@ -1008,8 +1018,6 @@ notes; pictures and films are shared, so the file hardly grows. Comments
 are not copied. Every copy starts from the slide as the file holds it, not
 as changes to that slide left it; a `replace` or `fill` without `slide` is
 done on copies too. Copies count towards the most slides of a presentation.
-
-Not yet: changing the text in diagrams.
 
 The file is not trusted, as a template is not: the same things are refused
 and left out, with a warning under `/edit`. Besides, these do not stay as

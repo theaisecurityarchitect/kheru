@@ -209,6 +209,8 @@ pub struct Laid {
     pub clips: Vec<media::Clip>,
     /// Things worth a look.
     pub warnings: Vec<Problem>,
+    /// Whether comments are written in the form PowerPoint writes since 2021.
+    pub newer_comments: bool,
     /// The template the design was read from, or the file that is changed.
     pub template: Option<template::Template>,
     /// With a file that is changed: what is left to do when it is written.
@@ -600,7 +602,7 @@ fn lay_out_raw(
     if !problems.is_empty() {
         return Err(Failure { problems });
     }
-    let (slides, plan, media, clips, errors, mut warnings) = {
+    let (slides, plan, media, clips, newer_comments, errors, mut warnings) = {
         let mut builder = layout::Builder::new(&design, &document, assets, limits);
         builder.deadline = limits.max_time.map(|t| started + t);
         builder.values = values.map(serde_json::Value::Object);
@@ -626,6 +628,7 @@ fn lay_out_raw(
             plan,
             builder.media,
             builder.clips,
+            builder.newer_comments,
             builder.errors,
             builder.warnings,
         )
@@ -659,6 +662,7 @@ fn lay_out_raw(
         media,
         clips,
         warnings,
+        newer_comments,
         template,
         plan,
     })
@@ -710,6 +714,7 @@ fn render_from(
         .as_mut()
         .map(|t| std::mem::take(&mut t.package));
     let scene = pptx::Scene {
+        newer_comments: laid.newer_comments,
         design: &laid.design,
         slides: &laid.slides,
         media: &laid.media,

@@ -292,6 +292,88 @@ fn spans(all: &str) -> Vec<(usize, usize, bool)> {
     out
 }
 
+/// The parts that hold the text of the diagrams (SmartArt) of a slide: what
+/// they say, and the drawing PowerPoint made of it last.
+fn diagram_parts(package: &Package, slide: &str) -> Vec<String> {
+    const DATA: &str =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramData";
+    const DRAWING: &str = "http://schemas.microsoft.com/office/2007/relationships/diagramDrawing";
+    let mut all: Vec<String> = [DATA, DRAWING]
+        .iter()
+        .flat_map(|t| package.targets_by_type(slide, t))
+        .filter(|name| package.contains(name))
+        .collect();
+    all.sort();
+    all.dedup();
+    all
+}
+
+/// Takes a part of a slide such as its transition out, also where it stands
+/// in two forms. Says whether there was one.
+fn take_out(root: &mut Element, name: &str) -> bool {
+    let before = root.children.len();
+    root.children.retain(|n| match n {
+        Node::Element(e) if e.is(ns::MC, "AlternateContent") => !e
+            .elements()
+            .flat_map(Element::elements)
+            .any(|e| e.is(ns::P, name)),
+        Node::Element(e) => !e.is(ns::P, name),
+        Node::Text(_) => true,
+    });
+    root.children.len() < before
+}
+
+/// Sets how a slide appears.
+fn set_transition(
+    root: &mut Element,
+    new: Option<&crate::motion::Shift>,
+    limits: &kheru_ooxml::Limits,
+) {
+    take_out(root, "transition");
+    let Some(new) = new else { return };
+    let mut w = kheru_ooxml::xml::XmlWriter::document();
+    let names = [
+        ("xmlns:p", ns::P),
+        ("xmlns:a", ns::A),
+        ("xmlns:r", ns::R),
+        ("xmlns:mc", ns::MC),
+        ("xmlns:p14", crate::motion::NS_P14),
+    ];
+    w.start("p:sld");
+    for (name, uri) in names {
+        w.attr(name, uri);
+    }
+    crate::motion::write_transition(&mut w, new);
+    w.end();
+    let Ok(made) = kheru_ooxml::xml::parse(w.finish().as_bytes(), limits) else {
+        return;
+    };
+    // It stands behind what the slide shows, before the effects.
+    let at = root
+        .children
+        .iter()
+        .rposition(
+            |n| matches!(n, Node::Element(e) if e.is(ns::P, "cSld") || e.is(ns::P, "clrMapOvr")),
+        )
+        .map_or(0, |i| i + 1);
+    let mut new = Vec::new();
+    for node in made.children {
+        let Node::Element(mut e) = node else { continue };
+        // It says itself what its prefixes mean.
+        for (name, uri) in names {
+            if !e.attrs.iter().any(|a| a.name == name) {
+                e.attrs.push(Attr {
+                    name: name.into(),
+                    ns: None,
+                    value: uri.into(),
+                });
+            }
+        }
+        new.push(Node::Element(e));
+    }
+    root.children.splice(at..at, new);
+}
+
 /// The placeholders in the text below an element. Says false if there are
 /// more of them, or longer ones, than are filled.
 fn placeholders(e: &Element, out: &mut BTreeSet<String>, depth: usize) -> bool {
@@ -1583,6 +1665,19 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
         return (Plan::default(), Vec::new());
     }
 
+    // A file holds comments of one form: what is added follows those it has.
+    let has = |kind: &str| file.package.parts().any(|(_, p)| p.content_type == kind);
+    if has(crate::pptx::CT_MODERN_COMMENTS) {
+        b.newer_comments = true;
+    } else if b.newer_comments && has(crate::pptx::CT_COMMENTS) {
+        b.error(
+            "/changes",
+            "the comments of the file are in the older form, which cannot say that a matter is settled",
+            Some("leave \"settled\" out"),
+        );
+        return (Plan::default(), Vec::new());
+    }
+
     // First what happens to whole slides.
     let mut removed: BTreeSet<usize> = BTreeSet::new();
     let mut moved: BTreeSet<usize> = BTreeSet::new();
@@ -1616,7 +1711,9 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
             || !change.tables.is_empty()
             || change.notes.is_some()
             || !change.comments.is_empty()
-            || change.hidden.is_some();
+            || change.hidden.is_some()
+            || change.transition.is_some()
+            || change.still;
         let named = change.replace.len()
             + change.texts.len()
             + change.pictures.len()
@@ -1672,7 +1769,10 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
             continue;
         }
         let Some(n) = change.slide else {
-            let only_replace = (!change.replace.is_empty() || change.fill)
+            let only_replace = (!change.replace.is_empty()
+                || change.fill
+                || change.still
+                || change.transition.is_some())
                 && change.title.is_none()
                 && change.subtitle.is_none()
                 && change.body.is_none()
@@ -1692,7 +1792,7 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
                 b.error(
                     &path,
                     "the change does not say which slide it is for",
-                    Some("give \"slide\"; only \"replace\" and \"fill\" can do without and are then done on every slide"),
+                    Some("give \"slide\"; only \"replace\", \"fill\", \"transition\" and \"still\" can do without and are then done on every slide"),
                 );
             }
             continue;
@@ -1893,24 +1993,7 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
         }
         if !change.comments.is_empty() {
             let at = format!("{path}/comments");
-            // The comments PowerPoint writes since 2021 are built in
-            // another way, and a file holds one kind: whether PowerPoint
-            // keeps both side by side is not known.
-            let modern = !file
-                .package
-                .targets_by_type(&parts[index], crate::pptx::REL_MODERN_COMMENTS)
-                .is_empty()
-                || file
-                    .package
-                    .parts()
-                    .any(|(_, p)| p.content_type == crate::pptx::CT_MODERN_COMMENTS);
-            if modern {
-                b.error(
-                    &at,
-                    "the file has comments of the kind PowerPoint writes since 2021, and Kheru cannot add to those yet",
-                    Some("add the comment in PowerPoint"),
-                );
-            } else {
+            {
                 // New marks stand below the ones the slide has, and below
                 // those an earlier change of this request adds.
                 let old = file
@@ -1971,12 +2054,20 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
                     || !change.pictures.is_empty()
                     || !change.charts.is_empty()
                     || !change.tables.is_empty()
-                    || change.hidden.is_some();
+                    || change.hidden.is_some()
+                    || change.transition.is_some()
+                    || change.still;
                 if works {
                     for_slide[index].push(k);
                 }
             }
-            None if !usable.pairs.is_empty() || change.fill => everywhere.push(k),
+            None if !usable.pairs.is_empty()
+                || change.fill
+                || change.transition.is_some()
+                || change.still =>
+            {
+                everywhere.push(k);
+            }
             None => {}
         }
     }
@@ -2004,6 +2095,17 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
             );
         }
     }
+    // How slides appear, checked once for each change.
+    let shifts: Vec<Option<Option<crate::motion::Shift>>> = changes
+        .iter()
+        .enumerate()
+        .map(|(k, change)| {
+            let t = change.transition.as_ref().filter(|_| valid[k])?;
+            let before = b.errors.len();
+            let shift = b.transition(t, &format!("/changes/{k}/transition"));
+            (b.errors.len() == before).then_some(shift)
+        })
+        .collect();
     let mut charts = Charts::default();
     for index in 0..parts.len() {
         if removed.contains(&index) {
@@ -2040,6 +2142,26 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
         };
         let mut changed = false;
         let bound = Bound::of(&root);
+        // The text of diagrams lies in parts of their own.
+        let mut diagrams = Vec::new();
+        if ks
+            .iter()
+            .any(|k| changes[*k].fill || !changes[*k].replace.is_empty())
+        {
+            for name in diagram_parts(&file.package, part) {
+                match file.package.xml(&name, &b.limits.package) {
+                    Ok(root) => diagrams.push((name, root, false)),
+                    Err(e) => b.warn(
+                        &first,
+                        format!(
+                            "a diagram of slide {} cannot be read and stays as it is: {e}",
+                            origin[index]
+                        ),
+                        None,
+                    ),
+                }
+            }
+        }
         // Placeholders are filled first and once, in the slide as the file
         // holds it: what the data or another change puts on the slide is
         // never read as a placeholder.
@@ -2055,7 +2177,11 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
                 .map(|(name, value)| (name.clone(), value.clone()))
                 .collect();
             let mut found = BTreeSet::new();
-            if placeholders(&root, &mut found, 0) {
+            if placeholders(&root, &mut found, 0)
+                && diagrams
+                    .iter()
+                    .all(|(_, d, _)| placeholders(d, &mut found, 0))
+            {
                 let found: Vec<String> = found.into_iter().collect();
                 let mut work = b.fill_work;
                 let outcome = crate::fill::texts(
@@ -2076,6 +2202,9 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
                             .collect();
                         let mut count = 0;
                         changed |= fill_all(&mut root, &values, &mut count, &mut budget, 0);
+                        for (_, d, new) in &mut diagrams {
+                            *new |= fill_all(d, &values, &mut count, &mut budget, 0);
+                        }
                         for k in &filling {
                             filled[*k] += count;
                         }
@@ -2122,8 +2251,18 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
                 && !usable.pairs.is_empty()
             {
                 changed |= replace_all(&mut root, &usable.pairs, &mut usable.found, &mut budget, 0);
+                for (_, d, new) in &mut diagrams {
+                    *new |= replace_all(d, &usable.pairs, &mut usable.found, &mut budget, 0);
+                }
             }
             let n = origin[index];
+            if change.still {
+                changed |= take_out(&mut root, "timing");
+            }
+            if let Some(shift) = &shifts[k] {
+                set_transition(&mut root, shift.as_ref(), &b.limits.package);
+                changed = true;
+            }
             if change.slide.is_none() {
                 continue;
             }
@@ -2317,6 +2456,29 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
                     root.remove_attr("show");
                 }
                 changed = true;
+            }
+        }
+        for (name, root, new) in diagrams {
+            if !new {
+                continue;
+            }
+            let kind = file
+                .package
+                .get(&name)
+                .map(|p| p.content_type.clone())
+                .unwrap_or_default();
+            let xml = root.to_document();
+            let written = kheru_ooxml::xml::parse(xml.as_bytes(), &b.limits.package)
+                .and_then(|_| file.package.put_xml(&name, &kind, xml));
+            if let Err(e) = written {
+                b.error(
+                    &first,
+                    format!(
+                        "a diagram of slide {} cannot be written: {e}",
+                        origin[index]
+                    ),
+                    None,
+                );
             }
         }
         if !changed {

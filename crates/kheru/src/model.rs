@@ -2234,6 +2234,8 @@ object! {
         pub y: Option<Dim>,
         /// Answers, in their order.
         pub replies: Vec<Reply>,
+        /// Whether the matter is settled: PowerPoint folds the comment away.
+        pub settled: bool,
     }
     required(comment)
 }
@@ -2408,6 +2410,13 @@ object! {
         pub comments: Vec<Comment>,
         /// Whether the slide is skipped when presenting.
         pub hidden: Option<bool>,
+        /// How the slide appears, in place of what it has; "none" takes the
+        /// transition away. Left without `slide`, on every slide.
+        pub transition: Option<Transition>,
+        /// Takes the effects off the slide, so that everything is there at
+        /// once. Sounds and films then start with a click on them. Left
+        /// without `slide`, on every slide.
+        pub still: bool,
         /// Takes the slide out of the presentation.
         pub remove: bool,
         /// Moves the slide behind this slide; 0 moves it to the start.

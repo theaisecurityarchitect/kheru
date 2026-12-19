@@ -34,7 +34,7 @@ const CT_NOTES_MASTER: &str =
     "application/vnd.openxmlformats-officedocument.presentationml.notesMaster+xml";
 const CT_NOTES: &str =
     "application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml";
-const CT_COMMENTS: &str =
+pub(crate) const CT_COMMENTS: &str =
     "application/vnd.openxmlformats-officedocument.presentationml.comments+xml";
 const CT_COMMENT_AUTHORS: &str =
     "application/vnd.openxmlformats-officedocument.presentationml.commentAuthors+xml";
@@ -44,6 +44,9 @@ const CT_COMMENT_AUTHORS: &str =
 pub(crate) const CT_MODERN_COMMENTS: &str = "application/vnd.ms-powerpoint.comments+xml";
 pub(crate) const REL_MODERN_COMMENTS: &str =
     "http://schemas.microsoft.com/office/2018/10/relationships/comments";
+const CT_PEOPLE: &str = "application/vnd.ms-powerpoint.authors+xml";
+const REL_PEOPLE: &str = "http://schemas.microsoft.com/office/2018/10/relationships/authors";
+const NS_P188: &str = "http://schemas.microsoft.com/office/powerpoint/2018/8/main";
 /// The most people a file may name as authors of comments.
 const MAX_AUTHORS: usize = 10_000;
 const CT_PRES_PROPS: &str =
@@ -58,6 +61,8 @@ const NS_DECORATIVE: &str = "http://schemas.microsoft.com/office/drawing/2017/de
 
 /// Everything a file is written from.
 pub struct Scene<'a> {
+    /// Whether comments are written in the form PowerPoint writes since 2021.
+    pub newer_comments: bool,
     /// The design.
     pub design: &'a Design,
     /// The slides.
@@ -243,6 +248,97 @@ impl Authors {
             }
         }
     }
+}
+
+/// One person who wrote comments in the newer form.
+#[derive(Debug)]
+struct Person {
+    id: String,
+    name: String,
+    initials: String,
+    known: bool,
+}
+
+/// The people who wrote comments in the newer form.
+#[derive(Debug, Default)]
+struct People {
+    list: Vec<Person>,
+    /// Whether the list of the file was looked at.
+    read: bool,
+    /// How many comments and answers were written.
+    count: u64,
+}
+
+impl People {
+    /// Writes who says something, when, and the number of it.
+    fn sign(&mut self, w: &mut XmlWriter, remark: &Remark) -> Result<(), Error> {
+        let at = match self.list.iter().position(|p| p.name == remark.author) {
+            Some(at) => at,
+            None => {
+                if self.list.len() >= MAX_AUTHORS {
+                    return Err(Error::Package(format!(
+                        "more than {MAX_AUTHORS} people wrote comments"
+                    )));
+                }
+                self.list.push(Person {
+                    id: guid(&[&remark.author, "author"]),
+                    name: remark.author.clone(),
+                    initials: remark.initials.clone(),
+                    known: false,
+                });
+                self.list.len() - 1
+            }
+        };
+        self.count += 1;
+        let date = remark.date.as_deref().unwrap_or("2000-01-01T00:00:00Z");
+        let count = self.count.to_string();
+        w.attr(
+            "id",
+            guid(&[&count, &remark.author, date, &remark.text, "comment"]),
+        );
+        w.attr("authorId", &self.list[at].id);
+        w.attr("created", format!("{}.000", date.trim_end_matches('Z')));
+        Ok(())
+    }
+}
+
+/// A number like those Windows gives to things, made from what the thing
+/// is: the same input has to give the same file.
+fn guid(parts: &[&str]) -> String {
+    let hash = |mut h: u64| {
+        for part in parts {
+            for b in part.bytes().chain([0xFF]) {
+                h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01B3);
+            }
+            h ^= h >> 29;
+        }
+        h
+    };
+    let (a, b) = (hash(0xCBF2_9CE4_8422_2325), hash(0x8422_2325_CBF2_9CE4));
+    format!(
+        "{{{:08X}-{:04X}-4{:03X}-{:04X}-{:012X}}}",
+        a >> 32,
+        (a >> 16) & 0xFFFF,
+        a & 0xFFF,
+        ((b >> 48) & 0x3FFF) | 0x8000,
+        b & 0xFFFF_FFFF_FFFF
+    )
+}
+
+/// Writes the text of a comment in the newer form, a paragraph a line.
+fn newer_text(w: &mut XmlWriter, text: &str) {
+    w.start("p188:txBody");
+    w.start("a:bodyPr").end();
+    w.start("a:lstStyle").end();
+    for line in text.split('\n') {
+        w.start("a:p");
+        if !line.is_empty() {
+            w.start("a:r").start("a:rPr").end();
+            w.text_elem("a:t", line).end();
+        }
+        w.end();
+    }
+    w.end();
 }
 
 /// Writes one comment or one answer to a comment.
@@ -451,6 +547,10 @@ struct Writer<'a> {
     fresh: bool,
     /// The people who wrote comments.
     authors: Authors,
+    /// The same for comments in the newer form.
+    people: People,
+    /// The number of every slide, as `slide_parts` lists them.
+    slide_ids: Vec<u32>,
     /// On the slide being written: the mark of a shape that lines are
     /// attached to, and the number the shape has in the file.
     marks: Vec<(u32, u32)>,
@@ -1296,6 +1396,9 @@ impl Writer<'_> {
         if comments.is_empty() {
             return Ok(());
         }
+        if self.scene.newer_comments {
+            return self.newer_comments(part, comments);
+        }
         let limits = self.scene.limits;
         let old = self
             .pkg
@@ -1333,9 +1436,197 @@ impl Writer<'_> {
         Ok(())
     }
 
+    /// Writes the comments of a slide in the form PowerPoint writes since
+    /// 2021: each belongs to the slide by its numbers.
+    fn newer_comments(&mut self, part: &str, comments: &[Comment]) -> Result<(), Error> {
+        let limits = self.scene.limits;
+        self.read_people()?;
+        let mut slide = self.pkg.xml(part, limits)?;
+        let mut created = None;
+        slide.walk(&mut |e| {
+            if created.is_none() && e.local() == "creationId" && e.ns.as_ref() == NS_P14 {
+                created = e.attr("val").and_then(|v| v.parse::<u32>().ok());
+            }
+        });
+        let at = self.slide_parts.iter().position(|p| p == part);
+        let number = at
+            .and_then(|i| self.slide_ids.get(i))
+            .copied()
+            .unwrap_or(256);
+        let mut w = XmlWriter::document();
+        w.start("p188:cmLst");
+        for (name, uri) in [
+            ("xmlns:a", ns::A),
+            ("xmlns:r", ns::R),
+            ("xmlns:p188", NS_P188),
+        ] {
+            w.attr(name, uri);
+        }
+        for c in comments {
+            w.start("p188:cm");
+            self.people.sign(&mut w, &c.remark)?;
+            if c.settled {
+                w.attr("status", "resolved");
+            }
+            for (name, uri) in [("xmlns:a", ns::A), ("xmlns:p188", NS_P188)] {
+                w.attr(name, uri);
+            }
+            w.start("pc:sldMkLst").attr(
+                "xmlns:pc",
+                "http://schemas.microsoft.com/office/powerpoint/2013/main/command",
+            );
+            w.start("pc:docMk").end();
+            w.start("pc:sldMk")
+                .attr("cId", created.unwrap_or(0))
+                .attr("sldId", number)
+                .end();
+            w.end();
+            if c.placed {
+                w.start("p188:pos")
+                    .attr("x", Emu::from_pt(c.at.0))
+                    .attr("y", Emu::from_pt(c.at.1))
+                    .end();
+            }
+            if !c.replies.is_empty() {
+                w.start("p188:replyLst");
+                for r in &c.replies {
+                    w.start("p188:reply");
+                    self.people.sign(&mut w, r)?;
+                    newer_text(&mut w, &r.text);
+                    w.end();
+                }
+                w.end();
+            }
+            newer_text(&mut w, &c.remark.text);
+            w.end();
+        }
+        let xml = w.finish();
+        let old = self
+            .pkg
+            .targets_by_type(part, REL_MODERN_COMMENTS)
+            .into_iter()
+            .find(|n| {
+                self.pkg
+                    .get(n)
+                    .is_some_and(|p| p.content_type == CT_MODERN_COMMENTS)
+            });
+        if let Some(name) = old {
+            let mut root = self.pkg.xml(&name, limits)?;
+            if root.local() != "cmLst" {
+                return Err(Error::Package(format!("{name} is not a list of comments")));
+            }
+            let added = kheru_ooxml::xml::parse(xml.as_bytes(), limits)?;
+            root.children.extend(added.children);
+            self.pkg
+                .put_xml(&name, CT_MODERN_COMMENTS, root.to_document())?;
+            return Ok(());
+        }
+        let name = self.pkg.free_name("/ppt/comments/modernComment", ".xml");
+        self.pkg.put_xml(&name, CT_MODERN_COMMENTS, xml)?;
+        let id = self.pkg.relate(part, REL_MODERN_COMMENTS, &name);
+        // The slide says itself where its comments are.
+        let mut w = XmlWriter::document();
+        w.start("p:ext")
+            .attr("xmlns:p", ns::P)
+            .attr("uri", "{6950BFC3-D8DA-4A85-94F7-54DA5524770B}");
+        w.start("p188:commentRel")
+            .attr("xmlns:p188", NS_P188)
+            .attr("xmlns:r", ns::R)
+            .attr("r:id", id)
+            .end();
+        w.end();
+        let ext = kheru_ooxml::xml::parse(w.finish().as_bytes(), limits)?;
+        if slide.child(ns::P, "extLst").is_none() {
+            let prefix = slide.name.rsplit_once(':').map_or("", |(p, _)| p);
+            let colon = if prefix.is_empty() { "" } else { ":" };
+            let list = Element::new(&format!("{prefix}{colon}extLst"), ns::P);
+            slide.children.push(Node::Element(list));
+        }
+        if let Some(list) = slide.child_mut(ns::P, "extLst") {
+            list.children.push(Node::Element(ext));
+        }
+        self.pkg.put_xml(part, CT_SLIDE, slide.to_document())
+    }
+
+    /// The part that lists the people who wrote comments in the newer form.
+    fn people_part(&self) -> Option<String> {
+        let presentation = self
+            .pkg
+            .targets_by_type(ROOT, ns::rel::OFFICE_DOCUMENT)
+            .into_iter()
+            .next()?;
+        self.pkg
+            .targets_by_type(&presentation, REL_PEOPLE)
+            .into_iter()
+            .find(|n| self.pkg.get(n).is_some_and(|p| p.content_type == CT_PEOPLE))
+    }
+
+    fn read_people(&mut self) -> Result<(), Error> {
+        if self.people.read {
+            return Ok(());
+        }
+        self.people.read = true;
+        let Some(name) = self.people_part() else {
+            return Ok(());
+        };
+        let root = self.pkg.xml(&name, self.scene.limits)?;
+        for e in root.elements().filter(|e| e.local() == "author") {
+            if self.people.list.len() >= MAX_AUTHORS {
+                return Err(Error::Package(format!(
+                    "{name} names more than {MAX_AUTHORS} people"
+                )));
+            }
+            if let (Some(id), Some(name)) = (e.attr("id"), e.attr("name")) {
+                self.people.list.push(Person {
+                    id: id.to_owned(),
+                    name: name.to_owned(),
+                    initials: String::new(),
+                    known: true,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes the people who are new among those who wrote comments.
+    fn write_people(&mut self, presentation: &str) -> Result<(), Error> {
+        if self.people.list.iter().all(|p| p.known) {
+            return Ok(());
+        }
+        let limits = self.scene.limits;
+        let mut w = XmlWriter::document();
+        w.start("p188:authorLst").attr("xmlns:p188", NS_P188);
+        for p in self.people.list.iter().filter(|p| !p.known) {
+            w.start("p188:author")
+                .attr("xmlns:p188", NS_P188)
+                .attr("id", &p.id)
+                .attr("name", &p.name)
+                .attr("initials", &p.initials)
+                .attr("userId", &p.name)
+                .attr("providerId", "None")
+                .end();
+        }
+        let xml = w.finish();
+        if let Some(name) = self.people_part() {
+            let mut root = self.pkg.xml(&name, limits)?;
+            let added = kheru_ooxml::xml::parse(xml.as_bytes(), limits)?;
+            root.children.extend(added.children);
+            return self.pkg.put_xml(&name, CT_PEOPLE, root.to_document());
+        }
+        let name = if self.pkg.contains("/ppt/authors.xml") {
+            self.pkg.free_name("/ppt/authors", ".xml")
+        } else {
+            "/ppt/authors.xml".to_owned()
+        };
+        self.pkg.put_xml(&name, CT_PEOPLE, xml)?;
+        self.pkg.relate(presentation, REL_PEOPLE, &name);
+        Ok(())
+    }
+
     /// Writes the list of the people who wrote comments, if any comment
     /// was written: into the list the file has, or as a new part.
     fn comment_authors(&mut self, presentation: &str) -> Result<(), Error> {
+        self.write_people(presentation)?;
         if !self.authors.used {
             return Ok(());
         }
@@ -1732,6 +2023,8 @@ pub fn write(scene: &Scene, package: Option<Package>) -> Result<Vec<u8>, Error> 
         slide_parts: (0..scene.slides.len()).map(slide_name).collect(),
         fresh: true,
         authors: Authors::default(),
+        people: People::default(),
+        slide_ids: (0..scene.slides.len()).map(|i| 256 + i as u32).collect(),
         marks: Vec::new(),
         in_group: 0,
         formulas: false,
@@ -2306,6 +2599,8 @@ fn write_into(
         slide_parts,
         fresh: false,
         authors,
+        people: People::default(),
+        slide_ids: Vec::new(),
         marks: Vec::new(),
         in_group: 0,
         formulas: false,
@@ -2382,6 +2677,7 @@ fn write_into(
         ids.children.push(Node::Element(item));
         final_ids.push(id);
     }
+    wr.slide_ids.clone_from(&final_ids);
 
     // The lists stand at the start of the presentation in a fixed order:
     // masters, notes masters, handout masters, slides.

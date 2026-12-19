@@ -124,8 +124,8 @@ slides: a section starts where its first slide now stands.
   the numbers the other changes use.
 - `replace` exchanges text wherever it stands on the slide, also in tables,
   and keeps its format. Without `slide` it is done on every slide. A text
-  that is not found is reported. Speaker notes, the data of charts,
-  diagrams and the master are not searched.
+  that is not found is reported. Speaker notes, the data of charts
+  and the master are not searched.
 - `title`, `subtitle` and `body` fill the placeholders of the slide; `texts`
   fills any shape by the name PowerPoint shows in its selection pane. The
   new text takes the format of the text that was there.
@@ -133,7 +133,8 @@ slides: a section starts where its first slide now stands.
   place, size and frame; the picture is cut at the sides rather than
   distorted. Give `{"src": ..., "alt": ...}` to describe the new picture;
   the description of the old one does not stay.
-- `notes` replaces the speaker notes, `hidden` hides or shows the slide.
+- `notes` replaces the speaker notes, `hidden` hides or shows the slide,
+  `transition` changes how it appears and `still` takes its effects off.
 - `comments` adds comments to the slide; those it has stay.
 - `add` takes a slide as in a new presentation and lays it out with the
   layouts, colours and fonts of the file. `after` says behind which slide
@@ -144,7 +145,7 @@ slides: a section starts where its first slide now stands.
 - `copy` makes another slide out of one of the file, also one for every
   entry of a list.
 
-The text in diagrams of the file cannot be changed yet. Macros in the file
+Macros in the file
 are not carried over.
 
 ## Data

@@ -75,6 +75,9 @@ pub struct Builder<'a> {
     pub(crate) signer: Option<String>,
     pub(crate) signed: Option<String>,
     pub(crate) comments: usize,
+    /// Whether comments are written in the form PowerPoint writes since
+    /// 2021: that can say that a matter is settled.
+    pub newer_comments: bool,
     pub(crate) groups: usize,
     /// Lines that wait for the elements they join, and how deep in groups
     /// the element being laid out lies.
@@ -372,6 +375,13 @@ impl<'a> Builder<'a> {
                 .map(str::to_owned),
             signed: doc.info.date.as_deref().and_then(moment),
             comments: 0,
+            newer_comments: doc
+                .slides
+                .iter()
+                .chain(doc.changes.iter().filter_map(|c| c.add.as_deref()))
+                .flat_map(|s| &s.comments)
+                .chain(doc.changes.iter().flat_map(|c| &c.comments))
+                .any(|c| c.0.settled),
             groups: 0,
             pending: Vec::new(),
             group_depth: 0,
@@ -2348,6 +2358,18 @@ impl<'a> Builder<'a> {
             let Some(remark) = remark.filter(|_| whole) else {
                 continue;
             };
+            if self.newer_comments
+                && std::iter::once(&remark)
+                    .chain(&replies)
+                    .any(|r| r.date.is_none())
+            {
+                self.error(
+                    &at,
+                    "a comment in the form PowerPoint writes since 2021 says when it was written, and so do its answers",
+                    Some("give it a \"date\", or \"info\" one that holds for all"),
+                );
+                continue;
+            }
             let step = 20.0 * unplaced.min(20) as f64;
             if c.x.is_none() && c.y.is_none() {
                 unplaced += 1;
@@ -2364,7 +2386,9 @@ impl<'a> Builder<'a> {
             out.push(scene::Comment {
                 remark,
                 at: (inside(x, size.width), inside(y, size.height)),
+                placed: c.x.is_some() || c.y.is_some(),
                 replies,
+                settled: c.settled,
             });
         }
         out

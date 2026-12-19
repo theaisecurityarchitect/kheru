@@ -71,6 +71,8 @@ struct Frame {
 struct Source<'a> {
     part: &'a str,
     group_fill: Option<&'a GroupFill>,
+    /// Whether this is the drawing of a diagram: there is no other in it.
+    drawing: bool,
 }
 
 /// The fill a group gives, its frame, and where that lies.
@@ -399,6 +401,7 @@ impl<'d, 'a> Page<'d, 'a> {
         let source = Source {
             part,
             group_fill: None,
+            drawing: false,
         };
         for el in tree.elements() {
             if behind && placeholder(el).is_some() {
@@ -422,6 +425,7 @@ impl<'d, 'a> Page<'d, 'a> {
         let source = Source {
             part,
             group_fill: None,
+            drawing: false,
         };
         let frame = Frame {
             w,
@@ -1490,6 +1494,12 @@ impl<'d, 'a> Page<'d, 'a> {
                 return;
             }
         }
+        if let Some(ids) = data.elements().find(|e| e.local() == "relIds")
+            && !source.drawing
+            && self.diagram(ids, source, &frame, space)
+        {
+            return;
+        }
         // What a program left as a picture of its content.
         let mut picture = None;
         data.walk(&mut |e| {
@@ -1508,6 +1518,60 @@ impl<'d, 'a> Page<'d, 'a> {
             _ => "an object",
         };
         self.missing(&m, frame.w, frame.h, what);
+    }
+
+    /// A diagram (SmartArt), from the drawing the program that wrote the
+    /// file made of it last. Says whether there is one.
+    fn diagram(&mut self, ids: &Element, source: Source, frame: &Frame, space: Space2) -> bool {
+        let package = self.deck.package;
+        // What the diagram says names the drawing of it.
+        let drawing = ids
+            .attr_ns(ns::R, "dm")
+            .and_then(|id| package.target(source.part, id))
+            .and_then(|name| {
+                let data = self.deck.part(&name).ok()?;
+                self.deck.forget(&name);
+                let mut id = None;
+                data.walk(&mut |e| {
+                    if e.local() == "dataModelExt" {
+                        id = e.attr("relId").map(str::to_owned);
+                    }
+                });
+                package.target(source.part, &id?)
+            });
+        let Some(name) = drawing else { return false };
+        let Ok(part) = self.deck.part(&name) else {
+            return false;
+        };
+        self.deck.forget(&name);
+        let Some(tree) = part.elements().find(|e| e.local() == "spTree") else {
+            return false;
+        };
+        let inner = Space2 {
+            m: space
+                .m
+                .then_inner(frame.matrix())
+                .then_inner(Matrix::shift(-frame.x, -frame.y)),
+            scale: space.scale,
+            shift: (frame.x, frame.y),
+        };
+        let source = Source {
+            part: &name,
+            group_fill: None,
+            drawing: true,
+        };
+        for shape in tree.elements() {
+            let mut shape = shape.clone();
+            on_slide(&mut shape, 0);
+            // The text may have a room of its own.
+            if let Some(text) = text_apart(&mut shape) {
+                self.shape(&shape, source, inner, 1);
+                self.shape(&text, source, inner, 1);
+            } else {
+                self.shape(&shape, source, inner, 1);
+            }
+        }
+        true
     }
 
     /// A box in place of what is not drawn.
@@ -1903,6 +1967,7 @@ impl<'d, 'a> Page<'d, 'a> {
         let source = Source {
             part,
             group_fill: None,
+            drawing: false,
         };
         self.fill(o, m, fill, frame, source);
     }
@@ -1911,6 +1976,7 @@ impl<'d, 'a> Page<'d, 'a> {
         let source = Source {
             part: "",
             group_fill: None,
+            drawing: false,
         };
         if let Some(c) = self.canvas.cover(o, m, Some(&line.pen)) {
             self.cover(&c, m, &line.fill, Frame::default(), source);
@@ -2047,6 +2113,55 @@ fn of_level<'e>(list: &[&'e Element], level: usize) -> Vec<&'e Element> {
         .collect()
 }
 
+/// Makes elements of the drawing of a diagram the same as those of a slide:
+/// they differ only in their namespace.
+fn on_slide(e: &mut Element, depth: usize) {
+    if e.ns.as_ref() == DRAWN {
+        e.ns = ns::P.into();
+    }
+    if depth < 100 {
+        for child in e.elements_mut() {
+            on_slide(child, depth + 1);
+        }
+    }
+}
+
+/// The text of a shape of a diagram, if it has a place of its own.
+fn text_apart(shape: &mut Element) -> Option<Element> {
+    let place = shape.child(ns::P, "txXfrm")?.clone();
+    let same = |n: &str, a: &str| {
+        let of = |x: &Element| x.child(ns::A, n).and_then(|e| length(e, a));
+        shape
+            .path(ns::P, &["spPr"])
+            .and_then(|p| p.child(ns::A, "xfrm"))
+            .is_some_and(|x| of(x) == of(&place))
+    };
+    if same("off", "x") && same("off", "y") && same("ext", "cx") && same("ext", "cy") {
+        return None;
+    }
+    let mut text = shape.clone();
+    shape
+        .children
+        .retain(|n| !matches!(n, kheru_ooxml::xml::Node::Element(e) if e.is(ns::P, "txBody")));
+    let mut xfrm = place;
+    xfrm.ns = ns::A.into();
+    xfrm.name = "a:xfrm".into();
+    let mut props = Element::new("p:spPr", ns::P);
+    props.children = vec![
+        kheru_ooxml::xml::Node::Element(xfrm),
+        kheru_ooxml::xml::Node::Element(Element::new("a:noFill", ns::A)),
+    ];
+    let mut line = Element::new("a:ln", ns::A);
+    line.children
+        .push(kheru_ooxml::xml::Node::Element(Element::new(
+            "a:noFill",
+            ns::A,
+        )));
+    props.children.push(kheru_ooxml::xml::Node::Element(line));
+    *text.child_mut(ns::P, "spPr")? = props;
+    Some(text)
+}
+
 /// A place, a direction and a length.
 type Tip = ((f64, f64), (f64, f64), f64);
 
@@ -2173,6 +2288,9 @@ fn numeral(n: u32, scheme: &str) -> String {
 
 /// The style PowerPoint gives new tables; files name it without holding it.
 static MEDIUM_2: std::sync::OnceLock<Option<Element>> = std::sync::OnceLock::new();
+/// The namespace of the drawings of diagrams.
+const DRAWN: &str = "http://schemas.microsoft.com/office/drawing/2008/diagram";
+
 static GRID: std::sync::OnceLock<Option<Element>> = std::sync::OnceLock::new();
 
 /// The line PowerPoint draws around the cells of a table without a style.

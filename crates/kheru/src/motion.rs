@@ -29,7 +29,7 @@ pub const MAX_REPEAT: u32 = 1000;
 pub const MAX_PATH: usize = 500;
 
 const NS_MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
-const NS_P14: &str = "http://schemas.microsoft.com/office/powerpoint/2010/main";
+pub(crate) const NS_P14: &str = "http://schemas.microsoft.com/office/powerpoint/2010/main";
 const NS_P159: &str = "http://schemas.microsoft.com/office/powerpoint/2015/09/main";
 
 words! {

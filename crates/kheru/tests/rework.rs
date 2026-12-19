@@ -711,3 +711,132 @@ fn a_table_with_one_row_grows_without_lines_it_had_not() {
     // Below the header and above the total, and nowhere else.
     assert_eq!(lines, [true, false, false, true, false]);
 }
+
+/// The base file with a small diagram (SmartArt) on its second slide, as
+/// PowerPoint keeps one: what it says, how it is laid out, and the drawing.
+fn with_diagram() -> Vec<u8> {
+    const MS: &str = "http://schemas.microsoft.com/office/2007/relationships/diagramDrawing";
+    let rel = |n: &str| {
+        format!("http://schemas.openxmlformats.org/officeDocument/2006/relationships/{n}")
+    };
+    let names = r#"xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main""#;
+    let text_of = |t: &str| {
+        format!(
+            "<a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang=\"en-US\"/><a:t>{t}</a:t></a:r></a:p>"
+        )
+    };
+    let mut pkg = Package::read(&base(), &kheru_ooxml::Limits::default()).unwrap();
+    let slide = slides(&pkg)[1].clone();
+    let drawing = pkg.relate(&slide, MS, "/ppt/diagrams/drawing1.xml");
+    let data = format!(
+        r#"<dgm:dataModel {names}><dgm:ptLst><dgm:pt modelId="{{00000000-0000-0000-0000-000000000001}}" type="doc"><dgm:prSet loTypeId="urn:microsoft.com/office/officeart/2005/8/layout/default" loCatId="list" qsTypeId="urn:microsoft.com/office/officeart/2005/8/quickstyle/simple1" qsCatId="simple" csTypeId="urn:microsoft.com/office/officeart/2005/8/colors/accent1_2" csCatId="accent1"/><dgm:spPr/><dgm:t><a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr lang="en-US"/></a:p></dgm:t></dgm:pt><dgm:pt modelId="{{00000000-0000-0000-0000-000000000002}}"><dgm:prSet/><dgm:spPr/><dgm:t>{}</dgm:t></dgm:pt><dgm:pt modelId="{{00000000-0000-0000-0000-000000000003}}"><dgm:prSet/><dgm:spPr/><dgm:t>{}</dgm:t></dgm:pt></dgm:ptLst><dgm:cxnLst><dgm:cxn modelId="{{00000000-0000-0000-0000-000000000004}}" srcId="{{00000000-0000-0000-0000-000000000001}}" destId="{{00000000-0000-0000-0000-000000000002}}" srcOrd="0" destOrd="0"/><dgm:cxn modelId="{{00000000-0000-0000-0000-000000000005}}" srcId="{{00000000-0000-0000-0000-000000000001}}" destId="{{00000000-0000-0000-0000-000000000003}}" srcOrd="1" destOrd="0"/></dgm:cxnLst><dgm:bg/><dgm:whole/><dgm:extLst><a:ext uri="http://schemas.microsoft.com/office/drawing/2008/diagram"><dsp:dataModelExt xmlns:dsp="http://schemas.microsoft.com/office/drawing/2008/diagram" relId="{drawing}" minVer="http://schemas.openxmlformats.org/drawingml/2006/diagram"/></a:ext></dgm:extLst></dgm:dataModel>"#,
+        text_of("Plan for {{r.name}}"),
+        text_of("Build")
+    );
+    let shape = |x: u32, id: u32, t: &str| {
+        format!(
+            r#"<dsp:sp modelId="{{00000000-0000-0000-0000-00000000001{id}}}"><dsp:nvSpPr><dsp:cNvPr id="0" name=""/><dsp:cNvSpPr/></dsp:nvSpPr><dsp:spPr><a:xfrm><a:off x="{x}" y="0"/><a:ext cx="1800000" cy="900000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:schemeClr val="accent1"/></a:solidFill></dsp:spPr><dsp:style><a:lnRef idx="2"><a:schemeClr val="lt1"/></a:lnRef><a:fillRef idx="1"><a:schemeClr val="accent1"/></a:fillRef><a:effectRef idx="0"><a:schemeClr val="accent1"/></a:effectRef><a:fontRef idx="minor"><a:schemeClr val="lt1"/></a:fontRef></dsp:style><dsp:txBody>{}</dsp:txBody><dsp:txXfrm><a:off x="{x}" y="0"/><a:ext cx="1800000" cy="900000"/></dsp:txXfrm></dsp:sp>"#,
+            text_of(t)
+        )
+    };
+    let drawn = format!(
+        r#"<dsp:drawing xmlns:dsp="http://schemas.microsoft.com/office/drawing/2008/diagram" {names}><dsp:spTree><dsp:nvGrpSpPr><dsp:cNvPr id="0" name=""/><dsp:cNvGrpSpPr/></dsp:nvGrpSpPr><dsp:grpSpPr/>{}{}</dsp:spTree></dsp:drawing>"#,
+        shape(0, 1, "Plan for {{r.name}}"),
+        shape(2_000_000, 2, "Build")
+    );
+    let uri = "urn:microsoft.com/office/officeart/2005/8";
+    let layout = format!(
+        r#"<dgm:layoutDef {names} uniqueId="{uri}/layout/default"><dgm:title val=""/><dgm:desc val=""/><dgm:catLst><dgm:cat type="list" pri="400"/></dgm:catLst><dgm:layoutNode name="diagram"><dgm:varLst><dgm:dir/><dgm:resizeHandles val="exact"/></dgm:varLst><dgm:alg type="snake"/><dgm:shape><dgm:adjLst/></dgm:shape><dgm:presOf/><dgm:constrLst/><dgm:ruleLst/><dgm:forEach name="Name0" axis="ch" ptType="node"><dgm:layoutNode name="node"><dgm:varLst><dgm:bulletEnabled val="1"/></dgm:varLst><dgm:alg type="tx"/><dgm:shape type="rect"><dgm:adjLst/></dgm:shape><dgm:presOf axis="desOrSelf" ptType="node"/><dgm:constrLst/><dgm:ruleLst/></dgm:layoutNode></dgm:forEach></dgm:layoutNode></dgm:layoutDef>"#
+    );
+    let style = format!(
+        r#"<dgm:styleDef {names} uniqueId="{uri}/quickstyle/simple1"><dgm:title val=""/><dgm:desc val=""/><dgm:catLst><dgm:cat type="simple" pri="10100"/></dgm:catLst></dgm:styleDef>"#
+    );
+    let colors = format!(
+        r#"<dgm:colorsDef {names} uniqueId="{uri}/colors/accent1_2"><dgm:title val=""/><dgm:desc val=""/><dgm:catLst><dgm:cat type="accent1" pri="11200"/></dgm:catLst></dgm:colorsDef>"#
+    );
+    let mut ids = Vec::new();
+    for (name, kind, xml) in [
+        ("Data", "diagramData", data),
+        ("Layout", "diagramLayout", layout),
+        ("QuickStyle", "diagramStyle", style),
+        ("Colors", "diagramColors", colors),
+    ] {
+        let part = format!("/ppt/diagrams/{}1.xml", name.to_lowercase());
+        let ct = format!("application/vnd.openxmlformats-officedocument.drawingml.{kind}+xml");
+        pkg.put_xml(&part, &ct, xml).unwrap();
+        ids.push(pkg.relate(&slide, &rel(&format!("diagram{name}")), &part));
+    }
+    let ct = "application/vnd.ms-office.drawingml.diagramDrawing+xml";
+    pkg.put_xml("/ppt/diagrams/drawing1.xml", ct, drawn)
+        .unwrap();
+    let frame = format!(
+        r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="99" name="Steps" descr="Two steps"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="1500000" y="5000000"/><a:ext cx="4000000" cy="900000"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/diagram"><dgm:relIds xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram" r:dm="{}" r:lo="{}" r:qs="{}" r:cs="{}"/></a:graphicData></a:graphic></p:graphicFrame></p:spTree>"#,
+        ids[0], ids[1], ids[2], ids[3]
+    );
+    let kind = pkg.get(&slide).unwrap().content_type.clone();
+    let xml = text(&pkg, &slide).replace("</p:spTree>", &frame);
+    pkg.put_xml(&slide, &kind, xml).unwrap();
+    pkg.write().unwrap()
+}
+
+#[test]
+fn the_text_of_diagrams_is_replaced_and_filled() {
+    let change = json!({"kheru": 1, "edit": "file.pptx",
+    "data": {"r": {"name": "Berlin"}},
+    "changes": [
+        {"slide": 2, "copy": true, "fill": true, "replace": {"Build": "Bauen"}},
+        {"slide": 2, "replace": {"Build": "Ship"}}
+    ]});
+    let (pkg, said) = run(with_diagram(), &change).unwrap_or_else(|p| panic!("{p:?}"));
+    assert!(said.is_empty(), "{said:?}");
+    let all = slides(&pkg);
+    let parts = |slide: &str| {
+        ["Data", "Drawing"].map(|n| {
+            let rels = pkg.rels(slide).unwrap();
+            let rel = rels
+                .iter()
+                .find(|r| r.rel_type.ends_with(&format!("diagram{n}")))
+                .unwrap();
+            text(&pkg, &pkg.target(slide, &rel.id).unwrap())
+        })
+    };
+    for xml in parts(&all[1]) {
+        assert!(xml.contains("Plan for {{r.name}}") && xml.contains(">Ship<"));
+    }
+    for xml in parts(&all[2]) {
+        assert!(xml.contains("Plan for Berlin") && xml.contains(">Bauen<"));
+    }
+    // The drawing of it is drawn, not a grey box.
+    let drawn = kheru_view::draw(
+        &pkg.write().unwrap(),
+        &kheru_view::Options::default(),
+        &kheru_view::Limits::default(),
+    )
+    .unwrap();
+    let notes: Vec<&String> = drawn.iter().flat_map(|p| &p.notes).collect();
+    assert!(notes.is_empty(), "{notes:?}");
+    if let Ok(dir) = std::env::var("KHERU_KEEP") {
+        std::fs::write(format!("{dir}/art.pptx"), pkg.write().unwrap()).unwrap();
+    }
+}
+
+#[test]
+fn slides_that_stay_appear_in_another_way() {
+    let base = r#"{"kheru": 1, "transition": "push", "slides": [
+        {"title": "A", "bullets": ["x", "y"], "build": "fade"}, {"title": "B"}, {"title": "C"}]}"#;
+    let file = render(base.as_bytes(), &Assets::new(), &Limits::default())
+        .unwrap()
+        .pptx;
+    let change = json!([{"transition": {"kind": "morph", "duration": 2}},
+        {"slide": 1, "still": true}, {"slide": 2, "transition": "none"}]);
+    let (pkg, _) = run(file.clone(), &doc(change)).unwrap_or_else(|p| panic!("{p:?}"));
+    let all: Vec<String> = slides(&pkg).iter().map(|s| text(&pkg, s)).collect();
+    assert!(all[0].contains("morph") && !all[0].contains("p:push"));
+    assert!(!all[0].contains("p:timing"));
+    assert!(!all[1].contains("transition"), "{}", all[1]);
+    assert!(all[2].contains("morph") && all[2].contains("2000"));
+    let wrong = json!([{"transition": {"kind": "gallery", "from": "top"}}]);
+    let problems = run(file, &doc(wrong)).unwrap_err();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].path, "/changes/0/transition/from");
+}

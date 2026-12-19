@@ -525,8 +525,12 @@ pub struct Comment {
     pub remark: Remark,
     /// Where its mark sits, in points from the top left of the slide.
     pub at: (f64, f64),
+    /// Whether the author chose the place.
+    pub placed: bool,
     /// The answers.
     pub replies: Vec<Remark>,
+    /// Whether the matter is settled.
+    pub settled: bool,
 }
 
 /// A slide, laid out.

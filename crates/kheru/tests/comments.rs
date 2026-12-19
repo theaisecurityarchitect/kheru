@@ -352,36 +352,74 @@ fn a_number_is_not_given_twice_when_the_list_of_authors_is_behind() {
     );
 }
 
+/// The comments of a slide in the form PowerPoint writes since 2021.
+fn newer(pkg: &kheru_ooxml::opc::Package, slide: &str) -> Vec<String> {
+    let rel = "http://schemas.microsoft.com/office/2018/10/relationships/comments";
+    pkg.targets_by_type(slide, rel)
+        .iter()
+        .map(|n| text(pkg, n))
+        .collect()
+}
+
+const NEWER: &str = r#"{"kheru": 1, "info": {"author": "Ada Lovelace", "date": "2026-12-18"}, "slides": [
+  {"title": "Plan", "comments": [
+     {"comment": "Done & dusted.\nReally.", "settled": true, "replies": [{"comment": "Yes", "author": "Grace Hopper"}]},
+     {"comment": "Open", "author": "Grace Hopper", "x": 100, "y": 50}]},
+  {"title": "Second", "comments": ["On two"]}
+]}"#;
+
 #[test]
-fn newer_comments_in_a_file_are_not_added_to() {
-    let deck = make(DECK, &Assets::new()).pptx;
-    let mut pkg = sound(&deck);
-    pkg.put_xml(
-        "/ppt/comments/modernComment_100_0.xml",
-        "application/vnd.ms-powerpoint.comments+xml",
-        r#"<p188:cmLst xmlns:p188="http://schemas.microsoft.com/office/powerpoint/2018/8/main"/>"#
-            .to_owned(),
-    )
-    .unwrap();
-    pkg.relate(
-        "/ppt/slides/slide2.xml",
-        "http://schemas.microsoft.com/office/2018/10/relationships/comments",
-        "/ppt/comments/modernComment_100_0.xml",
-    );
+fn settled_comments_are_written_in_the_newer_form() {
+    let out = make(NEWER, &Assets::new());
+    let pkg = sound(&out.pptx);
+    assert!(comments(&pkg, "/ppt/slides/slide1.xml").is_none());
+    let one = newer(&pkg, "/ppt/slides/slide1.xml").concat();
+    assert!(one.contains("status=\"resolved\"") && one.matches("status=").count() == 1);
+    assert!(one.contains("<a:t>Done &amp; dusted.</a:t>") && one.contains("<a:t>Really.</a:t>"));
+    assert!(one.contains("sldId=\"256\"") && one.contains("<p188:pos x=\"1270000\""));
+    assert!(newer(&pkg, "/ppt/slides/slide2.xml")[0].contains("sldId=\"257\""));
+    assert!(text(&pkg, "/ppt/slides/slide1.xml").contains("commentRel"));
+    let people = text(&pkg, "/ppt/authors.xml");
+    assert_eq!(people.matches("<p188:author ").count(), 2);
+    // Every number is given once.
+    let ids: Vec<&str> = one
+        .split(" id=\"")
+        .skip(1)
+        .map(|s| s.split('"').next().unwrap())
+        .collect();
+    assert_eq!(ids.len(), 3);
+    assert!(ids[0] != ids[1] && ids[1] != ids[2] && ids[0] != ids[2]);
+    assert_eq!(out.pptx, make(NEWER, &Assets::new()).pptx);
+}
+
+#[test]
+fn comments_are_added_in_the_form_the_file_has() {
     let mut assets = Assets::new();
-    assets.insert("deck.pptx".into(), pkg.write().unwrap());
+    assets.insert("deck.pptx".into(), make(NEWER, &Assets::new()).pptx);
+    let json = r#"{"kheru": 1, "edit": "deck.pptx", "info": {"date": "2026-12-19"}, "changes": [
+        {"slide": 1, "comments": [{"comment": "More", "author": "Ada Lovelace"}]},
+        {"slide": 2, "copy": true, "comments": [{"comment": "Copy", "author": "Alan Turing"}]}]}"#;
+    let pkg = sound(&make(json, &assets).pptx);
+    let one = newer(&pkg, "/ppt/slides/slide1.xml");
+    assert_eq!(one.len(), 1);
+    assert!(one[0].contains(">More<") && one[0].contains(">Open<"));
+    let copy = pkg
+        .names()
+        .filter(|n| n.starts_with("/ppt/slides/slide"))
+        .find(|n| newer(&pkg, n).concat().contains(">Copy<"))
+        .unwrap();
+    assert_eq!(text(&pkg, copy).matches("commentRel ").count(), 1);
+    let people = text(&pkg, "/ppt/authors.xml");
+    assert_eq!(people.matches("name=\"Ada Lovelace\"").count(), 1);
+    assert!(people.contains("Alan Turing"));
+    // Without a date it is an error: there is no clock to ask.
     let json =
         r#"{"kheru": 1, "edit": "deck.pptx", "changes": [{"slide": 2, "comments": ["More"]}]}"#;
     let p = problems(json, &assets);
-    assert_eq!(p[0].path, "/changes/0/comments");
-    // Nor to another slide of such a file: a file holds one kind.
-    let json =
-        r#"{"kheru": 1, "edit": "deck.pptx", "changes": [{"slide": 1, "comments": ["More"]}]}"#;
+    assert_eq!(p[0].path, "/changes/0/comments/0");
+    // A file in the older form cannot say that a matter is settled.
+    assets.insert("old.pptx".into(), make(DECK, &Assets::new()).pptx);
+    let json = r#"{"kheru": 1, "edit": "old.pptx", "changes": [{"slide": 2, "comments": [{"comment": "a", "settled": true}]}]}"#;
     let p = problems(json, &assets);
-    assert_eq!(p[0].path, "/changes/0/comments");
-    assert!(p[0].message.contains("since 2021"), "{p:?}");
-    // The file itself is taken, and its newer comments stay.
-    let json = r#"{"kheru": 1, "edit": "deck.pptx", "changes": [{"slide": 1, "title": "Other"}]}"#;
-    let pkg = sound(&make(json, &assets).pptx);
-    assert!(pkg.contains("/ppt/comments/modernComment_100_0.xml"));
+    assert!(p[0].message.contains("older form"), "{p:?}");
 }
