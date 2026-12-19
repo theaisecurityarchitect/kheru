@@ -335,6 +335,31 @@ fn a_diagram_can_be_turned_and_a_table_says_it_cannot() {
     );
 }
 
+/// A line that holds on to a mirrored picture holds on to the side it meets.
+#[test]
+fn lines_hold_on_to_the_right_side_of_a_mirrored_picture() {
+    let ridge = include_bytes!("../../../examples/ridge.jpg");
+    let mut mirrored = ridge[..2].to_vec();
+    mirrored.extend_from_slice(
+        b"\xFF\xE1\x00\x22Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x02\0\0\0\0\0\0\0",
+    );
+    mirrored.extend_from_slice(&ridge[2..]);
+    let end = |data: &[u8]| {
+        let source = format!(
+            "flowchart LR\n  A --> B@{{ img: \"data:image/jpeg;base64,{}\", w: 80 }}",
+            encoded(data)
+        );
+        let doc = serde_json::json!({"kheru": 1, "slides": [{"title": "P", "diagram": source}]});
+        let slide = make(&doc).1.remove(0);
+        let at = slide.find("<a:endCxn").expect("an attached line");
+        let tag = &slide[at..at + slide[at..].find("/>").unwrap()];
+        tag[tag.find("idx=").unwrap()..].to_owned()
+    };
+    // The points of a rectangle count from the top to the left.
+    assert_eq!(end(ridge), "idx=\"1\"");
+    assert_eq!(end(&mirrored), "idx=\"3\"");
+}
+
 #[test]
 fn pictures_in_a_diagram_are_shown_the_right_way_up() {
     use kheru_ooxml::image::solid_png;

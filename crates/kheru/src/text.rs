@@ -58,6 +58,8 @@ pub struct CharStyle {
     pub italic: bool,
     /// The colour.
     pub color: Color,
+    /// Whether the author chose the colour.
+    pub chosen: bool,
     /// The colour of the outline a template gives its letters, if any.
     pub outline: Option<Color>,
     /// Underlined.
@@ -944,6 +946,7 @@ mod tests {
                 bold: false,
                 italic: false,
                 color: Color::scheme(SchemeColor::Tx1),
+                chosen: false,
                 outline: None,
                 underline: false,
                 strike: false,

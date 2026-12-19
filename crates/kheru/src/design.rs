@@ -40,6 +40,9 @@ pub struct PhDef {
     pub anchor: VAlign,
     /// The space inside: left, top, right, bottom.
     pub insets: [f64; 4],
+    /// What a template fills it with. A pattern stands for all that cannot
+    /// be told by a colour.
+    pub fill: Option<Fill>,
 }
 
 impl PhDef {
@@ -265,6 +268,7 @@ fn chars(font: FontRef, size: f64, bold: bool, color: Color) -> CharStyle {
         size,
         bold,
         italic: false,
+        chosen: false,
         outline: None,
         color,
         underline: false,
@@ -398,6 +402,7 @@ fn ph(
         levels,
         anchor,
         insets: [0.0; 4],
+        fill: None,
     }
 }
 

@@ -166,6 +166,54 @@ fn recolor(text: &mut Text, color: Color) {
     }
 }
 
+/// Whether the usual text cannot be read on a background, but text in the
+/// colour of the usual background can.
+fn asks_to_turn(design: &Design, background: Option<&Fill>) -> bool {
+    let [text, paper] = [SchemeColor::Tx1, SchemeColor::Bg1].map(|c| design.slot(c));
+    let asks = |c: &Color| {
+        let on = design.rgb_over(c, paper);
+        contrast(on, text) < 3.0 && contrast(on, paper) >= 4.5
+    };
+    match background {
+        Some(Fill::Solid(c)) => asks(c),
+        Some(Fill::Gradient(g)) => g.stops.iter().all(|s| asks(&s.1)),
+        _ => false,
+    }
+}
+
+/// A colour of one design as the other one, whose colours have changed
+/// places, names it.
+fn same_color(from: &Design, to: &Design, color: Color) -> Color {
+    use kheru_ooxml::color::ColorBase::Scheme;
+    let Scheme(slot) = color.base else {
+        return color;
+    };
+    let wanted = from.slot(slot);
+    let slots = [
+        slot,
+        SchemeColor::Bg1,
+        SchemeColor::Tx1,
+        SchemeColor::Bg2,
+        SchemeColor::Tx2,
+    ]
+    .into_iter()
+    .chain((1..=6).map(SchemeColor::Accent));
+    let same = slots.into_iter().find(|s| to.slot(*s) == wanted);
+    same.map_or_else(
+        || {
+            let [r, g, b] = from.rgb(&color);
+            Color {
+                alpha: color.alpha,
+                ..Color::rgb(r, g, b)
+            }
+        },
+        |s| Color {
+            base: Scheme(s),
+            ..color
+        },
+    )
+}
+
 /// How strongly a picture behind a slide is covered where its text stands.
 const SHADE: f64 = 0.84;
 
@@ -751,6 +799,7 @@ impl<'a> Builder<'a> {
         }
         if let Some(c) = style.color {
             chars.color = c.0;
+            chars.chosen = true;
         }
         if let Some(u) = style.underline {
             chars.underline = u;
@@ -2938,8 +2987,11 @@ impl<'a> Builder<'a> {
         // A slide may be dark among light ones. A layout with a colour of its
         // own, such as a section, keeps it.
         let usual = design.of_layout(layout);
+        let given = slide.background.as_ref().map(fill_of);
         let wants = match slide.tone {
-            crate::model::Tone::Auto => usual.dark,
+            // A background on which the usual text cannot be read asks for
+            // the other one.
+            crate::model::Tone::Auto => usual.dark != asks_to_turn(usual, given.as_ref()),
             crate::model::Tone::Light => false,
             crate::model::Tone::Dark => true,
         };
@@ -2960,6 +3012,23 @@ impl<'a> Builder<'a> {
             );
         }
         let design = design.of_slide(layout, turned);
+        // The colour given stays the same when the colours turn around.
+        let given = match given {
+            Some(mut fill) if turned => {
+                match &mut fill {
+                    Fill::Solid(c) => *c = same_color(usual, design, *c),
+                    Fill::Gradient(g) => {
+                        for stop in &mut g.stops {
+                            stop.1 = same_color(usual, design, stop.1);
+                        }
+                    }
+                    _ => {}
+                }
+                Some(fill)
+            }
+            other => other,
+        };
+        let background = given.clone();
         self.design = design;
         let def: &LayoutDef = &design.layouts[layout];
         let ink = def.ink;
@@ -2971,8 +3040,14 @@ impl<'a> Builder<'a> {
         // Where a picture fills the slide, the panel of the title slide
         // would only hide it, and a logo under the veil would be a pale one.
         let hides = photo && (shade > 0.0 || def.part.is_none() && kind == Layout::Title);
-        let given = match slide.background.as_ref().map(fill_of) {
-            Some(Fill::Solid(c)) => Some(c),
+        let given = match &given {
+            Some(Fill::Solid(c)) => Some(*c),
+            // Of a gradient the place where the text reads worst.
+            Some(Fill::Gradient(g)) => {
+                let on = |c: &Color| contrast(design.rgb(c), design.rgb(&ink));
+                let stops = g.stops.iter().map(|s| s.1);
+                stops.min_by(|a, b| on(a).total_cmp(&on(b)))
+            }
             _ => None,
         };
         if slide.tone != crate::model::Tone::Auto
@@ -3784,11 +3859,8 @@ impl<'a> Builder<'a> {
         let notes = self.notes_text(&slide.notes, &format!("{path}/notes"));
         let comments = self.comments_of(&slide.comments, 0, &format!("{path}/comments"));
 
-        let background = slide
-            .background
-            .as_ref()
-            .map(fill_of)
-            .or_else(|| turned.then(|| Fill::Solid(design.background(layout))));
+        let background =
+            background.or_else(|| turned.then(|| Fill::Solid(design.background(layout))));
         let background_picture = slide.background_picture.as_ref().and_then(|b| {
             let mut at = format!("{path}/background_picture");
             if !b.1 {

@@ -201,7 +201,7 @@ impl Pixels {
     /// The colours of so many parts across and down, on white: of each the
     /// mean of what is darker than its middle, and of what is lighter. A fine
     /// pattern would be a plain grey otherwise.
-    pub fn parts(&self, across: usize, down: usize) -> Option<Vec<[[u8; 3]; 2]>> {
+    pub fn parts(&self, across: usize, down: usize) -> Option<Vec<crate::Shade>> {
         if across == 0 || down == 0 || self.width == 0 || self.height == 0 {
             return None;
         }
@@ -238,7 +238,11 @@ impl Pixels {
                 let [dark, bright] = sums
                     .map(|(sum, n)| (n > 0).then(|| sum.map(|s| (s / n.max(1)).min(255) as u8)));
                 let one = dark.or(bright).unwrap_or([255; 3]);
-                out.push([dark.unwrap_or(one), bright.unwrap_or(one)]);
+                out.push(crate::Shade {
+                    dark: dark.unwrap_or(one),
+                    light: bright.unwrap_or(one),
+                    lighter: (sums[1].1 * 100 / u64::max(count, 1)) as u8,
+                });
             }
         }
         Some(out)

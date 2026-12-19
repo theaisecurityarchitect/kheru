@@ -35,6 +35,10 @@ pub struct Deck<'a> {
     table_styles: Option<Element>,
     parts: std::cell::RefCell<HashMap<String, Rc<Element>>>,
     pictures: std::cell::RefCell<Pictures>,
+    /// The mean colours of pictures that fill letters, and how many pixels
+    /// may still be looked at for them.
+    letters: std::cell::RefCell<HashMap<String, Option<[u8; 3]>>>,
+    letter_pixels: std::cell::Cell<u64>,
     pub deadline: std::cell::Cell<Instant>,
 }
 
@@ -166,6 +170,8 @@ impl<'a> Deck<'a> {
             table_styles,
             parts: Default::default(),
             pictures: Default::default(),
+            letters: Default::default(),
+            letter_pixels: std::cell::Cell::new(crate::MAX_LETTER_PIXELS),
             deadline: std::cell::Cell::new(Instant::now() + limits.max_time),
         })
     }
@@ -175,15 +181,39 @@ impl<'a> Deck<'a> {
         if let Some(p) = self.parts.borrow().get(name) {
             return Ok(p.clone());
         }
-        let read = self
+        let mut read = self
             .package
             .xml(name, &self.limits.package)
             .map_err(|e| format!("{name}: {e}"))?;
+        // Letters are drawn in one colour. Only here it is known whose ids
+        // the pictures have.
+        crate::plain_letters(&mut read, &mut |id| {
+            let picture = self.package.target(name, id)?;
+            if let Some(known) = self.letters.borrow().get(&picture) {
+                return *known;
+            }
+            let color = self.letter_color(&picture);
+            self.letters.borrow_mut().insert(picture, color);
+            color
+        });
         let read = Rc::new(read);
         self.parts
             .borrow_mut()
             .insert(name.to_owned(), read.clone());
         Ok(read)
+    }
+
+    /// The mean colour of a picture that fills letters.
+    fn letter_color(&self, name: &str) -> Option<[u8; 3]> {
+        let data = &self.package.get(name)?.data;
+        let info = kheru_ooxml::image::sniff(data, u32::MAX, &self.limits.package).ok()?;
+        let pixels = u64::from(info.width) * u64::from(info.height);
+        let left = self.letter_pixels.get().checked_sub(pixels)?;
+        if Instant::now() >= self.deadline.get() {
+            return None;
+        }
+        self.letter_pixels.set(left);
+        crate::mean(data, &info)
     }
 
     /// Forgets the parts of a slide that is drawn.

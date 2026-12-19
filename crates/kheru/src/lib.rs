@@ -688,6 +688,7 @@ fn lay_out_raw(
                 .or_insert_with(|| check::Photo::of(&media[i]))
         });
         let photo = photo.map(|p| &*p);
+        let back = back.as_ref();
         check::lift(design, slide, (back, photo));
         check::slide(design, slide, (back, photo), &mut warnings);
     }

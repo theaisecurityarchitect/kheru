@@ -120,19 +120,25 @@ contrast of the text with what is really behind it, picture and veil, is
 checked as on any other slide, at the darkest and the lightest places. A
 picture that Kheru cannot look into, such as an SVG or one of more than 40
 million points, counts as black and white everywhere. The logo and other
-decoration of a template do not show on such a slide, as they would lie
-under the veil; with `"shade": 0` they stay. Footer and slide number do not show on such a
-slide unless it says `"footer": true`, and a title slide goes without its
-coloured panel.
+decoration of a template do not show on such a slide, as they would lie under
+the veil; with `"shade": 0` they stay. Footer and slide number do not show on
+such a slide unless it says `"footer": true`, and a title slide goes without
+its coloured panel.
 
 `tone` makes a slide dark in a light presentation, or light in a dark one.
 Text and background, cards and lines change places with each other, the way
-PowerPoint does it: the colours stay colours of the theme. If the first
-accent colour is hard to see on the new background, another one of the theme
-takes its place. Text whose colour a template has fixed, or filled with a
-picture, gets the colour of text or background where it could not be read
-any more. Photographs mostly look better behind a dark slide. Layouts
-with a colour of their own, such as sections, stay as they are.
+PowerPoint does it: the colours stay colours of the theme. If the first accent
+colour is hard to see on the new background, another one of the theme takes
+its place. Without a `tone`, a `background` on which the usual text cannot be
+read but the other can turns the slide as well. Photographs mostly look better
+behind a dark slide. Layouts with a colour of their own, such as sections,
+stay as they are.
+
+Where a `tone`, a `background` or a `background_picture` would still leave
+words of the layout unreadable, they get the colour of text or background if
+that helps, word by word: titles and lists, also those whose colour a template
+has fixed or filled with a picture. A colour you give yourself stays, with a
+warning if it is hard to read.
 
 A photo straight from a telephone is often stored on its side, with a note
 how to turn it. PowerPoint does not heed that note, so Kheru turns such a

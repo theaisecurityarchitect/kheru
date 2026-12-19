@@ -349,3 +349,84 @@ fn text_across_a_gradient_is_checked_where_it_is_worst() {
     assert!(!of(0.0, "3%") && of(0.0, "85%"));
     assert!(of(180.0, "3%") && !of(180.0, "85%"));
 }
+
+/// The colour of the run with this text, if it has one of its own.
+fn color_of<'a>(xml: &'a str, text: &str) -> Option<&'a str> {
+    let end = xml
+        .find(&format!("<a:t>{text}</a:t>"))
+        .unwrap_or_else(|| panic!("no {text} in {xml}"));
+    let run = &xml[xml[..end].rfind("<a:r>").unwrap()..end];
+    let from = run.find("Clr val=\"")? + 9;
+    Some(&run[from..from + run[from..].find('"').unwrap()])
+}
+
+#[test]
+fn a_gradient_is_looked_at_where_the_text_is() {
+    let of = |kind: Value| {
+        let (xml, warnings) = slide(&json!({"title": "Words", "bullets": ["One"],
+            "background": kind}));
+        assert_eq!(warnings, Vec::new());
+        color_of(&xml, "Words").map(str::to_owned)
+    };
+    let stops = json!(["#202020", "#FFFFFF", "#FFFFFF", "#FFFFFF"]);
+    // Dark at the top, where the title is, at the bottom and in the middle.
+    let title = of(json!({"kind": "linear", "angle": 90, "stops": stops}));
+    assert_eq!(title.as_deref(), Some("bg1"));
+    assert_eq!(
+        of(json!({"kind": "linear", "angle": 270, "stops": stops})),
+        None
+    );
+    assert_eq!(of(json!({"kind": "radial", "stops": stops})), None);
+}
+
+#[test]
+fn a_dark_background_makes_a_dark_slide() {
+    let (xml, warnings) = slide(
+        &json!({"title": "Words", "background": "#101010", "content": [
+        {"type": "cards", "items": [{"title": "A", "text": "b"}, {"title": "C", "text": "d"}]}]}),
+    );
+    assert_eq!(warnings, Vec::new());
+    assert!(xml.contains("<a:overrideClrMapping bg1=\"dk1\" tx1=\"lt1\""));
+    // A colour of the theme stays the one that was asked for.
+    let (xml, warnings) = slide(&json!({"title": "Words", "background": "text"}));
+    assert_eq!(warnings, Vec::new());
+    assert!(
+        xml.contains("<p:bg><p:bgPr><a:solidFill><a:schemeClr val=\"bg1\"/>"),
+        "{xml}"
+    );
+    let (xml, _) = slide(&json!({"title": "Words", "background": "#F0F0F0"}));
+    assert!(xml.contains("<a:masterClrMapping/>"));
+}
+
+#[test]
+fn words_are_judged_one_by_one_and_chosen_colours_stay() {
+    let (xml, _) = slide(
+        &json!({"title": ["Word ", {"type": "highlight", "text": "marked"}, " here"],
+        "tone": "dark", "background": "#333333"}),
+    );
+    assert_eq!(color_of(&xml, "Word "), None);
+    assert_eq!(color_of(&xml, " here"), None);
+    assert!(xml.contains("<a:t>marked</a:t>"));
+    let dark = json!({"src": "dark.png", "shade": 0});
+    let (xml, warnings) = slide(&json!({"background_picture": dark, "title": ["We ",
+        {"type": "span", "color": "#24408F", "text": "grew"}, " a lot ",
+        {"type": "span", "color": "text", "text": "then"}]}));
+    assert_eq!(color_of(&xml, "We "), Some("bg1"));
+    assert_eq!(color_of(&xml, " a lot "), Some("bg1"));
+    assert_eq!(color_of(&xml, "grew"), Some("24408F"));
+    assert_ne!(color_of(&xml, "then"), Some("bg1"));
+    assert!(warnings.iter().any(|w| w.message.contains("contrast")));
+}
+
+#[test]
+fn a_few_stars_do_not_make_a_night_bright() {
+    let stars = draw_png(640, 360, |x, y| {
+        let v = if (x * 7 + y * 13) % 97 == 0 { 255 } else { 0 };
+        [v, v, v, 255]
+    });
+    let s = json!({"title": "Words", "tone": "dark",
+        "background_picture": {"src": "stars.png", "shade": 0}});
+    let (xml, warnings) = slide_with(&s, "stars.png", stars);
+    assert_eq!(warnings, Vec::new());
+    assert_eq!(color_of(&xml, "Words"), None);
+}

@@ -1046,3 +1046,85 @@ fn titles_a_template_fills_stay_readable_on_a_turned_slide() {
         assert!(title(r#", "tone": "dark""#), "{fill}");
     }
 }
+
+#[test]
+fn a_box_of_the_template_counts_for_the_text_in_it() {
+    // Every title stands in a dark box and is white.
+    let mut pkg = decorated("");
+    let layouts: Vec<String> = pkg
+        .names()
+        .filter(|n| n.starts_with("/ppt/slideLayouts/slideLayout"))
+        .map(str::to_owned)
+        .collect();
+    for layout in layouts {
+        change(&mut pkg, &layout, |xml| {
+            let Some(title) = xml.find("type=\"title\"") else {
+                return xml;
+            };
+            let end = title + xml[title..].find("</p:spPr>").unwrap();
+            let (head, rest) = xml.split_at(end);
+            let dark = r#"<a:solidFill><a:srgbClr val="202020"/></a:solidFill>"#;
+            let from = rest.find("<a:solidFill>").unwrap();
+            let to = rest.find("</a:solidFill>").unwrap() + "</a:solidFill>".len();
+            let white = dark.replace("202020", "FFFFFF");
+            format!("{head}{dark}{}{white}{}", &rest[..from], &rest[to..])
+        });
+    }
+    for more in ["", r##", "background": "#F4F4F4""##] {
+        let (xml, warnings) = first(&pkg, &format!(r#"{{"title": "Words"{more}}}"#));
+        assert_eq!(warnings, Vec::<String>::new(), "{more}");
+        assert!(!xml.contains("<a:rPr><a:solidFill>"), "{xml}");
+    }
+}
+
+#[test]
+fn artwork_of_a_template_over_a_picture_is_looked_at() {
+    // A light bar at the top of the slide, where the title is, and a picture
+    // that is dark everywhere.
+    let bar = r#"<a:solidFill><a:srgbClr val="F5F5F5"/></a:solidFill>"#;
+    let mut assets = with(
+        decorated(&block("Bar", &at(0, 0, 960, 110), bar))
+            .write()
+            .unwrap(),
+    );
+    let dark = kheru_ooxml::image::solid_png(64, 36, [10, 14, 30, 255]);
+    assets.insert("dark.png".into(), dark);
+    let json = r#"{"kheru": 1, "template": "company.pptx", "slides": [{"title": "Words",
+        "bullets": ["One"], "background_picture": {"src": "dark.png", "shade": 0}}]}"#;
+    let out =
+        render(json.as_bytes(), &assets, &Limits::default()).unwrap_or_else(|f| panic!("{f}"));
+    assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+    let xml = text(&sound(&out.pptx), "/ppt/slides/slide1.xml");
+    let run = |word: &str| {
+        let end = xml.find(&format!("<a:t>{word}")).unwrap();
+        &xml[xml[..end].rfind("<a:r>").unwrap()..end]
+    };
+    assert!(!run("Words").contains("solidFill"), "{xml}");
+    assert!(run("One").contains("bg1"), "{xml}");
+}
+
+#[test]
+fn pictures_in_letters_do_not_take_all_the_time() {
+    let mut pkg = decorated("");
+    let master = "/ppt/slideMasters/slideMaster1.xml";
+    let large = kheru_ooxml::image::solid_png(6000, 6000, [20, 20, 20, 255]);
+    let mut levels = String::new();
+    for i in 1..=9 {
+        let name = format!("/ppt/media/ink{i}.png");
+        pkg.put(&name, "image/png", large.clone()).unwrap();
+        let id = pkg.relate(master, ns::rel::IMAGE, &name);
+        levels.push_str(&format!(
+            r#"<a:lvl{i}pPr><a:defRPr><a:blipFill><a:blip r:embed="{id}"/><a:tile/></a:blipFill></a:defRPr></a:lvl{i}pPr>"#
+        ));
+    }
+    change(&mut pkg, master, |xml| {
+        let from = xml.find("<p:otherStyle>").unwrap() + "<p:otherStyle>".len();
+        let to = xml.find("</p:otherStyle>").unwrap();
+        format!("{}{levels}{}", &xml[..from], &xml[to..])
+    });
+    let begun = std::time::Instant::now();
+    let (_, warnings) = first(&pkg, r#"{"title": "Words"}"#);
+    assert_eq!(warnings, Vec::<String>::new());
+    // One of them alone takes as long when it is looked at.
+    assert!(begun.elapsed() < std::time::Duration::from_secs(5));
+}

@@ -26,7 +26,7 @@
     {"title": "Shapes and lines", "layout": "title_only", "elements": [
       {"type": "shape", "shape": "rounded", "x": 60, "y": 140, "width": 180, "height": 80, "content": "Plan", "fill": "accent1"},
       {"type": "shape", "shape": "chevron", "x": 270, "y": 140, "width": 180, "height": 80, "content": "Build", "fill": {"base": "accent2", "darker": 0.2}},
-      {"type": "shape", "shape": "ellipse", "x": 480, "y": 140, "width": 180, "height": 80, "content": "Test", "fill": {"kind": "linear", "angle": 90, "stops": ["accent3", "accent4"]}},
+      {"type": "shape", "shape": "ellipse", "x": 480, "y": 140, "width": 180, "height": 80, "content": "Test", "size": 18, "fill": {"kind": "linear", "angle": 90, "stops": ["accent3", "accent4"]}},
       {"type": "shape", "shape": "hexagon", "x": 690, "y": 140, "width": 180, "height": 80, "content": "Ship", "fill": "surface", "stroke": {"paint": "accent1", "thickness": 2, "dash": "dashed"}, "shadow": true},
       {"type": "line", "from": [150, 240], "to": [780, 240], "end": "arrow", "stroke": {"paint": "text", "thickness": 2}},
       {"type": "shape", "shape": "star", "x": 60, "y": 290, "width": 110, "height": 110, "fill": "warning"},

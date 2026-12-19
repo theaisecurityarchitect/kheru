@@ -2,6 +2,7 @@
 //! off the slide, on top of something else, too small or too pale to read?
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use kheru_ooxml::Package;
@@ -43,14 +44,21 @@ const UNREADABLE: f64 = 0.15;
 /// The part of a logo that may be covered before it is said.
 const COVERED: f64 = 0.1;
 
+/// How much better another colour has to be for text that stays weak.
+const CLEARLY: f64 = 1.5;
+
 /// The part of a layout in the file, and the colour behind it if it is not
 /// its own background, and whether light and dark are turned around.
 type Key = (String, Option<Rgb>, bool);
 
+/// What a layout draws. Over a ground that is not one colour it is drawn
+/// twice, on black and on white: from both follows what shines through.
+pub type Back = (Rc<Behind>, Option<Rc<Behind>>);
+
 /// What the layouts of a template put behind its slides, each drawn once.
 pub struct Backs<'a> {
     layouts: Option<Layouts<'a>>,
-    known: HashMap<Key, Option<Behind>>,
+    known: HashMap<Key, Option<Rc<Behind>>>,
     /// The memory they take.
     kept: usize,
     /// How long drawing may still take.
@@ -73,15 +81,32 @@ impl<'a> Backs<'a> {
 
     /// What is behind this slide; nothing if the design is not a template's
     /// or the layout cannot be drawn.
-    pub fn of(&mut self, design: &Design, slide: &SceneSlide) -> Option<&Behind> {
-        let layouts = self.layouts.as_ref()?;
+    pub fn of(&mut self, design: &Design, slide: &SceneSlide) -> Option<Back> {
         let part = design.layouts.get(slide.layout)?.part.clone()?;
+        let many = slide.background_picture.is_some()
+            || matches!(&slide.background, Some(f) if !matches!(f, Fill::Solid(_) | Fill::None));
+        if many {
+            let black = self.drawn(design, slide, &part, Some([0; 3]))?;
+            let white = self.drawn(design, slide, &part, Some([255; 3]))?;
+            return Some((black, Some(white)));
+        }
         let color = slide
             .background
             .as_ref()
             .and_then(fill_color)
             .map(|c| design.rgb(&c));
-        let key = (part, color, slide.turned);
+        Some((self.drawn(design, slide, &part, color)?, None))
+    }
+
+    fn drawn(
+        &mut self,
+        design: &Design,
+        slide: &SceneSlide,
+        part: &str,
+        color: Option<Rgb>,
+    ) -> Option<Rc<Behind>> {
+        let layouts = self.layouts.as_ref()?;
+        let key = (part.to_owned(), color, slide.turned);
         if !self.known.contains_key(&key) {
             // Only the time for drawing counts, not that for the checks.
             let begun = Instant::now();
@@ -92,10 +117,11 @@ impl<'a> Backs<'a> {
                 layouts
                     .behind(&key.0, color, map.as_ref(), DRAWN_WIDTH, self.left)
                     .ok()
+                    .map(Rc::new)
             };
             self.left = self.left.saturating_sub(begun.elapsed());
             self.late |= drawn.is_none() && self.left.is_zero();
-            let size = drawn.as_ref().map_or(0, Behind::bytes);
+            let size = drawn.as_ref().map_or(0, |b| b.bytes());
             if self.kept + size > MAX_KEPT || self.known.len() >= MAX_KNOWN {
                 self.known.clear();
                 self.kept = 0;
@@ -103,7 +129,7 @@ impl<'a> Backs<'a> {
             self.kept += size;
             self.known.insert(key.clone(), drawn);
         }
-        self.known.get(&key)?.as_ref()
+        self.known.get(&key)?.clone()
     }
 }
 
@@ -144,23 +170,26 @@ fn fill_color(fill: &Fill) -> Option<Color> {
     }
 }
 
-/// The colour a fill shows at a point: of a gradient along a line the
-/// colour between its stops.
-fn color_at(fill: &Fill, frame: &Rect, x: f64, y: f64) -> Option<Color> {
-    let Fill::Gradient(Gradient {
-        stops,
-        kind: GradientKind::Linear(angle),
-    }) = fill
-    else {
+/// The colour a fill shows at a point: of a gradient the colour between its
+/// stops.
+fn color_at(design: &Design, fill: &Fill, frame: &Rect, x: f64, y: f64) -> Option<Color> {
+    let Fill::Gradient(Gradient { stops, kind }) = fill else {
         return fill_color(fill);
     };
-    let (sin, cos) = (f64::from(*angle) / 60_000.0).to_radians().sin_cos();
     let (fx, fy) = (
         (x - frame.x) / frame.w.max(1e-6) - 0.5,
         (y - frame.y) / frame.h.max(1e-6) - 0.5,
     );
-    let reach = (sin.abs() + cos.abs()) / 2.0;
-    let at = ((fx * cos + fy * sin) / reach.max(1e-6) / 2.0 + 0.5) * 100_000.0;
+    let at = 100_000.0
+        * match kind {
+            GradientKind::Linear(angle) => {
+                let (sin, cos) = (f64::from(*angle) / 60_000.0).to_radians().sin_cos();
+                let reach = (sin.abs() + cos.abs()) / 2.0;
+                (fx * cos + fy * sin) / reach.max(1e-6) / 2.0 + 0.5
+            }
+            // The last colour is reached in the corners.
+            GradientKind::Radial => fx.hypot(fy) * std::f64::consts::SQRT_2,
+        };
     let next = stops.iter().position(|s| f64::from(s.0) >= at);
     let (a, b) = match next {
         Some(0) => return Some(stops[0].1),
@@ -168,19 +197,16 @@ fn color_at(fill: &Fill, frame: &Rect, x: f64, y: f64) -> Option<Color> {
         None => return stops.last().map(|s| s.1),
     };
     let t = (at - f64::from(a.0)) / f64::from(b.0 - a.0).max(1.0);
-    // Only how much they let through differs along a veil; between other
-    // colours the nearer one is taken.
-    let near = if t < 0.5 { a.1 } else { b.1 };
-    if a.1.base != b.1.base {
-        return Some(near);
-    }
-    let alpha = |c: &Color| f64::from(c.alpha.unwrap_or(100_000)) / 100_000.0;
-    Some(near.with_alpha(alpha(&a.1) + (alpha(&b.1) - alpha(&a.1)) * t))
+    let mix = |a: f64, b: f64| a + (b - a) * t;
+    let alpha = |c: &Color| c.alpha.map_or(1.0, |v| f64::from(v) / 100_000.0);
+    let (one, two) = (design.rgb(&a.1), design.rgb(&b.1));
+    let [r, g, b_] = [0, 1, 2].map(|i| mix(f64::from(one[i]), f64::from(two[i])).round() as u8);
+    Some(Color::rgb(r, g, b_).with_alpha(mix(alpha(&a.1), alpha(&b.1))))
 }
 
 /// The colour of a shape with this fill at a point of the slide: its fill is
 /// mirrored and turned with it.
-fn color_of(shape: &Shape, fill: &Fill, x: f64, y: f64) -> Option<Color> {
+fn color_of(design: &Design, shape: &Shape, fill: &Fill, x: f64, y: f64) -> Option<Color> {
     let f = &shape.frame;
     let (mut x, mut y) = turned(shape, x, y, -1.0);
     if shape.flip.0 {
@@ -189,13 +215,12 @@ fn color_of(shape: &Shape, fill: &Fill, x: f64, y: f64) -> Option<Color> {
     if shape.flip.1 {
         y = f.y + f.bottom() - y;
     }
-    color_at(fill, f, x, y)
+    color_at(design, fill, f, x, y)
 }
 
 /// The colours of a picture behind a slide, coarsely.
 pub struct Photo {
-    /// Of each part the colour of its darker and that of its lighter half.
-    colors: Vec<[Rgb; 2]>,
+    colors: Vec<kheru_view::Shade>,
     /// Its width by its height.
     aspect: f64,
 }
@@ -207,16 +232,23 @@ impl Photo {
     /// What cannot be read, such as a drawing or a very large photo, may be
     /// black and white everywhere.
     pub fn of(media: &crate::scene::Media) -> Self {
-        let colors = kheru_view::colors(&media.data, &media.info, PHOTO.0, PHOTO.1)
-            .unwrap_or_else(|| vec![[[0; 3], [255; 3]]; PHOTO.0 * PHOTO.1]);
+        let colors =
+            kheru_view::colors(&media.data, &media.info, PHOTO.0, PHOTO.1).unwrap_or_else(|| {
+                let unknown = kheru_view::Shade {
+                    dark: [0; 3],
+                    light: [255; 3],
+                    lighter: 50,
+                };
+                vec![unknown; PHOTO.0 * PHOTO.1]
+            });
         Self {
             colors,
             aspect: f64::from(media.info.width) / f64::from(media.info.height),
         }
     }
 
-    /// The colour at a place of the slide, which the picture fills.
-    fn at(&self, x: f64, y: f64, light: bool, size: &crate::model::SlideSize) -> Option<Rgb> {
+    /// The colours at a place of the slide, which the picture fills.
+    fn at(&self, x: f64, y: f64, size: &crate::model::SlideSize) -> Option<&kheru_view::Shade> {
         let (mut u, mut v) = (x / size.width, y / size.height);
         let frame = size.width / size.height;
         if frame > self.aspect {
@@ -226,7 +258,7 @@ impl Photo {
         }
         let cell = |t: f64, n: usize| ((t * n as f64).max(0.0) as usize).min(n - 1);
         let i = cell(v, PHOTO.1) * PHOTO.0 + cell(u, PHOTO.0);
-        self.colors.get(i).map(|c| c[usize::from(light)])
+        self.colors.get(i)
     }
 }
 
@@ -238,7 +270,7 @@ type Faint = (f64, f64, Option<(usize, usize)>);
 struct View<'a> {
     design: &'a Design,
     slide: &'a SceneSlide,
-    back: Option<&'a Behind>,
+    back: Option<&'a Back>,
     photo: Option<&'a Photo>,
     work: Work,
     points: Work,
@@ -246,44 +278,59 @@ struct View<'a> {
 }
 
 impl View<'_> {
+    /// What a shape with text is filled with, by itself or by the template.
+    fn fill_of<'s>(&'s self, t: &'s crate::scene::TextShape) -> Option<&'s Fill> {
+        t.fill.as_ref().or_else(|| {
+            let ph = t.ph?;
+            let layout = self.design.layouts.get(self.slide.layout)?;
+            let def = layout.placeholders.iter().find(|d| d.ph == ph)?;
+            def.fill.as_ref()
+        })
+    }
+
     /// What lies behind a point of a shape: the fills below it, painted over
-    /// the background of the slide. `None` when a picture is in the way. Of a
-    /// picture behind the slide it is the darker or the lighter colour there.
-    fn at(&self, below: &[&Shape], (x, y): (f64, f64), light: bool) -> Option<Rgb> {
+    /// the background of the slide, which is `ground` where there is a picture
+    /// behind the slide. `None` when a picture is in the way.
+    fn at(&self, below: &[&Shape], (x, y): (f64, f64), ground: Option<Rgb>) -> Option<Rgb> {
         let (design, slide) = (self.design, self.slide);
-        // With a template its layout draws over the picture.
-        let photo = match (slide.background_picture, self.photo) {
-            (None, _) => None,
-            (Some(_), Some(photo)) if self.back.is_none() => {
-                Some(photo.at(x, y, light, &design.size)?)
+        let ground = match (&slide.background, ground) {
+            (_, Some(ground)) => Some(ground),
+            (Some(fill), None) => {
+                let all = Rect::new(0.0, 0.0, design.size.width, design.size.height);
+                let color = color_at(design, fill, &all, x, y)?;
+                Some(design.rgb_over(&color, design.slot(SchemeColor::Bg1)))
             }
-            _ => return None,
-        };
-        let base = match &slide.background {
-            Some(fill) => Some(fill_color(fill)?),
-            None => None,
+            (None, None) => None,
         };
         let mut decor: &[Shape] = &[];
-        let mut rgb = if photo.is_some() {
-            photo
-        } else if let Some(back) = self.back {
-            back.at(x, y)
-        } else {
-            if let Some(l) = design.layouts.get(slide.layout)
-                && !slide.bare
-            {
-                decor = &l.decor;
+        let mut rgb = match self.back {
+            Some((black, Some(white))) => {
+                let (black, white) = (black.at(x, y), white.at(x, y));
+                black.zip(white).zip(ground).map(|((b, w), ground)| {
+                    std::array::from_fn(|i| {
+                        let through = u32::from(w[i].saturating_sub(b[i]));
+                        (u32::from(b[i]) + u32::from(ground[i]) * through / 255).min(255) as u8
+                    })
+                })
             }
-            Some(design.rgb(&base.unwrap_or_else(|| design.background(slide.layout))))
+            Some((back, None)) => back.at(x, y),
+            None => {
+                if let Some(l) = design.layouts.get(slide.layout)
+                    && !slide.bare
+                {
+                    decor = &l.decor;
+                }
+                Some(ground.unwrap_or_else(|| design.rgb(&design.background(slide.layout))))
+            }
         };
         for shape in decor.iter().chain(below.iter().copied()) {
             if !shape.covers(x, y, &self.work) {
                 continue;
             }
             match &shape.kind {
-                ShapeKind::Text(t) => match &t.fill {
+                ShapeKind::Text(t) => match self.fill_of(t) {
                     Some(Fill::None) | None => {}
-                    Some(fill) => rgb = self.over(&color_of(shape, fill, x, y)?, rgb),
+                    Some(fill) => rgb = self.over(&color_of(design, shape, fill, x, y)?, rgb),
                 },
                 ShapeKind::Picture(_) => return None,
                 _ => {}
@@ -297,9 +344,10 @@ impl View<'_> {
         let runs = |f: Option<&Fill>| matches!(f, Some(Fill::Gradient(_)));
         self.back.is_some()
             || self.photo.is_some()
+            || runs(self.slide.background.as_ref())
             || runs(own)
             || below.iter().any(|s| {
-                matches!(&s.kind, ShapeKind::Text(t) if runs(t.fill.as_ref()))
+                matches!(&s.kind, ShapeKind::Text(t) if runs(self.fill_of(t)))
                     && (s.rotate != 0.0 || touch(&s.frame, frame))
             })
     }
@@ -347,22 +395,31 @@ impl View<'_> {
             let place = turned(shape, x, y, 1.0);
             let fill = match own {
                 Some(Fill::None) | None => None,
-                Some(fill) => match color_of(shape, fill, place.0, place.1) {
+                Some(fill) => match color_of(self.design, shape, fill, place.0, place.1) {
                     Some(c) => Some(c),
                     None => continue,
                 },
             };
-            for light in [false, true] {
-                let mut rgb = self.at(&near, place, light);
+            let mut add = |ground: Option<Rgb>, weight: usize| {
+                let mut rgb = self.at(&near, place, ground);
                 if let Some(c) = &fill {
                     rgb = self.over(c, rgb);
                 }
-                if let Some(rgb) = rgb {
-                    *found.entry(rgb).or_default() += 1;
+                if let Some(rgb) = rgb
+                    && weight > 0
+                {
+                    *found.entry(rgb).or_default() += weight;
                 }
-                if self.photo.is_none() {
-                    break;
+            };
+            match self.photo {
+                Some(photo) => {
+                    if let Some(c) = photo.at(place.0, place.1, &self.design.size) {
+                        let lighter = usize::from(c.lighter.min(100));
+                        add(Some(c.dark), 100 - lighter);
+                        add(Some(c.light), lighter);
+                    }
                 }
+                None => add(None, 100),
             }
         }
         found.into_iter().collect()
@@ -468,7 +525,7 @@ fn least(backs: &[(Rgb, usize)], of: impl Fn(Rgb) -> f64) -> Option<f64> {
 
 /// The sign of the template a shape covers: a logo, or words.
 fn covered(view: &View, shape: &Shape) -> Option<String> {
-    let back = view.back?;
+    let back = &view.back?.0;
     let (width, height) = (view.design.size.width, view.design.size.height);
     let f = shape.frame;
     let filled = match &shape.kind {
@@ -515,10 +572,30 @@ fn covered(view: &View, shape: &Shape) -> Option<String> {
 fn palest(
     view: &View,
     below: &[&Shape],
-    (text, fill): (&Text, Option<&Fill>),
+    of: (&Text, Option<&Fill>),
     f: Rect,
     shape: &Shape,
 ) -> Option<(f64, f64)> {
+    contrasts(view, below, of, f, shape)?
+        .into_iter()
+        .filter(|(ratio, need)| is_weak(*ratio, *need))
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+}
+
+/// Whether a contrast is less than it should be.
+fn is_weak(ratio: f64, need: f64) -> bool {
+    ratio < need - 0.05
+}
+
+/// The contrast of each run of a text, and what it should be. Nothing if it
+/// is not known what is behind the text.
+fn contrasts(
+    view: &View,
+    below: &[&Shape],
+    (text, fill): (&Text, Option<&Fill>),
+    f: Rect,
+    shape: &Shape,
+) -> Option<Vec<(f64, f64)>> {
     let design = view.design;
     let area = if view.varied(below, fill, &around(f, shape)) {
         words(text, f, design)
@@ -529,7 +606,7 @@ fn palest(
     if backs.is_empty() {
         return None;
     }
-    let mut worst: Option<(f64, f64)> = None;
+    let mut all = Vec::new();
     // The lines of program code lie on marks of their own.
     let by_line = text.paras.iter().any(|p| p.style.exact);
     let fonts = design.fonts();
@@ -550,6 +627,7 @@ fn palest(
         };
         for run in &para.runs {
             if run.text.trim().is_empty() {
+                all.push((f64::INFINITY, 0.0));
                 continue;
             }
             let s = &run.style;
@@ -569,21 +647,17 @@ fn palest(
                 }
                 ratio
             };
-            let Some(ratio) = least(backs, against) else {
-                continue;
-            };
+            let ratio = least(backs, against).unwrap_or(f64::INFINITY);
             let large = s.size >= 18.0 || (s.bold && s.size >= 14.0);
             let need = if large {
                 MIN_CONTRAST_LARGE
             } else {
                 MIN_CONTRAST
             };
-            if ratio < need - 0.05 && worst.is_none_or(|(r, _)| ratio < r) {
-                worst = Some((ratio, need));
-            }
+            all.push((ratio, need));
         }
     }
-    worst
+    Some(all)
 }
 
 /// Gives text whose colour is that of its layout another one, where the
@@ -591,7 +665,7 @@ fn palest(
 pub fn lift(
     design: &Design,
     slide: &mut SceneSlide,
-    (back, photo): (Option<&Behind>, Option<&Photo>),
+    (back, photo): (Option<&Back>, Option<&Photo>),
 ) {
     if !slide.turned && slide.background.is_none() && slide.background_picture.is_none() {
         return;
@@ -613,27 +687,41 @@ pub fn lift(
                 && t.ph.is_some()
                 && !shape.unseen
             {
-                let seen = |text: &Text| {
-                    palest(&view, &below, (text, t.fill.as_ref()), shape.frame, shape)
-                        .map_or(f64::INFINITY, |w| w.0)
+                let fill = view.fill_of(t);
+                let seen = |text: &Text| contrasts(&view, &below, (text, fill), shape.frame, shape);
+                let Some(now) = seen(&t.text) else {
+                    crate::scene::flat(std::slice::from_ref(shape), &mut below);
+                    continue;
                 };
-                let mut best = seen(&t.text);
                 let mut found = None;
-                for slot in [SchemeColor::Tx1, SchemeColor::Bg1] {
-                    if best.is_infinite() {
-                        break;
-                    }
-                    let mut other = t.text.clone();
-                    for para in &mut other.paras {
-                        let usual = para.base.chars.color;
-                        for run in para.runs.iter_mut().filter(|r| r.style.color == usual) {
-                            run.style.color = Color::scheme(slot);
+                if now.iter().any(|(ratio, need)| is_weak(*ratio, *need)) {
+                    // Each run by itself: one may be marked, another have a
+                    // colour of its own.
+                    let slots = [SchemeColor::Tx1, SchemeColor::Bg1].map(Color::scheme);
+                    let others = slots.map(|color| {
+                        let mut other = t.text.clone();
+                        let runs = other.paras.iter_mut().flat_map(|p| &mut p.runs);
+                        runs.for_each(|run| run.style.color = color);
+                        seen(&other).unwrap_or_default()
+                    });
+                    let mut text = t.text.clone();
+                    let runs = text.paras.iter_mut().flat_map(|p| &mut p.runs);
+                    for (i, run) in runs.enumerate() {
+                        let (ratio, need) = now[i];
+                        if run.style.chosen || !is_weak(ratio, need) {
+                            continue;
+                        }
+                        let better = slots
+                            .iter()
+                            .zip(&others)
+                            .filter_map(|(color, all)| Some((color, all.get(i)?.0)))
+                            .max_by(|a, b| a.1.total_cmp(&b.1))
+                            .filter(|(_, r)| !is_weak(*r, need) || *r >= ratio * CLEARLY);
+                        if let Some((color, _)) = better {
+                            run.style.color = *color;
                         }
                     }
-                    let now = seen(&other);
-                    if now > best {
-                        (best, found) = (now, Some(other));
-                    }
+                    found = (text != t.text).then_some(text);
                 }
                 better.extend(found.map(|text| (i, text)));
             }
@@ -651,7 +739,7 @@ pub fn lift(
 pub fn slide(
     design: &Design,
     slide: &SceneSlide,
-    (back, photo): (Option<&Behind>, Option<&Photo>),
+    (back, photo): (Option<&Back>, Option<&Photo>),
     out: &mut Vec<Problem>,
 ) {
     let (width, height) = (design.size.width, design.size.height);
@@ -876,9 +964,23 @@ pub fn slide(
             let least = small.entry(path).or_insert(size);
             *least = least.min(size);
         }
-        let worst = palest(&view, &shapes[..i], (&t.text, t.fill.as_ref()), f, shape);
-        if let Some((ratio, need)) = worst {
-            note(path, ratio, need, None);
+        let of = (&t.text, view.fill_of(t));
+        match contrasts(&view, &shapes[..i], of, f, shape) {
+            Some(all) => {
+                for (ratio, need) in all {
+                    if is_weak(ratio, need) {
+                        note(path, ratio, need, None);
+                    }
+                }
+            }
+            // The template was made for its own colours.
+            None if slide.turned && view.back.is_some() => push(
+                out,
+                path,
+                "what the template draws behind this text cannot be looked at here, and \"tone\" or \"background\" turned its colours around".into(),
+                "look at the slide in PowerPoint, or leave its colours as they are",
+            ),
+            None => {}
         }
     }
     if [&view.work, &view.points, &view.pixels]

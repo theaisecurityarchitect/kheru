@@ -789,10 +789,11 @@ impl Drawing<'_> {
         else {
             return;
         };
-        let (sites, points) = match &host.kind {
+        let (mut sites, mut points) = match &host.kind {
             ShapeKind::Text(t) => sites_of(&t.geometry),
             _ => sites_of(&Geometry::rect()),
         };
+        crate::draw::mirrored(host.flip, &mut sites, &mut points);
         let mark = self.next_mark;
         self.next_mark += 1;
         host.mark = Some(mark);

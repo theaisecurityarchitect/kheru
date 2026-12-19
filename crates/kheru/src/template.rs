@@ -6,10 +6,12 @@
 //! effects, embedded fonts) stays as it is. What is read here is only what
 //! is needed to place content and to measure text.
 
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use kheru_ooxml::color::{Color, SchemeColor, contrast, luminance};
-use kheru_ooxml::drawing::Shadow;
+use kheru_ooxml::drawing::{Fill, Gradient, GradientKind, Shadow};
 use kheru_ooxml::opc::{Package, ROOT};
 use kheru_ooxml::theme::Theme;
 use kheru_ooxml::xml::{Element, Node};
@@ -66,14 +68,23 @@ pub(crate) fn is_small(el: &Element, most: usize) -> bool {
     count(el, &mut left)
 }
 
-/// The most pictures of a template that letters are filled with.
-const MAX_LETTER_PICTURES: usize = 16;
-
 /// The mean colours of pictures that fill letters, by their parts.
-#[derive(Default)]
-struct Letters(std::cell::RefCell<std::collections::HashMap<String, Option<[u8; 3]>>>);
+struct Letters {
+    known: RefCell<HashMap<String, Option<[u8; 3]>>>,
+    /// How many pixels may still be looked at.
+    left: Cell<u64>,
+    deadline: Option<std::time::Instant>,
+}
 
 impl Letters {
+    fn new(deadline: Option<std::time::Instant>) -> Self {
+        Self {
+            known: RefCell::default(),
+            left: Cell::new(kheru_view::MAX_LETTER_PIXELS),
+            deadline,
+        }
+    }
+
     /// The mean colour of a picture that a part refers to.
     fn color(
         &self,
@@ -83,17 +94,22 @@ impl Letters {
         limits: &PackageLimits,
     ) -> Option<[u8; 3]> {
         let name = package.target(part, id)?;
-        let mut known = self.0.borrow_mut();
+        let mut known = self.known.borrow_mut();
         if let Some(color) = known.get(&name) {
             return *color;
         }
-        if known.len() >= MAX_LETTER_PICTURES {
-            return None;
-        }
-        let color = package.get(&name).and_then(|picture| {
+        let look = || {
+            let picture = package.get(&name)?;
             let info = kheru_ooxml::image::sniff(&picture.data, 20_000, limits).ok()?;
+            let pixels = u64::from(info.width) * u64::from(info.height);
+            let late = self
+                .deadline
+                .is_some_and(|d| std::time::Instant::now() >= d);
+            let left = self.left.get().checked_sub(pixels).filter(|_| !late)?;
+            self.left.set(left);
             kheru_view::mean(&picture.data, &info)
-        });
+        };
+        let color = look();
         known.insert(name, color);
         color
     }
@@ -108,28 +124,7 @@ impl Letters {
         limits: &PackageLimits,
     ) -> Element {
         let mut list = list.clone();
-        for run in list
-            .elements_mut()
-            .filter_map(|level| level.child_mut(ns::A, "defRPr"))
-        {
-            let Some(fill) = run.child_mut(ns::A, "blipFill") else {
-                continue;
-            };
-            let color = fill
-                .child(ns::A, "blip")
-                .and_then(|b| b.attr_ns(ns::R, "embed"))
-                .and_then(|id| self.color(package, part, id, limits));
-            if let Some([r, g, b]) = color {
-                *fill = Element::new("solidFill", ns::A);
-                let mut plain = Element::new("srgbClr", ns::A);
-                plain.attrs.push(kheru_ooxml::xml::Attr {
-                    name: "val".to_owned(),
-                    ns: None,
-                    value: format!("{r:02X}{g:02X}{b:02X}"),
-                });
-                fill.children.push(kheru_ooxml::xml::Node::Element(plain));
-            }
-        }
+        kheru_view::plain_letters(&mut list, &mut |id| self.color(package, part, id, limits));
         list
     }
 }
@@ -273,6 +268,7 @@ fn start_level() -> LevelStyle {
             size: 18.0,
             bold: false,
             italic: false,
+            chosen: false,
             outline: None,
             color: Color::scheme(SchemeColor::Tx1),
             underline: false,
@@ -310,7 +306,49 @@ struct RawPh {
     frame: Option<Rect>,
     insets: [Option<f64>; 4],
     anchor: Option<VAlign>,
+    fill: Option<Fill>,
     list: Option<Element>,
+}
+
+/// What a placeholder is filled with, if it says so.
+fn own_fill(sp: &Element) -> Option<Fill> {
+    let unknown = || Fill::Pattern("pct50", Color::rgb(0, 0, 0), Color::rgb(255, 255, 255));
+    let of = |pr: &Element| {
+        pr.elements().find_map(|e| match e.local() {
+            "noFill" => Some(Fill::None),
+            "solidFill" => Some(Color::parse_child(e).map_or_else(unknown, Fill::Solid)),
+            "gradFill" => Some(gradient(e).map_or_else(unknown, Fill::Gradient)),
+            "blipFill" | "pattFill" | "grpFill" => Some(unknown()),
+            _ => None,
+        })
+    };
+    sp.child(ns::P, "spPr").and_then(of).or_else(|| {
+        let style = sp.path(ns::P, &["style"])?.child(ns::A, "fillRef")?;
+        (style.attr("idx") != Some("0"))
+            .then(|| Color::parse_child(style).map_or_else(unknown, Fill::Solid))
+    })
+}
+
+fn gradient(el: &Element) -> Option<Gradient> {
+    let mut stops: Vec<(u32, Color)> = el
+        .child(ns::A, "gsLst")?
+        .elements()
+        .take(100)
+        .filter_map(|g| {
+            let at = number(g.attr("pos")?)?.clamp(0.0, 100_000.0);
+            Some((at as u32, Color::parse_child(g)?))
+        })
+        .collect();
+    stops.sort_by_key(|s| s.0);
+    let kind = match el.child(ns::A, "lin") {
+        Some(lin) => GradientKind::Linear(
+            lin.attr("ang")
+                .and_then(number)
+                .map_or(0, |a| a.clamp(-21_600_000.0, 21_600_000.0) as i32),
+        ),
+        None => GradientKind::Radial,
+    };
+    (!stops.is_empty()).then_some(Gradient { stops, kind })
 }
 
 fn raw_placeholders(
@@ -390,6 +428,7 @@ fn raw_placeholders(
             idx,
             name,
             frame,
+            fill: own_fill(sp),
             insets: [inset("lIns"), inset("tIns"), inset("rIns"), inset("bIns")],
             anchor,
             // A list style beyond any real one is not copied.
@@ -462,6 +501,10 @@ impl Master {
                 .or_else(|| parent.and_then(|p| p.anchor))
                 .unwrap_or(VAlign::Top),
             insets,
+            fill: raw
+                .fill
+                .clone()
+                .or_else(|| parent.and_then(|p| p.fill.clone())),
         }
     }
 }
@@ -856,8 +899,9 @@ fn master_design(
     size: SlideSize,
     limits: &PackageLimits,
     layouts: &mut usize,
-    deadline: Option<std::time::Instant>,
+    letters: &Letters,
 ) -> Result<Design, Problem> {
+    let deadline = letters.deadline;
     let master_xml = xml(package, master_name, limits)?;
     let theme_name = package
         .targets_by_type(master_name, ns::rel::THEME)
@@ -876,7 +920,6 @@ fn master_design(
         .unwrap_or_default();
 
     let styles = master_xml.child(ns::P, "txStyles");
-    let letters = Letters::default();
     let plain = |list: &Element| letters.plain(list, package, master_name, limits);
     let levels_of = |name: &str| {
         let mut levels = vec![start_level(); 9];
@@ -941,6 +984,7 @@ fn master_design(
                     frame: None,
                     insets: [None; 4],
                     anchor: None,
+                    fill: None,
                     list: None,
                 }),
             size,
@@ -959,6 +1003,7 @@ fn master_design(
                     frame: None,
                     insets: [None; 4],
                     anchor: None,
+                    fill: None,
                     list: None,
                 }),
             size,
@@ -1192,6 +1237,7 @@ pub fn read(
     let mut unusable = Vec::new();
     let mut master_set = std::collections::HashSet::new();
     let mut layouts = 0;
+    let letters = Letters::new(deadline);
     for (id, place) in master_ids.into_iter().zip(1..) {
         let Some(name) = package.target(&presentation, id) else {
             if masters.is_empty() {
@@ -1221,7 +1267,7 @@ pub fn read(
             continue;
         }
         let before = layouts;
-        match master_design(&package, &name, size, limits, &mut layouts, deadline) {
+        match master_design(&package, &name, size, limits, &mut layouts, &letters) {
             Ok(design) => masters.push(Design { place, ..design }.with_turned()),
             // The first one has to be sound. What is wrong with another
             // matters only to a slide that names it.
@@ -1529,6 +1575,7 @@ mod tests {
             levels: Vec::new(),
             anchor: VAlign::Top,
             insets: [0.0; 4],
+            fill: None,
         };
         let of = |kind: Option<&str>, name: &str| purpose(kind, name, std::slice::from_ref(&title));
         for name in [

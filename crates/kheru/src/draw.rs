@@ -503,6 +503,21 @@ pub(crate) fn sites_of(geometry: &Geometry) -> ([Option<u32>; 4], [(f64, f64); 4
     (sites(geometry), points)
 }
 
+/// In a mirrored shape the point on the left is the one that was made for
+/// the right.
+pub(crate) fn mirrored<T>(flip: (bool, bool), sites: &mut [T; 4], points: &mut [(f64, f64); 4]) {
+    if flip.0 {
+        sites.swap(1, 3);
+        points.swap(1, 3);
+        points.iter_mut().for_each(|p| p.0 = 1.0 - p.0);
+    }
+    if flip.1 {
+        sites.swap(0, 2);
+        points.swap(0, 2);
+        points.iter_mut().for_each(|p| p.1 = 1.0 - p.1);
+    }
+}
+
 fn targets(shapes: &[Shape], next: &mut usize, out: &mut Vec<Target>) {
     for shape in shapes {
         let order = *next;
@@ -511,18 +526,7 @@ fn targets(shapes: &[Shape], next: &mut usize, out: &mut Vec<Target>) {
             let (mut sites, mut points) = outline_of(shape)
                 .as_ref()
                 .map_or(([None; 4], MIDDLES), sites_of);
-            // In a mirrored shape the point on the left is the one that
-            // was made for the right.
-            if shape.flip.0 {
-                sites.swap(1, 3);
-                points.swap(1, 3);
-                points.iter_mut().for_each(|p| p.0 = 1.0 - p.0);
-            }
-            if shape.flip.1 {
-                sites.swap(0, 2);
-                points.swap(0, 2);
-                points.iter_mut().for_each(|p| p.1 = 1.0 - p.1);
-            }
+            mirrored(shape.flip, &mut sites, &mut points);
             out.push(Target {
                 name: shape.name.clone(),
                 frame: shape.frame,
