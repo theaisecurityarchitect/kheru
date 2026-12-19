@@ -933,6 +933,20 @@ One request may hold 2000 changes, each naming up to 500 texts and
 pictures; a text box takes 500 paragraphs and 500 line breaks. Replacing
 may be done at 200 000 places and add up to 16 MB of text in one request.
 
+## Passwords
+
+`kheru render` and `kheru check` take `--password-file <file>`, a text file
+with the password in its first and only line. `render` encrypts the
+presentation with it, and a template or a file to change that is encrypted is
+opened with it. The password is not part of the JSON, and not an argument
+others could see in a list of running programs.
+
+The form is that of a current Office: AES with 256 bits, the password hashed
+100,000 times with SHA-512, and a seal that shows changes. Files of Office
+2007 and 2010, which hash with SHA-1, are not opened. A lost password cannot
+be recovered. This is done by the crate `office-lock` of Heseb, which programs
+that use Kheru as a library call themselves, before or after Kheru.
+
 ## Accessibility
 
 A presentation is also read aloud, by a program for people who cannot see

@@ -12,6 +12,8 @@ publish.workspace = true
 kheru-ooxml = { path = "../kheru-ooxml", version = "0.0.1" }
 # Reads and lays out diagrams: our own, in pure Rust.
 iteru = { path = "../../../iteru/crates/iteru", version = "0.0.1" }
+# Encrypts and opens Office files with a password: our own, in pure Rust.
+office-lock = { path = "../../../heseb/crates/office-lock", version = "0.0.1" }
 serde_json = { version = "1", default-features = false, features = ["std"] }
 
 [lints]

@@ -697,6 +697,12 @@ pub fn read(
 ) -> Result<Template, Problem> {
     let late = || deadline.is_some_and(|d| std::time::Instant::now() >= d);
     let too_late = || problem("reading the template took too long");
+    if office_lock::is_locked(bytes) {
+        return Err(
+            problem("the file is protected with a password")
+                .hint("hand it over opened: \"kheru render\" takes --password-file, and the crate office-lock opens it for a library"),
+        );
+    }
     let mut package = Package::read(bytes, limits).map_err(|e| {
         problem(format!(
             "the template is not a presentation that can be read: {e}"

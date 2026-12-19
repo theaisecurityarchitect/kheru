@@ -1,6 +1,7 @@
 //! The command line: `kheru render`, `kheru check`, `kheru expand`,
 //! `kheru schema`.
 
+use std::cell::RefCell;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -12,8 +13,8 @@ const USAGE: &str = "\
 Kheru writes PowerPoint presentations from JSON.
 
 Usage:
-  kheru render <in.json> -o <out.pptx> [--data <data.json>] [--assets <dir>] [--strict]
-  kheru check  <in.json> [--data <data.json>] [--assets <dir>] [--strict]
+  kheru render <in.json> -o <out.pptx> [--data <data.json>] [--assets <dir>] [--password-file <file>] [--strict]
+  kheru check  <in.json> [--data <data.json>] [--assets <dir>] [--password-file <file>] [--strict]
   kheru expand <in.json> [--data <data.json>]
   kheru schema
 
@@ -23,7 +24,9 @@ standard input only in --assets. Every file below that directory can end up
 in the presentation if the JSON names it, so hand over a directory that
 holds nothing else. --data names a JSON object whose values are laid over
 the \"data\" of the document; expand prints the document with the data
-filled in. A problem found while filling names its place in the document
+filled in. --password-file names a file with a password on its only line:
+render encrypts the presentation with it, and a template or a file to change
+that is encrypted is opened with it. A problem found while filling names its place in the document
 as written, any other its place in the filled document. --strict
 treats warnings as errors. Problems are printed one per line as
 \"/path/in/json: what is wrong (how to fix it)\".
@@ -38,6 +41,7 @@ struct Args {
     output: Option<PathBuf>,
     assets: Option<PathBuf>,
     data: Option<PathBuf>,
+    password: Option<PathBuf>,
     strict: bool,
 }
 
@@ -58,6 +62,7 @@ fn args() -> Result<Args, String> {
         output: None,
         assets: None,
         data: None,
+        password: None,
         strict: false,
     };
     while let Some(arg) = it.next() {
@@ -65,6 +70,9 @@ fn args() -> Result<Args, String> {
             "-o" | "--output" => out.output = Some(it.next().ok_or("-o needs a file name")?.into()),
             "--assets" => out.assets = Some(it.next().ok_or("--assets needs a directory")?.into()),
             "--data" => out.data = Some(it.next().ok_or("--data needs a file name")?.into()),
+            "--password-file" => {
+                out.password = Some(it.next().ok_or("--password-file needs a file name")?.into());
+            }
             "--strict" => out.strict = true,
             a if a.starts_with('-') && a != "-" => return Err(format!("unknown option {a}")),
             _ if out.input.is_none() => out.input = Some(arg),
@@ -85,6 +93,31 @@ fn read_bounded(mut from: impl Read, max: u64, what: &str) -> Result<Vec<u8>, St
         return Err(format!("{what} has more than {max} bytes"));
     }
     Ok(data)
+}
+
+/// Reads a password from a file, where other users of the computer do not
+/// see it as they would see an argument. A line end after it does not count,
+/// nor does the mark some editors put at the beginning of a file.
+fn read_password(path: &Path) -> Result<String, String> {
+    let name = path.display().to_string();
+    let file = fs::File::open(path).map_err(|e| format!("{name}: {e}"))?;
+    let bytes = read_bounded(file, 4096, &name)?;
+    let text = String::from_utf8(bytes).map_err(|_| format!("{name} is not text in UTF-8"))?;
+    let text = text.strip_suffix('\n').unwrap_or(&text);
+    let text = text.strip_suffix('\r').unwrap_or(text);
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if text.contains(char::is_control) {
+        return Err(format!(
+            "{name} has to hold the password alone, on one line and without control characters"
+        ));
+    }
+    if !(1..=office_lock::MAX_PASSWORD).contains(&text.encode_utf16().count()) {
+        return Err(format!(
+            "the password in {name} has to have 1 to {} characters",
+            office_lock::MAX_PASSWORD
+        ));
+    }
+    Ok(text.to_owned())
 }
 
 /// The names of files the JSON refers to.
@@ -148,7 +181,16 @@ fn wanted(value: &serde_json::Value, depth: usize, out: &mut Vec<String>, clips:
 /// Reads the files the JSON names from the directory. Names that would
 /// leave the directory are not read: they stay missing and are reported
 /// like any other missing file.
-fn load_assets(value: &serde_json::Value, dir: &Path, limits: &Limits) -> Assets {
+///
+/// A template that is encrypted is opened with the password; what went wrong
+/// there is left in `failed`.
+fn load_assets(
+    value: &serde_json::Value,
+    dir: &Path,
+    limits: &Limits,
+    password: Option<&str>,
+    failed: &RefCell<Option<String>>,
+) -> Assets {
     let mut assets = Assets::new();
     let Ok(root) = dir.canonicalize() else {
         return assets;
@@ -190,6 +232,18 @@ fn load_assets(value: &serde_json::Value, dir: &Path, limits: &Limits) -> Assets
         };
         let Ok(data) = read_bounded(file, most, &name) else {
             continue;
+        };
+        let data = match password {
+            Some(p) if is_template && office_lock::is_locked(&data) => {
+                match office_lock::unlock(&data, p) {
+                    Ok(open) => open,
+                    Err(e) => {
+                        failed.replace(Some(format!("{name}: {e}")));
+                        return assets;
+                    }
+                }
+            }
+            _ => data,
         };
         // Pictures are counted together; a template has its own limit.
         if !is_template {
@@ -286,12 +340,18 @@ fn run() -> Result<bool, String> {
             // from standard input has no place of its own: files are only
             // read from a directory that was named.
             let dir = args.assets.clone().or(base);
+            let password = args.password.as_deref().map(read_password).transpose()?;
+            let failed = RefCell::new(None);
             let files = |filled: &serde_json::Value| match &dir {
-                Some(dir) => load_assets(filled, dir, &limits),
+                Some(dir) => load_assets(filled, dir, &limits, password.as_deref(), &failed),
                 None => Assets::new(),
             };
             if args.command == "check" {
-                return match kheru::check_looking_up(&json, data, &files, &limits) {
+                let checked = kheru::check_looking_up(&json, data, &files, &limits);
+                if let Some(problem) = failed.take() {
+                    return Err(problem);
+                }
+                return match checked {
                     Ok(warnings) => {
                         print("warning", &warnings);
                         Ok(warnings.is_empty() || !args.strict)
@@ -303,19 +363,26 @@ fn run() -> Result<bool, String> {
                 };
             }
             let output = args.output.ok_or("render needs -o <out.pptx>")?;
-            match kheru::render_looking_up(&json, data, &files, &limits) {
+            let rendered = kheru::render_looking_up(&json, data, &files, &limits);
+            if let Some(problem) = failed.take() {
+                return Err(problem);
+            }
+            match rendered {
                 Ok(out) => {
                     print("warning", &out.warnings);
                     if args.strict && !out.warnings.is_empty() {
                         return Ok(false);
                     }
-                    fs::write(&output, &out.pptx)
-                        .map_err(|e| format!("{}: {e}", output.display()))?;
+                    let file = match &password {
+                        Some(p) => office_lock::lock(&out.pptx, p).map_err(|e| e.to_string())?,
+                        None => out.pptx,
+                    };
+                    fs::write(&output, &file).map_err(|e| format!("{}: {e}", output.display()))?;
                     eprintln!(
                         "{}: {} slides, {} bytes",
                         output.display(),
                         out.slides,
-                        out.pptx.len()
+                        file.len()
                     );
                     Ok(true)
                 }

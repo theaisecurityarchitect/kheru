@@ -264,6 +264,9 @@ path or leave. Each effect is written the way PowerPoint writes it, so it
 shows under its own name there and can be changed. See [the
 format](docs/FORMAT.md#movement) and `examples/motion.json`.
 
+A presentation can be encrypted with a password, see
+[Passwords](docs/FORMAT.md#passwords).
+
 ## Looking at the result
 
 `tools/preview.sh` renders every slide as a PNG with Quick Look, which is
