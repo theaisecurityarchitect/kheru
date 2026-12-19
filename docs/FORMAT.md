@@ -669,8 +669,8 @@ all further columns. Tables stay tables in PowerPoint.
 ```
 
 Kinds: `column`, `bar`, `line`, `area`, `pie`, `doughnut`, `scatter`,
-`bubble`, `radar`. The data travels in the file as a workbook, so "Edit
-data" in PowerPoint works.
+`bubble`, `radar`, `waterfall`, `funnel`. The data travels in the file as a
+workbook, so "Edit data" in PowerPoint works.
 
 | Field | Meaning |
 |---|---|
@@ -682,6 +682,29 @@ data" in PowerPoint works.
 | `legend` | `auto`, `bottom`, `top`, `left`, `right`, `none`. |
 | `format` | A number format for values, such as `#,##0`, `0.0` or `0%`. |
 | `title`, `colors`, `smooth`, `markers`, `gap`, `hole`, `filled`, `alt` | A title inside the chart; colours of the series; curved lines; markers on points; the gap between groups of bars; the hole of a doughnut; a filled radar; a description. |
+| `totals` | In a waterfall: the names of the categories that are totals. |
+
+```json
+{"type": "chart", "kind": "waterfall",
+ "categories": ["Revenue", "Material", "Staff", "Other", "Profit"],
+ "series": [{"name": "Million €", "values": [48.6, -20.9, -14.6, -7.0, null]}],
+ "totals": ["Revenue", "Profit"]}
+```
+
+A `waterfall` shows how steps lead from one total to the next. The values are
+what each step adds or takes away; a total stands on the axis and is worked
+out where its value is `null`. If a total is given and the steps do not lead
+to it, a warning says so. `colors` are those of what is added, what is taken
+away, and totals. A `funnel` shows stages that become fewer, the first at the
+top; `"labels": {"percent": true}` shows the share of the first stage instead
+of the number.
+
+Both show one series and have labels unless `labels` is `false`. They are
+made of stacked bars, some of which nobody sees, not of the kinds PowerPoint
+2016 brought: so every program shows them. The workbook holds the values that
+were given and formulas for the rest; change a number there, and the bars and
+labels follow. In a funnel the highest value should stay the highest, as the
+axis ends there. `animate` brings them category by category.
 
 ## Diagrams
 
@@ -1069,8 +1092,9 @@ written anew: formulas and notes somebody put into the old one go.
   description stayed.
 - On an axis of dates, `categories` are dates such as `"2026-12-18"`.
 - Charts that show a pivot table, and those that mix points placed by x and
-  y with other kinds, cannot be changed; nor can the newer kinds (waterfall,
-  treemap and the like).
+  y with other kinds, cannot be changed; nor can the newer kinds of PowerPoint
+  (its own waterfall, treemap and the like). The waterfalls and funnels of
+  Kheru are to be made anew, as their bars are calculated.
 
 In a table, `header`, `rows` and `footer` are lists of rows; a cell is a
 text, a list of paragraphs, or `null` to leave the cell as it is. `rows`

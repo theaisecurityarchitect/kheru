@@ -18,6 +18,17 @@ pub enum CellValue {
     Date(f64),
     /// Text.
     Text(String),
+    /// A number with a format of its own, and the formula it comes from.
+    Made {
+        /// The formula, without the sign that starts it; nothing for a plain
+        /// number.
+        formula: Option<String>,
+        /// The number, as the formula gives it. One that is not finite is
+        /// an empty cell.
+        value: f64,
+        /// The format; empty for none.
+        format: String,
+    },
 }
 
 /// The letters of a column, counting from 0: `A`, `B`, ... `Z`, `AA`.
@@ -73,19 +84,20 @@ pub fn write_book(book: &Book) -> Result<Vec<u8>> {
     // The formats that are used, each once. The first two styles are the
     // plain one and days.
     let mut formats: Vec<&str> = Vec::new();
+    fn style_of<'b>(formats: &mut Vec<&'b str>, f: &'b str) -> usize {
+        if f.is_empty() || f == "General" || f.len() > 200 || f.contains(char::is_control) {
+            return 0;
+        }
+        let at = formats.iter().position(|o| *o == f).unwrap_or_else(|| {
+            formats.push(f);
+            formats.len() - 1
+        });
+        at + 2
+    }
     let styles: Vec<usize> = book
         .formats
         .iter()
-        .map(|f| {
-            if f.is_empty() || f == "General" || f.len() > 200 || f.contains(char::is_control) {
-                return 0;
-            }
-            let at = formats.iter().position(|o| o == f).unwrap_or_else(|| {
-                formats.push(f);
-                formats.len() - 1
-            });
-            at + 2
-        })
+        .map(|f| style_of(&mut formats, f))
         .collect();
     let mut sheet = XmlWriter::document();
     sheet.start("worksheet").attr("xmlns", ns::S);
@@ -114,7 +126,26 @@ pub fn write_book(book: &Book) -> Result<Vec<u8>> {
                     sheet.end();
                     sheet.end();
                 }
-                CellValue::Empty | CellValue::Number(_) | CellValue::Date(_) => {}
+                CellValue::Made {
+                    formula,
+                    value,
+                    format,
+                } if value.is_finite() => {
+                    sheet.start("c").attr("r", at);
+                    let s = style_of(&mut formats, format);
+                    if s > 0 {
+                        sheet.attr("s", s);
+                    }
+                    if let Some(f) = formula {
+                        sheet.text_elem("f", f);
+                    }
+                    sheet.text_elem("v", &number(*value));
+                    sheet.end();
+                }
+                CellValue::Made { .. }
+                | CellValue::Empty
+                | CellValue::Number(_)
+                | CellValue::Date(_) => {}
             }
         }
         sheet.end();
@@ -267,5 +298,30 @@ mod tests {
                 ("B2".to_owned(), "1.5".to_owned())
             ]
         );
+    }
+
+    #[test]
+    fn a_cell_can_hold_a_formula_and_a_format() {
+        let made = |formula: Option<&str>, value: f64| CellValue::Made {
+            formula: formula.map(str::to_owned),
+            value,
+            format: "+0.0;-0.0".into(),
+        };
+        let bytes = write(&[vec![
+            made(None, 2.0),
+            made(Some("IF(A1<3,A1*2,0)"), 4.0),
+            made(Some("1/0"), f64::NAN),
+        ]])
+        .unwrap();
+        let pkg = Package::read(&bytes, &Limits::default()).unwrap();
+        let sheet = String::from_utf8(pkg.get("/xl/worksheets/sheet1.xml").unwrap().data.clone());
+        let sheet = sheet.unwrap();
+        assert!(
+            sheet.contains(r#"<c r="A1" s="2"><v>2</v></c><c r="B1" s="2"><f>IF(A1&lt;3,A1*2,0)</f><v>4</v></c>"#),
+            "{sheet}"
+        );
+        assert!(!sheet.contains("C1\""), "{sheet}");
+        let styles = String::from_utf8(pkg.get("/xl/styles.xml").unwrap().data.clone()).unwrap();
+        assert!(styles.contains("+0.0;-0.0"), "{styles}");
     }
 }

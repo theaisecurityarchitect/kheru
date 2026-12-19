@@ -15,7 +15,7 @@ const EXAMPLES: &[(&str, &str, usize)] = &[
     (
         "business-figures",
         include_str!("../../../examples/business-figures.json"),
-        11,
+        13,
     ),
     ("regions", include_str!("../../../examples/regions.json"), 7),
     (
@@ -114,7 +114,7 @@ fn charts_carry_their_data_as_a_workbook() {
         .names()
         .filter(|n| n.starts_with("/ppt/charts/chart"))
         .collect();
-    assert_eq!(charts.len(), 5);
+    assert_eq!(charts.len(), 7);
     for chart in charts {
         let books = pkg.targets_by_type(chart, kheru_ooxml::ns::rel::PACKAGE);
         assert_eq!(books.len(), 1, "{chart}");

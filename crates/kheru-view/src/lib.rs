@@ -26,6 +26,11 @@ use kheru_ooxml::Package;
 
 pub use behind::{Behind, Layouts, Mark, MarkKind};
 
+/// A number in a format such as `#,##0.0`, with the signs of a language.
+pub fn number_text(value: f64, format: &str, lang: &str) -> String {
+    number::show(value, format, number::Signs::of(lang))
+}
+
 /// The most pixels of a sheet.
 const MAX_SHEET: usize = 180_000_000;
 

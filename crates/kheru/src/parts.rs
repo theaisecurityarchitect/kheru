@@ -68,7 +68,7 @@ fn state_word(state: State, lang: Option<&str>) -> &'static str {
 }
 
 /// Whether a number format holds only what number formats are made of.
-fn is_number_format(f: &str) -> bool {
+pub(crate) fn is_number_format(f: &str) -> bool {
     !f.is_empty()
         && f.chars().count() <= 64
         && f.chars()
@@ -855,7 +855,7 @@ impl Builder<'_> {
 
     // ----- charts -----
 
-    fn axis(
+    pub(crate) fn axis(
         &mut self,
         spec: &AxisSpec,
         default_grid: bool,
@@ -946,11 +946,13 @@ impl Builder<'_> {
         };
         let markers = e.markers.unwrap_or(points <= 12);
         match kind {
-            ChartKind::Column | ChartKind::Bar => PlotKind::Bar {
-                horizontal: kind == ChartKind::Bar,
-                grouping,
-                gap_width: e.gap.unwrap_or(60).min(500),
-            },
+            ChartKind::Column | ChartKind::Bar | ChartKind::Waterfall | ChartKind::Funnel => {
+                PlotKind::Bar {
+                    horizontal: kind == ChartKind::Bar,
+                    grouping,
+                    gap_width: e.gap.unwrap_or(60).min(500),
+                }
+            }
             ChartKind::Line => PlotKind::Line {
                 grouping,
                 smooth: e.smooth,
@@ -1048,6 +1050,17 @@ impl Builder<'_> {
             }
         }
 
+        if matches!(e.kind, ChartKind::Waterfall | ChartKind::Funnel) {
+            return self.bridge(e, categories, (frame, ink), path, ph, out);
+        }
+        if !e.totals.is_empty() {
+            self.warn(
+                &format!("{path}/totals"),
+                "\"totals\" is only used by a waterfall",
+                None,
+            );
+        }
+
         // Series that ask for another kind or axis form plots of their own.
         let base_kind = self.plot_kind(e.kind, e, points);
         let mut plots: Vec<Plot> = Vec::new();
@@ -1129,6 +1142,7 @@ impl Builder<'_> {
                     Trend::Logarithmic => "log",
                     Trend::MovingAverage => "movingAvg",
                 }),
+                ..c::Series::default()
             };
             let secondary = secondary && !(xy || round);
             match plots
@@ -1287,6 +1301,7 @@ impl Builder<'_> {
                 &format!("{path}/{val_key}"),
             ),
             secondary_axis: self.axis(&e.y2_axis, false, false, None, &format!("{path}/y2_axis")),
+            source: Vec::new(),
             style,
         };
         // Bars and areas show a value by their length, so they start at
@@ -1317,6 +1332,19 @@ impl Builder<'_> {
                 }
             }
         }
+        self.finish_chart(e, chart, frame, path, ph, out);
+    }
+
+    /// Makes a shape of a chart.
+    pub(crate) fn finish_chart(
+        &mut self,
+        e: &ChartEl,
+        chart: Chart,
+        frame: Rect,
+        path: &str,
+        ph: Option<Ph>,
+        out: &mut Vec<Shape>,
+    ) {
         if let Err(problem) = chart.check() {
             self.error(path, format!("the chart cannot be drawn: {problem}"), None);
             return;
@@ -1327,13 +1355,14 @@ impl Builder<'_> {
             .described(e.alt.as_deref(), path)
             .filter(|a| !a.is_empty());
         let alt = own.unwrap_or_else(|| {
-            let names: Vec<&str> = chart
-                .plots
-                .iter()
-                .flat_map(|p| &p.series)
-                .map(|s| s.name.as_str())
-                .take(8)
-                .collect();
+            let names: Vec<&str> = if chart.source.is_empty() {
+                let all = chart.plots.iter().flat_map(|p| &p.series);
+                all.map(|s| s.name.as_str()).take(8).collect()
+            } else {
+                // What the bars are made of says nothing.
+                let all = chart.categories.iter();
+                all.map(String::as_str).take(8).collect()
+            };
             let what = format!("{} chart", e.kind.as_str());
             match &chart.title {
                 Some(t) => format!("{what}: {t} ({})", names.join(", ")),

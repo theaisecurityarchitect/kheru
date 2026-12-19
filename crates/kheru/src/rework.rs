@@ -538,6 +538,11 @@ pub fn chart(root: &mut Element, data: &ChartData, most: &Most) -> Result<Rework
             None,
         )
     };
+    let propped = area
+        .children_named(ns::C, "barChart")
+        .filter(|p| matches!(val(p, "grouping"), Some("stacked" | "percentStacked")))
+        .flat_map(|p| p.children_named(ns::C, "ser"))
+        .any(|s| c(s, "spPr").is_some_and(|p| p.child(ns::A, "noFill").is_some()));
     let mut unnamed = false;
     let mut total = 0usize;
     for plot in area.elements().filter(|e| e.ns.as_ref() == ns::C) {
@@ -694,6 +699,14 @@ pub fn chart(root: &mut Element, data: &ChartData, most: &Most) -> Result<Rework
         );
     }
     if !given.is_empty() {
+        if given.len() != before && propped {
+            return wrong(
+                "/series",
+                "its bars stand on others that nobody sees, as in a waterfall or a funnel; \
+                 such data cannot be changed here",
+                Some("change the numbers in PowerPoint, or put a new chart in its place"),
+            );
+        }
         if stocks > 0 && given.len() != before {
             return wrong(
                 "/series",

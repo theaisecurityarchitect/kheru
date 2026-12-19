@@ -147,6 +147,36 @@ pub struct Series {
     pub labels: Option<DataLabels>,
     /// A trend line: `linear`, `exp`, `log`, `power` or `movingAvg`.
     pub trendline: Option<&'static str>,
+    /// Whether the series only holds others in place and is not seen itself.
+    pub hidden: bool,
+    /// The formulas the values come from in the workbook, one per value;
+    /// nothing for plain values.
+    pub formulas: Vec<String>,
+    /// What single points say, by position, instead of what `labels` says.
+    pub point_labels: Vec<PointLabel>,
+    /// The column of [`Chart::source`] the texts of `point_labels` stand in,
+    /// so that they follow when a number in the workbook is changed.
+    pub label_column: Option<usize>,
+}
+
+/// The label of a single point.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PointLabel {
+    /// Its text, as the cell in the workbook shows it. Only used with
+    /// [`Series::label_column`].
+    pub text: String,
+    /// Its character properties, on top of those of the other labels.
+    pub look: Option<RunProps>,
+}
+
+/// A column of the workbook that no series shows, but that they are
+/// calculated from.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SourceColumn {
+    /// The name at the top.
+    pub name: String,
+    /// The cells: numbers with their formulas and formats.
+    pub cells: Vec<CellValue>,
 }
 
 /// A group of series drawn the same way.
@@ -258,6 +288,9 @@ pub struct Chart {
     pub value_axis: Axis,
     /// The value axis of plots marked `secondary`.
     pub secondary_axis: Axis,
+    /// Columns of the workbook the series are calculated from. They stand
+    /// after the categories, before the series.
+    pub source: Vec<SourceColumn>,
     /// The look.
     pub style: ChartStyle,
 }
@@ -286,6 +319,7 @@ impl Chart {
                 ..Axis::default()
             },
             secondary_axis: Axis::default(),
+            source: Vec::new(),
             style: ChartStyle::default(),
         }
     }
@@ -409,8 +443,27 @@ fn no_fill_props(w: &mut XmlWriter) {
     w.end();
 }
 
+const NS_C15: &str = "http://schemas.microsoft.com/office/drawing/2012/chart";
+
 fn write_labels(w: &mut XmlWriter, labels: &DataLabels, kind: PlotKind, style: &ChartStyle) {
     w.start("c:dLbls");
+    label_parts(w, labels, None, kind, style, false);
+    if kind.is_round() {
+        w.val("c:showLeaderLines", 1);
+    }
+    w.end();
+}
+
+/// What all labels and the label of a single point have in common. With
+/// `cells` the text comes from the workbook.
+fn label_parts(
+    w: &mut XmlWriter,
+    labels: &DataLabels,
+    own: Option<&RunProps>,
+    kind: PlotKind,
+    style: &ChartStyle,
+    cells: bool,
+) {
     if let Some(f) = &labels.number_format {
         w.start("c:numFmt")
             .attr("formatCode", f)
@@ -418,10 +471,10 @@ fn write_labels(w: &mut XmlWriter, labels: &DataLabels, kind: PlotKind, style: &
             .end();
     }
     no_fill_props(w);
-    let props = match &labels.text {
-        Some(t) => merged(&style.text, t),
-        None => style.text.clone(),
-    };
+    let mut props = style.text.clone();
+    for over in [labels.text.as_ref(), own].into_iter().flatten() {
+        props = merged(&props, over);
+    }
     text_props(w, &props);
     if let Some(pos) = labels
         .position
@@ -430,13 +483,85 @@ fn write_labels(w: &mut XmlWriter, labels: &DataLabels, kind: PlotKind, style: &
         w.val("c:dLblPos", pos);
     }
     w.val("c:showLegendKey", 0);
-    w.val("c:showVal", u8::from(labels.value));
-    w.val("c:showCatName", u8::from(labels.category));
-    w.val("c:showSerName", u8::from(labels.series_name));
-    w.val("c:showPercent", u8::from(labels.percent));
+    w.val("c:showVal", u8::from(labels.value && !cells));
+    w.val("c:showCatName", u8::from(labels.category && !cells));
+    w.val("c:showSerName", u8::from(labels.series_name && !cells));
+    w.val("c:showPercent", u8::from(labels.percent && !cells));
     w.val("c:showBubbleSize", 0);
-    if kind.is_round() {
-        w.val("c:showLeaderLines", 1);
+}
+
+/// Labels that differ from point to point, or whose texts are cells of the
+/// workbook.
+fn write_point_labels(
+    w: &mut XmlWriter,
+    s: &Series,
+    index: usize,
+    kind: PlotKind,
+    style: &ChartStyle,
+) {
+    let usual = DataLabels::default();
+    let labels = s.labels.as_ref().unwrap_or(&usual);
+    let cells = s.label_column.is_some();
+    let marked = |w: &mut XmlWriter, table: bool| {
+        w.start("c:extLst");
+        w.start("c:ext")
+            .attr("uri", "{CE6537A1-D6FC-4f65-9D91-7224C49458BB}")
+            .attr("xmlns:c15", NS_C15);
+        if table {
+            w.start("c15:dlblFieldTable").end();
+        }
+        w.start("c15:showDataLabelsRange").attr("val", 1).end();
+        w.end();
+        w.end();
+    };
+    w.start("c:dLbls");
+    for (i, label) in s.point_labels.iter().enumerate().take(MAX_POINTS) {
+        if cells && label.text.is_empty() {
+            w.start("c:dLbl");
+            w.val("c:idx", i);
+            w.val("c:delete", 1);
+            w.end();
+            continue;
+        }
+        if !cells && label.look.is_none() {
+            continue;
+        }
+        w.start("c:dLbl");
+        w.val("c:idx", i);
+        if cells {
+            let mut props = style.text.clone();
+            for over in [labels.text.as_ref(), label.look.as_ref()]
+                .into_iter()
+                .flatten()
+            {
+                props = merged(&props, over);
+            }
+            w.start("c:tx").start("c:rich");
+            w.start("a:bodyPr").end();
+            w.start("a:lstStyle").end();
+            w.start("a:p");
+            w.start("a:fld")
+                .attr(
+                    "id",
+                    format_args!("{{4B484552-0000-4000-8{:03X}-{i:012X}}}", index & 0xFFF),
+                )
+                .attr("type", "CELLRANGE");
+            props.write(w, "a:rPr");
+            w.start("a:pPr").end();
+            w.text_elem("a:t", &label.text);
+            w.end();
+            w.end();
+            w.end().end();
+        }
+        label_parts(w, labels, label.look.as_ref(), kind, style, cells);
+        if cells {
+            marked(w, true);
+        }
+        w.end();
+    }
+    label_parts(w, labels, None, kind, style, cells);
+    if cells {
+        marked(w, false);
     }
     w.end();
 }
@@ -513,6 +638,18 @@ fn write_series(
     w.end();
 
     match kind {
+        _ if s.hidden => {
+            no_fill_props(w);
+            match kind {
+                PlotKind::Bar { .. } | PlotKind::Bubble => {
+                    w.val("c:invertIfNegative", 0);
+                }
+                PlotKind::Line { .. } | PlotKind::Scatter { .. } | PlotKind::Radar { .. } => {
+                    write_marker(w, false, &color, style);
+                }
+                PlotKind::Area { .. } | PlotKind::Pie | PlotKind::Doughnut { .. } => {}
+            }
+        }
         PlotKind::Bar { .. } => {
             area_props(w, &color, None);
             w.val("c:invertIfNegative", 0);
@@ -579,7 +716,9 @@ fn write_series(
         w.end();
     }
 
-    if let Some(labels) = &s.labels {
+    if s.label_column.is_some() || s.point_labels.iter().any(|l| l.look.is_some()) {
+        write_point_labels(w, s, index, kind, style);
+    } else if let Some(labels) = &s.labels {
         write_labels(w, labels, kind, style);
     }
     if let Some(t) = s.trendline.filter(|_| {
@@ -633,6 +772,28 @@ fn write_series(
         write_num_ref(w, "c:val", &range(cols.y, points), &s.values, points);
         if let PlotKind::Line { smooth, .. } = kind {
             w.val("c:smooth", u8::from(smooth));
+        }
+        if let Some(column) = s.label_column {
+            let texts = &s.point_labels;
+            w.start("c:extLst");
+            w.start("c:ext")
+                .attr("uri", "{02D57815-91ED-43cb-92C2-25804820EDAC}")
+                .attr("xmlns:c15", NS_C15);
+            w.start("c15:datalabelsRange");
+            w.text_elem("c15:f", &range(column + 1, points));
+            w.start("c15:dlblRangeCache");
+            w.val("c:ptCount", texts.len());
+            for (i, t) in texts.iter().enumerate() {
+                if !t.text.is_empty() {
+                    w.start("c:pt").attr("idx", i);
+                    w.text_elem("c:v", &t.text);
+                    w.end();
+                }
+            }
+            w.end();
+            w.end();
+            w.end();
+            w.end();
         }
     }
     w.end();
@@ -935,6 +1096,10 @@ impl Chart {
                     .collect(),
             );
         }
+        for column in &self.source {
+            header.push(CellValue::Text(column.name.clone()));
+            columns.push(column.cells.clone());
+        }
         let nums = |v: &[Option<f64>]| -> Vec<CellValue> {
             v.iter()
                 .map(|v| v.map_or(CellValue::Empty, CellValue::Number))
@@ -957,7 +1122,19 @@ impl Chart {
                 at.y = columns.len();
                 at.name = at.y;
                 header.push(CellValue::Text(s.name.clone()));
-                columns.push(nums(&s.values));
+                columns.push(if s.formulas.is_empty() {
+                    nums(&s.values)
+                } else {
+                    s.values
+                        .iter()
+                        .enumerate()
+                        .map(|(i, v)| CellValue::Made {
+                            formula: s.formulas.get(i).cloned(),
+                            value: v.unwrap_or(f64::NAN),
+                            format: String::new(),
+                        })
+                        .collect()
+                });
                 if matches!(plot.kind, PlotKind::Bubble) {
                     at.size = Some(columns.len());
                     header.push(CellValue::Text("Size".into()));

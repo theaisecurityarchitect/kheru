@@ -1278,6 +1278,10 @@ words! {
         Bubble = "bubble",
         /// A radar (spider) chart.
         Radar = "radar",
+        /// Steps that lead from one total to the next.
+        Waterfall = "waterfall",
+        /// Stages that become fewer from one to the next.
+        Funnel = "funnel",
     }
 }
 
@@ -1326,14 +1330,18 @@ object! {
 
 /// Labels: `true` for the values, `false` for none, or an object.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct Labels(pub Option<LabelSpec>);
+pub struct Labels(
+    pub Option<LabelSpec>,
+    /// Whether the author said that there are none.
+    pub bool,
+);
 
 impl Decode for Labels {
     fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
         match v {
-            Value::Bool(false) => Some(Self(None)),
-            Value::Bool(true) => Some(Self(Some(LabelSpec::default()))),
-            other => LabelSpec::decode(other, cx).map(|l| Self(Some(l))),
+            Value::Bool(false) => Some(Self(None, true)),
+            Value::Bool(true) => Some(Self(Some(LabelSpec::default()), false)),
+            other => LabelSpec::decode(other, cx).map(|l| Self(Some(l), false)),
         }
     }
     fn schema(defs: &mut Defs) -> Value {
@@ -1405,7 +1413,9 @@ object! {
     /// A chart that stays editable in PowerPoint: its data travels with it.
     pub struct ChartEl {
         /// The kind: "column" (vertical bars), "bar" (horizontal bars),
-        /// "line", "area", "pie", "doughnut", "scatter", "bubble" or "radar".
+        /// "line", "area", "pie", "doughnut", "scatter", "bubble", "radar",
+        /// "waterfall" (what adds to a total and what takes away from it) or
+        /// "funnel" (stages that become fewer).
         pub kind: ChartKind,
         /// A title inside the chart. Usually the slide title says it better.
         pub title: Option<String>,
@@ -1413,6 +1423,9 @@ object! {
         pub categories: Vec<String>,
         /// The series of data.
         pub series: Vec<SeriesSpec>,
+        /// The categories of a waterfall that are totals and stand on the
+        /// axis. Their value may be null: it is worked out.
+        pub totals: Vec<String>,
         /// How series share the space.
         pub stacking: Stacking,
         /// Where the legend sits. By default at the bottom when there is
@@ -1437,7 +1450,8 @@ object! {
         pub hole: Option<u8>,
         /// Whether a radar chart is filled.
         pub filled: bool,
-        /// The colours of the series in order, instead of the theme's.
+        /// The colours of the series in order, instead of the theme's. In a
+        /// waterfall those of what is added, what is taken away and totals.
         pub colors: Vec<Paint>,
         /// A number format for values, used by the value axis and the labels
         /// unless they set their own.

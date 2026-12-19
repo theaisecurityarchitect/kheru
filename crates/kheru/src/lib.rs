@@ -13,6 +13,7 @@
 //! [`template`] reads the design of a PPTX or POTX that is handed over, and
 //! [`edit`] changes a presentation that exists.
 
+mod bridge;
 pub mod check;
 mod code;
 mod curve;

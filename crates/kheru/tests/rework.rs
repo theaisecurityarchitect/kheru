@@ -921,3 +921,31 @@ fn a_slide_that_is_called_a_diagram_is_none() {
     let xml = text(&done, &all[1]);
     assert!(xml.contains("{{secret}}") && !xml.contains("SECRET"));
 }
+
+#[test]
+fn the_calculated_bars_of_a_waterfall_are_not_taken_for_data() {
+    let file = render(
+        json!({"kheru": 1, "slides": [{"title": "T", "chart": {"name": "W", "kind": "waterfall", "alt": "x",
+            "categories": ["a", "b"], "series": [{"values": [5, -2]}]}}]})
+        .to_string()
+        .as_bytes(),
+        &Assets::new(),
+        &Limits::default(),
+    )
+    .unwrap_or_else(|f| panic!("{f}"))
+    .pptx;
+    let changes =
+        json!([{"slide": 1, "charts": {"W": {"series": [{"values": [6, -2]}], "alt": "y"}}}]);
+    let problems = run(file.clone(), &doc(changes)).expect_err("it should fail");
+    assert!(
+        problems[0].message.contains("nobody sees")
+            && problems[0].path.ends_with("/charts/W/series"),
+        "{problems:?}"
+    );
+    // Its description can be changed.
+    run(
+        file,
+        &doc(json!([{"slide": 1, "charts": {"W": {"alt": "y"}}}])),
+    )
+    .unwrap_or_else(|p| panic!("{p:?}"));
+}

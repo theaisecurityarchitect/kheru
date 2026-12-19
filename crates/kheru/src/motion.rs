@@ -1825,7 +1825,20 @@ pub(crate) fn pieces(shape: &Shape, part: Part, unit: Unit) -> usize {
 
 /// How the shape comes when it is a chart and is to come step by step.
 fn stepwise(shape: &Shape, by: By, axes: bool) -> Option<(By, bool)> {
-    (by.charts() && chart_steps(shape, by, false).len() > 1).then_some((by, axes))
+    let ShapeKind::Chart(chart, _) = &shape.kind else {
+        return None;
+    };
+    (by.charts() && chart_steps(shape, by, false).len() > 1).then(|| (chart_by(chart, by), axes))
+}
+
+/// The bars of a waterfall or a funnel are made of several series that mean
+/// nothing by themselves: they come category by category.
+fn chart_by(chart: &kheru_ooxml::chart::Chart, by: By) -> By {
+    if by.charts() && !chart.source.is_empty() {
+        By::Category
+    } else {
+        by
+    }
 }
 
 /// The steps a chart comes in.
@@ -1847,6 +1860,7 @@ fn chart_steps(shape: &Shape, by: By, axes: bool) -> Vec<Part> {
     if axes {
         out.push(Part::Axes);
     }
+    let by = chart_by(chart, by);
     match by {
         By::Series => out.extend(series.map(Part::Series)),
         By::Category => out.extend(points.map(Part::Category)),
