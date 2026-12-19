@@ -912,7 +912,9 @@ the data, as in `"lang": "{{lang}}"`; it cannot be calculated.
 A pattern for dates is made of `D` `DD`, `M` `MM` `MMM` `MMMM`, `YY` `YYYY`
 and `ddd` `dddd` for the day of the week; words in it stand between
 apostrophes. `currency:EUR:0` and `percent:1` say how many decimal places
-there are. These words and what they give are the same as in Medu.
+there are; `percent` alone keeps up to four a number has, and
+`currency:EUR:auto` shows prices below a cent. Behind `currency:` may also
+stand the name of a value that holds the code. These words and what they give are the same as in Medu.
 
 **`let`** names values that are calculated once, at the top of the
 presentation or for every round of an `each`. They may build on each other

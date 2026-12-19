@@ -141,6 +141,10 @@ fn fill_color(fill: &Fill) -> Option<Color> {
     }
 }
 
+/// The contrast of a text, what it should be, and the row and the column of
+/// a table it is in.
+type Faint = (f64, f64, Option<(usize, usize)>);
+
 /// A slide and what is behind it.
 struct View<'a> {
     design: &'a Design,
@@ -380,6 +384,82 @@ fn covered(view: &View, shape: &Shape) -> Option<String> {
     })
 }
 
+/// The least contrast of a text in a frame that is too little, and what it
+/// should be. `shape` is what the text is in: it may be turned.
+fn palest(
+    view: &View,
+    below: &[&Shape],
+    (text, fill): (&Text, Option<&Fill>),
+    f: Rect,
+    shape: &Shape,
+) -> Option<(f64, f64)> {
+    let design = view.design;
+    let area = if view.back.is_some() {
+        words(text, f, design)
+    } else {
+        f
+    };
+    let backs = view.behind(below, fill, area, shape);
+    if backs.is_empty() {
+        return None;
+    }
+    let mut worst: Option<(f64, f64)> = None;
+    // The lines of program code lie on marks of their own.
+    let by_line = text.paras.iter().any(|p| p.style.exact);
+    let fonts = design.fonts();
+    let mut top = f.y + text.insets[1];
+    for para in &text.paras {
+        let mut own_backs = Vec::new();
+        if by_line {
+            let wide = (f.w - text.insets[0] - text.insets[2]).max(1.0);
+            let h = crate::text::paragraph_height(para, wide, &fonts);
+            let at = Rect::new(f.x, top, f.w, h);
+            top += h;
+            own_backs = view.behind(below, fill, at, shape);
+        }
+        let backs = if own_backs.is_empty() {
+            &backs
+        } else {
+            &own_backs
+        };
+        for run in &para.runs {
+            if run.text.trim().is_empty() {
+                continue;
+            }
+            let s = &run.style;
+            let against = |back: Rgb| {
+                let back = match &s.highlight {
+                    Some(h) => design.rgb_over(h, back),
+                    None => back,
+                };
+                let mut ratio = contrast(design.rgb_over(&s.color, back), back);
+                if let Some(line) = &s.outline {
+                    ratio = ratio.max(contrast(design.rgb_over(line, back), back));
+                }
+                if let crate::text::RunKind::Math(f) = &run.kind {
+                    for c in f.colors() {
+                        ratio = ratio.min(contrast(design.rgb_over(&c, back), back));
+                    }
+                }
+                ratio
+            };
+            let Some(ratio) = least(backs, against) else {
+                continue;
+            };
+            let large = s.size >= 18.0 || (s.bold && s.size >= 14.0);
+            let need = if large {
+                MIN_CONTRAST_LARGE
+            } else {
+                MIN_CONTRAST
+            };
+            if ratio < need - 0.05 && worst.is_none_or(|(r, _)| ratio < r) {
+                worst = Some((ratio, need));
+            }
+        }
+    }
+    worst
+}
+
 /// Checks one slide and adds what it finds to `out`.
 pub fn slide(design: &Design, slide: &SceneSlide, back: Option<&Behind>, out: &mut Vec<Problem>) {
     let (width, height) = (design.size.width, design.size.height);
@@ -407,7 +487,14 @@ pub fn slide(design: &Design, slide: &SceneSlide, back: Option<&Behind>, out: &m
     // The smallest text of each element that has text too small to read.
     let mut small: BTreeMap<&str, f64> = BTreeMap::new();
     // Likewise the text that stands out least from its background.
-    let mut faint: BTreeMap<&str, (f64, f64)> = BTreeMap::new();
+    let mut faint: BTreeMap<&str, Faint> = BTreeMap::new();
+    let mut charts: BTreeSet<&str> = BTreeSet::new();
+    let mut note = |path, ratio: f64, need: f64, cell| {
+        let least = faint.entry(path).or_insert((ratio, need, cell));
+        if ratio < least.0 {
+            *least = (ratio, need, cell);
+        }
+    };
     let mut covering: BTreeSet<&str> = BTreeSet::new();
     // An icon and its background leave the slide together.
     let mut beyond: BTreeSet<&str> = BTreeSet::new();
@@ -508,6 +595,56 @@ pub fn slide(design: &Design, slide: &SceneSlide, back: Option<&Behind>, out: &m
             );
         }
 
+        match &shape.kind {
+            ShapeKind::Table(table) => {
+                let mut y = f.y;
+                for (r, (high, cells)) in table.rows.iter().enumerate() {
+                    let mut x = f.x;
+                    for (c, cell) in cells.iter().enumerate() {
+                        let wide = table.columns.get(c).copied().unwrap_or(0.0);
+                        let at = Rect::new(
+                            x,
+                            y,
+                            table.columns[c.min(table.columns.len())..]
+                                .iter()
+                                .take(cell.colspan.max(1) as usize)
+                                .sum(),
+                            table.rows[r..]
+                                .iter()
+                                .take(cell.rowspan.max(1) as usize)
+                                .map(|row| row.0)
+                                .sum(),
+                        );
+                        x += wide;
+                        if cell.merged_across || cell.merged_down || cell.text.is_blank() {
+                            continue;
+                        }
+                        let fill = cell.fill.as_ref();
+                        let worst = palest(&view, &shapes[..i], (&cell.text, fill), at, shape);
+                        if let Some((ratio, need)) = worst {
+                            note(path, ratio, need, Some((r + 1, c + 1)));
+                        }
+                    }
+                    y += high;
+                }
+                continue;
+            }
+            // Labels on bars and slices fit their colour; the axes, the
+            // legend and the title stand on what is behind the chart.
+            ShapeKind::Chart(chart, _) => {
+                if let Some(Fill::Solid(ink)) = &chart.style.text.fill
+                    && let Some(ratio) = least(&view.behind(&shapes[..i], None, f, shape), |back| {
+                        contrast(design.rgb_over(ink, back), back)
+                    })
+                    && ratio < MIN_CONTRAST - 0.05
+                {
+                    charts.insert(path);
+                    note(path, ratio, MIN_CONTRAST, None);
+                }
+                continue;
+            }
+            _ => {}
+        }
         let ShapeKind::Text(t) = &shape.kind else {
             continue;
         };
@@ -546,84 +683,24 @@ pub fn slide(design: &Design, slide: &SceneSlide, back: Option<&Behind>, out: &m
             let least = small.entry(path).or_insert(size);
             *least = least.min(size);
         }
-        let area = if back.is_some() {
-            words(&t.text, f, design)
-        } else {
-            f
-        };
-        let backs = view.behind(&shapes[..i], t.fill.as_ref(), area, shape);
-        if backs.is_empty() {
-            continue;
-        }
-        let mut worst: Option<(f64, f64)> = None;
-        // The lines of program code lie on marks of their own.
-        let by_line = t.text.paras.iter().any(|p| p.style.exact);
-        let fonts = design.fonts();
-        let mut top = f.y + t.text.insets[1];
-        for para in &t.text.paras {
-            let mut own_backs = Vec::new();
-            if by_line {
-                let wide = (f.w - t.text.insets[0] - t.text.insets[2]).max(1.0);
-                let h = crate::text::paragraph_height(para, wide, &fonts);
-                let at = Rect::new(f.x, top, f.w, h);
-                top += h;
-                own_backs = view.behind(&shapes[..i], t.fill.as_ref(), at, shape);
-            }
-            let backs = if own_backs.is_empty() {
-                &backs
-            } else {
-                &own_backs
-            };
-            for run in &para.runs {
-                if run.text.trim().is_empty() {
-                    continue;
-                }
-                let s = &run.style;
-                let against = |back: Rgb| {
-                    let back = match &s.highlight {
-                        Some(h) => design.rgb_over(h, back),
-                        None => back,
-                    };
-                    let mut ratio = contrast(design.rgb_over(&s.color, back), back);
-                    if let Some(line) = &s.outline {
-                        ratio = ratio.max(contrast(design.rgb_over(line, back), back));
-                    }
-                    if let crate::text::RunKind::Math(f) = &run.kind {
-                        for c in f.colors() {
-                            ratio = ratio.min(contrast(design.rgb_over(&c, back), back));
-                        }
-                    }
-                    ratio
-                };
-                let Some(ratio) = least(backs, against) else {
-                    continue;
-                };
-                let large = s.size >= 18.0 || (s.bold && s.size >= 14.0);
-                let need = if large {
-                    MIN_CONTRAST_LARGE
-                } else {
-                    MIN_CONTRAST
-                };
-                if ratio < need - 0.05 && worst.is_none_or(|(r, _)| ratio < r) {
-                    worst = Some((ratio, need));
-                }
-            }
-        }
+        let worst = palest(&view, &shapes[..i], (&t.text, t.fill.as_ref()), f, shape);
         if let Some((ratio, need)) = worst {
-            let least = faint.entry(path).or_insert((ratio, need));
-            if ratio < least.0 {
-                *least = (ratio, need);
-            }
+            note(path, ratio, need, None);
         }
     }
-    for (path, (ratio, need)) in faint {
+    for (path, (ratio, need, cell)) in faint {
+        let place = cell.map_or(String::new(), |(r, c)| format!(" in row {r}, column {c}"));
         push(
             out,
             path,
             format!(
-                "text has a contrast of {ratio:.1} to 1 against its background; {need:.1} to 1 is the least"
+                "text{place} has a contrast of {ratio:.1} to 1 against its background; {need:.1} to 1 is the least"
             ),
-            "use a darker or lighter colour for the text",
+            if charts.contains(path) {
+                "put an element with a plain fill behind the chart, or choose another layout or background"
+            } else {
+                "use a darker or lighter colour for the text"
+            },
         );
     }
     for (path, size) in small {

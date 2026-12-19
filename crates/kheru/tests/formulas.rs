@@ -661,6 +661,25 @@ fn data_never_becomes_notation_wherever_the_formula_stands() {
         assert!(!slide.contains("<m:f>"), "{doc}");
         assert!(slide.contains("frac"), "{doc}");
     }
+    // The same for what a parameter is when nothing is given.
+    for default in [
+        json!("{{n}}"),
+        json!("a{{n}}"),
+        json!({"title": "T", "equation": "x {{n}}"}),
+    ] {
+        let content = if default.is_object() {
+            json!(["{{v}}"])
+        } else {
+            json!([{"title": "T", "equation": "x {{v}}"}])
+        };
+        let (_, slide) = make(&json!({"kheru": 1, "data": {"n": "\\frac{1}{2}"},
+                   "components": {"c": {"params": {"v": default}, "content": content}},
+                   "slides": [{"type": "use", "component": "c"}]}));
+        assert!(
+            !slide.contains("<m:f>") && slide.contains("frac"),
+            "{slide}"
+        );
+    }
     // A parameter may be called like a property and is text as before.
     let (_, slide) = make(&used(
         "c",

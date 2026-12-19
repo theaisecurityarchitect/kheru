@@ -1179,7 +1179,7 @@ impl Builder<'_> {
                 Some("use a column chart to compare several series"),
             );
         }
-        let mut style = self.design.chart_style(ink);
+        let mut style = self.chart_style(ink);
         style.text.lang.clone_from(&self.lang);
         if !e.colors.is_empty() {
             style.palette = e.colors.iter().map(|p| p.0).collect();
@@ -1333,6 +1333,17 @@ impl Builder<'_> {
             }
         }
         self.finish_chart(e, chart, frame, path, ph, out);
+    }
+
+    /// The look of a chart. Its small text is a little paler than other text,
+    /// but only where that reads well: not on a background of a template,
+    /// which may have many colours.
+    pub(crate) fn chart_style(&self, ink: Color) -> c::ChartStyle {
+        let mut style = self.design.chart_style(ink);
+        if self.design.layouts.iter().any(|l| l.part.is_some()) {
+            style.text.fill = Some(Fill::Solid(ink));
+        }
+        style
     }
 
     /// Makes a shape of a chart.

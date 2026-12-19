@@ -884,3 +884,49 @@ fn each_kind_of_slide_gets_its_own_layout() {
         );
     }
 }
+
+#[test]
+fn text_in_tables_and_charts_is_checked_against_what_is_behind_it() {
+    // A light panel on the left, a dark one on the right.
+    let block = |x: i64, color: &str| {
+        format!(
+            r#"{{"type": "shape", "x": {x}, "y": 130, "width": 420, "height": 300, "fill": "{color}", "alt": ""}}"#
+        )
+    };
+    let warnings = |element: &str| {
+        let json = format!(
+            r##"{{"kheru": 1, "slides": [{{"layout": "title_only", "title": "T", "elements": [{}, {}, {element}]}}]}}"##,
+            block(60, "#FFFFFF"),
+            block(480, "#101010"),
+        );
+        let out = render(json.as_bytes(), &Assets::new(), &Limits::default())
+            .unwrap_or_else(|f| panic!("{f}"));
+        out.warnings
+            .into_iter()
+            .filter(|w| w.message.contains("contrast"))
+            .map(|w| (w.path, w.message))
+            .collect::<Vec<_>>()
+    };
+    let table = |x: i64, cell: &str| {
+        format!(
+            r#"{{"type": "table", "x": {x}, "y": 160, "width": 380, "header": [["a", "b"]], "rows": [["c", {cell}]]}}"#
+        )
+    };
+    let chart = |x: i64| {
+        format!(
+            r#"{{"type": "chart", "kind": "line", "alt": "x", "x": {x}, "y": 150, "width": 380, "height": 260, "series": [{{"name": "s", "values": [1, 2]}}]}}"#
+        )
+    };
+    assert_eq!(warnings(&table(80, r#""d""#)), []);
+    assert_eq!(warnings(&chart(80)), []);
+    assert_eq!(warnings(&chart(500)).len(), 1);
+    let cell = r##"{"type": "cell", "content": "d", "color": "#EEEEEE"}"##;
+    let found = warnings(&table(80, cell));
+    assert!(
+        found.len() == 1 && found[0].1.contains("in row 2, column 2"),
+        "{found:?}"
+    );
+    // The fill of the cell itself counts.
+    let cell = r##"{"type": "cell", "content": "d", "color": "#EEEEEE", "fill": "#222222"}"##;
+    assert_eq!(warnings(&table(80, cell)), []);
+}

@@ -438,7 +438,7 @@ impl Builder<'_> {
             secondary: false,
             labels: None,
         }];
-        let mut style = self.design.chart_style(ink);
+        let mut style = self.chart_style(ink);
         style.text.lang.clone_from(&self.lang);
         let labelled = !e.labels.1 && e.labels.0.as_ref().is_none_or(|l| l.value);
         if labelled {
@@ -592,7 +592,7 @@ impl Builder<'_> {
 
         // A number stands on its bar where it fits, and to the right of it
         // where it does not.
-        let mut style = self.design.chart_style(ink);
+        let mut style = self.chart_style(ink);
         style.text.lang.clone_from(&self.lang);
         let look = |rgb: [u8; 3]| RunProps {
             fill: Some(Fill::Solid(Color::rgb(rgb[0], rgb[1], rgb[2]))),
