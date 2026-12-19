@@ -187,8 +187,11 @@ fn color_at(design: &Design, fill: &Fill, frame: &Rect, x: f64, y: f64) -> Optio
                 let reach = (sin.abs() + cos.abs()) / 2.0;
                 (fx * cos + fy * sin) / reach.max(1e-6) / 2.0 + 0.5
             }
-            // The last colour is reached in the corners.
-            GradientKind::Radial => fx.hypot(fy) * std::f64::consts::SQRT_2,
+            // A circle that goes through the corners.
+            GradientKind::Radial => {
+                let away = (fx * frame.w).hypot(fy * frame.h);
+                away * 2.0 / frame.w.hypot(frame.h).max(1e-6)
+            }
         };
     let next = stops.iter().position(|s| f64::from(s.0) >= at);
     let (a, b) = match next {

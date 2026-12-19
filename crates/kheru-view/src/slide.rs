@@ -1221,16 +1221,17 @@ impl<'d, 'a> Page<'d, 'a> {
             } => {
                 let at = (center.0 * w, center.1 * h);
                 let (rx, ry) = (at.0.max(w - at.0), at.1.max(h - at.1));
-                // A circle goes through the furthest corner.
-                let by = if *square {
-                    1.0
+                // A circle is one also in a long shape, and goes through the
+                // furthest corner.
+                let reach = if *square {
+                    (rx, ry)
                 } else {
-                    std::f64::consts::SQRT_2
+                    (rx.hypot(ry), rx.hypot(ry))
                 };
                 Paint::Radial {
                     stops: stops.clone(),
                     center: at,
-                    reach: (rx * by, ry * by),
+                    reach,
                     square: *square,
                 }
             }
