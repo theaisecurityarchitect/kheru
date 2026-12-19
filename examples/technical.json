@@ -1,0 +1,45 @@
+{
+  "kheru": 1,
+  "info": { "title": "How we measure", "author": "Example Ltd" },
+  "slides": [
+    { "title": "How we measure", "subtitle": "Formulas and code on slides" },
+    {
+      "title": "The mean hides what matters",
+      "equation": "\\bar{x} = \\frac{1}{n} \\sum_{i=1}^{n} x_i \\qquad s = \\sqrt{\\frac{1}{n-1} \\sum_{i=1}^{n} (x_i - \\bar{x})^2}",
+      "notes": ["The mean ", { "type": "math", "tex": "\\bar{x}" }, " says nothing about outliers."]
+    },
+    {
+      "title": ["When is ", { "type": "math", "tex": "p < 0.05" }, " enough?"],
+      "bullets": [
+        ["The error falls with ", { "type": "math", "tex": "1 / \\sqrt{n}" }, ", so four times the data halves it"],
+        ["We reject below ", { "type": "math", "tex": "\\alpha = 0.05", "color": "accent" }, " and report every ", { "type": "math", "tex": "p" }],
+        ["A test needs a power of ", { "type": "math", "tex": "1 - \\beta \\ge 0.8" }]
+      ],
+      "equation": { "tex": "t = \\frac{\\bar{x}_1 - \\bar{x}_2}{\\sqrt{\\frac{s_1^2}{n_1} + \\frac{s_2^2}{n_2}}}", "alt": "t is the difference of the means divided by its standard error" }
+    },
+    {
+      "title": "Step by step",
+      "equation": "\\operatorname{Var}(X) &= E\\left[(X - \\mu)^2\\right] \\\\ &= E[X^2] - 2\\mu E[X] + \\mu^2 \\\\ &= E[X^2] - \\mu^2"
+    },
+    {
+      "title": "The same in code",
+      "code": {
+        "language": "python",
+        "line_numbers": true,
+        "marked_lines": [4],
+        "text": "def variance(values):\n    \"\"\"The sample variance in one pass.\"\"\"\n    mean, total = 0.0, 0.0\n    for n, x in enumerate(values, start=1):\n        step = x - mean\n        mean += step / n\n        total += step * (x - mean)\n    return total / (n - 1)\n"
+      }
+    },
+    {
+      "title": "Formulas stand in tables as well",
+      "table": {
+        "header": [["Distribution", "Density", "Mean"]],
+        "rows": [
+          ["Normal", { "type": "math", "tex": "\\frac{1}{\\sigma\\sqrt{2\\pi}} e^{-\\frac{(x-\\mu)^2}{2\\sigma^2}}" }, { "type": "math", "tex": "\\mu" }],
+          ["Exponential", { "type": "math", "tex": "\\lambda e^{-\\lambda x}" }, { "type": "math", "tex": "1/\\lambda" }],
+          ["Poisson", { "type": "math", "tex": "\\frac{\\lambda^k e^{-\\lambda}}{k!}" }, { "type": "math", "tex": "\\lambda" }]
+        ]
+      }
+    }
+  ]
+}

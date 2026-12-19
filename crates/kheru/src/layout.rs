@@ -274,6 +274,7 @@ fn field_of(block: &Block) -> &'static str {
         Block::Chart(_) => "chart",
         Block::Diagram(_) => "diagram",
         Block::Code(_) => "code",
+        Block::Equation(_) => "equation",
         Block::Table(_) => "table",
         Block::Numbers(_) => "numbers",
         Block::Timeline(_) => "timeline",
@@ -679,6 +680,19 @@ impl<'a> Builder<'a> {
                     style: style.clone(),
                     link: None,
                 }),
+                Span::Math(m) => {
+                    let mut inner = style.clone();
+                    self.apply(&mut inner, &m.0.style, path);
+                    self.formula_losses(&m.1, path);
+                    // Every part of a formula counts as a piece of text.
+                    self.run_count += m.1.parts();
+                    out.push(Run {
+                        kind: RunKind::Math(m.1.clone()),
+                        text: m.words().to_owned(),
+                        style: inner,
+                        link: link.cloned(),
+                    });
+                }
                 Span::Styled(s) => {
                     let mut inner = style.clone();
                     match s.kind.as_str() {
@@ -1407,6 +1421,14 @@ impl<'a> Builder<'a> {
                     grows: false,
                 }
             }
+            Block::Equation(e) => {
+                let (pref, min) = self.equation_height(e, width);
+                Want {
+                    min,
+                    pref,
+                    grows: false,
+                }
+            }
             Block::Chart(_) => Want {
                 min: 120.0 * s,
                 pref: 260.0 * s,
@@ -1537,7 +1559,7 @@ impl<'a> Builder<'a> {
                     "PowerPoint cannot turn tables and charts; the element stands upright",
                     None,
                 ),
-                Block::Diagram(_) | Block::Code(_) => {
+                Block::Diagram(_) | Block::Code(_) | Block::Equation(_) => {
                     for shape in &mut out[before..] {
                         shape.rotate = turn;
                     }
@@ -1606,6 +1628,7 @@ impl<'a> Builder<'a> {
             Block::Chart(e) => self.chart(e, frame, ink, path, ph, out),
             Block::Diagram(e) => self.diagram(e, frame, ink, path, out),
             Block::Code(e) => self.code(e, frame, ink, path, out),
+            Block::Equation(e) => self.equation(e, frame, ink, path, out),
             Block::Numbers(e) => {
                 self.numbers(&e.items, e.cards, frame, ink, &format!("{path}/items"), out)
             }
@@ -1836,7 +1859,7 @@ impl<'a> Builder<'a> {
         let used: f64 = heights.iter().sum::<f64>() + gaps;
         // Text starts at the top, as text does everywhere else.
         let lone_element = segments.len() == 1
-            && matches!(segments[0], Segment::Element(b, _) if !matches!(b, Block::Text(_) | Block::Code(_)));
+            && matches!(segments[0], Segment::Element(b, _) if !matches!(b, Block::Text(_) | Block::Code(_) | Block::Equation(_)));
         let mut y = region.y
             + if lone_element {
                 ((region.h - used) / 2.0).max(0.0)
@@ -1965,7 +1988,7 @@ impl<'a> Builder<'a> {
             Layout::Quote
         } else if slide.chart.is_some() {
             Layout::Chart
-        } else if slide.diagram.is_some() || slide.code.is_some() {
+        } else if slide.diagram.is_some() || slide.code.is_some() || slide.equation.is_some() {
             Layout::Text
         } else if slide.table.is_some() {
             Layout::Table
@@ -2301,6 +2324,7 @@ impl<'a> Builder<'a> {
             ("chart", slide.chart.is_some()),
             ("diagram", slide.diagram.is_some()),
             ("code", slide.code.is_some()),
+            ("equation", slide.equation.is_some()),
             ("table", slide.table.is_some()),
             ("numbers", !slide.numbers.is_empty()),
             ("timeline", !slide.timeline.is_empty()),
@@ -2382,6 +2406,9 @@ impl<'a> Builder<'a> {
         }
         if let Some(c) = &slide.code {
             main.push(Block::Code(Box::new(c.0.clone())));
+        }
+        if let Some(e) = &slide.equation {
+            main.push(Block::Equation(Box::new(e.0.clone())));
         }
         if let Some(t) = &slide.table {
             main.push(Block::Table(Box::new(t.clone())));
@@ -2739,7 +2766,7 @@ impl<'a> Builder<'a> {
                 let wide = main.len() == 1
                     && matches!(
                         main[0],
-                        Block::Chart(_) | Block::Diagram(_) | Block::Code(_)
+                        Block::Chart(_) | Block::Diagram(_) | Block::Code(_) | Block::Equation(_)
                     )
                     && has_text
                     && body.iter().all(Block::is_text);
@@ -2774,6 +2801,16 @@ impl<'a> Builder<'a> {
                             ink,
                             &style,
                             &format!("{path}/content"),
+                            &mut shapes,
+                        );
+                    } else if body.is_empty() && matches!(main[..], [Block::Equation(_)]) {
+                        // A formula by itself stands in the middle.
+                        self.element(
+                            &main[0],
+                            region,
+                            ink,
+                            &format!("{path}/equation"),
+                            None,
                             &mut shapes,
                         );
                     } else if body.is_empty() && main.len() == 1 {
@@ -2926,6 +2963,11 @@ impl<'a> Builder<'a> {
                 "source",
             ),
             (slide.code.as_ref().is_some_and(|c| c.1), "code", "text"),
+            (
+                slide.equation.as_ref().is_some_and(|e| e.1),
+                "equation",
+                "tex",
+            ),
         ];
         if !slide.bullets.is_empty() {
             renames.push((

@@ -450,6 +450,8 @@ struct Writer<'a> {
     marks: Vec<(u32, u32)>,
     /// How deep in groups the shape being written lies.
     in_group: usize,
+    /// Whether formulas are written as such just now, not in plain text.
+    formulas: bool,
 }
 
 impl Writer<'_> {
@@ -512,7 +514,44 @@ impl Writer<'_> {
                 tooltip: tip.map(str::to_owned),
             })
         };
-        to_body(text, &mut link)
+        to_body(text, self.formulas, &mut link)
+    }
+
+    /// Writes a shape. One with formulas is written twice: for programs
+    /// that know formulas on slides, and with plain characters for others.
+    fn shape(
+        &mut self,
+        w: &mut XmlWriter,
+        shape: &Shape,
+        id: u32,
+        part: &str,
+    ) -> Result<(), Error> {
+        let math = match &shape.kind {
+            ShapeKind::Text(t) => t.text.has_math(),
+            ShapeKind::Table(t) => t
+                .rows
+                .iter()
+                .flat_map(|(_, cells)| cells)
+                .any(|c| c.text.has_math()),
+            _ => false,
+        };
+        if !math {
+            return self.one_shape(w, shape, id, part);
+        }
+        w.start("mc:AlternateContent").attr("xmlns:mc", ns::MC);
+        w.start("mc:Choice")
+            .attr("xmlns:a14", crate::math::NS_A14)
+            .attr("Requires", "a14");
+        self.formulas = true;
+        let done = self.one_shape(w, shape, id, part);
+        self.formulas = false;
+        done?;
+        w.end();
+        w.start("mc:Fallback");
+        self.one_shape(w, shape, id, part)?;
+        w.end();
+        w.end();
+        Ok(())
     }
 
     /// The non-visual properties every shape starts with.
@@ -756,7 +795,7 @@ impl Writer<'_> {
         w.end();
     }
 
-    fn shape(
+    fn one_shape(
         &mut self,
         w: &mut XmlWriter,
         shape: &Shape,
@@ -1604,6 +1643,7 @@ pub fn write(scene: &Scene, package: Option<Package>) -> Result<Vec<u8>, Error> 
         authors: Authors::default(),
         marks: Vec::new(),
         in_group: 0,
+        formulas: false,
     };
     let has_notes = scene.slides.iter().any(|s| s.notes.is_some());
     wr.pkg.relate(ROOT, ns::rel::OFFICE_DOCUMENT, PRESENTATION);
@@ -2171,6 +2211,7 @@ fn write_into(
         authors,
         marks: Vec::new(),
         in_group: 0,
+        formulas: false,
     };
 
     let p = pres

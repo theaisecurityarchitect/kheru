@@ -492,7 +492,7 @@ fn blank(para: &crate::text::Para) -> bool {
     para.runs.iter().all(|r| match r.kind {
         crate::text::RunKind::Text => r.text.trim().is_empty(),
         crate::text::RunKind::Break => true,
-        crate::text::RunKind::SlideNumber => false,
+        crate::text::RunKind::SlideNumber | crate::text::RunKind::Math(_) => false,
     })
 }
 

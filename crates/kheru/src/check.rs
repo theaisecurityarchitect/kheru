@@ -202,7 +202,12 @@ pub fn slide(design: &Design, slide: &SceneSlide, out: &mut Vec<Problem>) {
                     Some(h) => design.rgb_over(h, back),
                     None => back,
                 };
-                let ratio = contrast(design.rgb_over(&s.color, back), back);
+                let mut ratio = contrast(design.rgb_over(&s.color, back), back);
+                if let crate::text::RunKind::Math(f) = &run.kind {
+                    for c in f.colors() {
+                        ratio = ratio.min(contrast(design.rgb_over(&c, back), back));
+                    }
+                }
                 let large = s.size >= 18.0 || (s.bold && s.size >= 14.0);
                 let need = if large {
                     MIN_CONTRAST_LARGE

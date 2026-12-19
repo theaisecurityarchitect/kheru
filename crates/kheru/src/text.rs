@@ -134,7 +134,7 @@ pub enum LinkTarget {
 }
 
 /// What a run is.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum RunKind {
     /// Text.
     Text,
@@ -142,6 +142,8 @@ pub enum RunKind {
     Break,
     /// The slide number.
     SlideNumber,
+    /// A formula. The text of the run is what it says in plain characters.
+    Math(std::sync::Arc<crate::math::Formula>),
 }
 
 /// A run of text.
@@ -209,6 +211,14 @@ impl Text {
         }
     }
 
+    /// Whether there is a formula in the text.
+    pub fn has_math(&self) -> bool {
+        self.paras
+            .iter()
+            .flat_map(|p| &p.runs)
+            .any(|r| matches!(r.kind, RunKind::Math(_)))
+    }
+
     /// Whether there is no visible text.
     pub fn is_blank(&self) -> bool {
         // A line end shows nothing; a slide number does.
@@ -216,7 +226,7 @@ impl Text {
             p.runs.iter().all(|r| match r.kind {
                 RunKind::Text => r.text.trim().is_empty(),
                 RunKind::Break => true,
-                RunKind::SlideNumber => false,
+                RunKind::SlideNumber | RunKind::Math(_) => false,
             })
         })
     }
@@ -530,6 +540,20 @@ pub fn measure(text: &Text, width: f64, fonts: &Fonts) -> Measured {
                 b.end_line(size);
                 continue;
             }
+            if let RunKind::Math(f) = &run.kind {
+                // As high as text of that size would be.
+                let high = (f.reach.0 + f.reach.1) * size / line_height(1.0);
+                let many = f.pieces.len() > 1;
+                for (i, w) in f.pieces.iter().enumerate() {
+                    if many && i > 0 {
+                        b.word(&word, size);
+                        word.clear();
+                    }
+                    b.line_size = b.line_size.max(high);
+                    word.push(w * size);
+                }
+                continue;
+            }
             for c in run.text.chars() {
                 if c == '\n' || c == '\u{000B}' {
                     b.word(&word, size);
@@ -762,6 +786,26 @@ pub fn level_props(level: &LevelStyle) -> dml::ParaProps {
     p
 }
 
+/// Writes a formula with what its text may carry.
+fn math_run(
+    f: &crate::math::Formula,
+    mut props: dml::RunProps,
+    style: &CharStyle,
+    base: &CharStyle,
+    alone: Option<Align>,
+) -> String {
+    // Capitals, raising and spacing have no meaning in a formula.
+    props.caps = (base.upper || base.smallcaps).then_some("none");
+    props.baseline = (base.baseline != 0).then_some(0);
+    props.spacing = (base.tracking != 0.0).then_some(0);
+    let align = alone.map(|a| match a {
+        Align::Left | Align::Justify => "left",
+        Align::Center => "centerGroup",
+        Align::Right => "right",
+    });
+    crate::math::write(f, props, style.size, align)
+}
+
 fn anchor_name(a: VAlign) -> &'static str {
     match a {
         VAlign::Top => "t",
@@ -771,9 +815,11 @@ fn anchor_name(a: VAlign) -> &'static str {
 }
 
 /// Turns laid-out text into a DrawingML text body. `link` makes the
-/// relationship for a link and returns the hyperlink to write.
+/// relationship for a link and returns the hyperlink to write. Formulas are
+/// written as such if `formulas` says so, else in plain characters.
 pub fn to_body(
     text: &Text,
+    formulas: bool,
     link: &mut dyn FnMut(&LinkTarget, Option<&str>) -> Option<dml::Hyperlink>,
 ) -> dml::TextBody {
     let mut props = dml::BodyProps::default();
@@ -801,6 +847,8 @@ pub fn to_body(
         .iter()
         .map(|p| {
             let mut runs = Vec::new();
+            let alone = (p.runs.iter().filter(|r| !r.text.is_empty()).count() == 1)
+                .then_some(p.style.align);
             for r in &p.runs {
                 let mut rp = run_props(&r.style, &p.base.chars);
                 // The language is said on every run: no style of the
@@ -810,8 +858,17 @@ pub fn to_body(
                 if let Some((target, tip)) = &r.link {
                     rp.link = link(target, tip.as_deref());
                 }
-                match r.kind {
-                    RunKind::Text => {
+                match &r.kind {
+                    RunKind::Math(f) if formulas => {
+                        runs.push(dml::Run::Math(math_run(
+                            f,
+                            rp,
+                            &r.style,
+                            &p.base.chars,
+                            alone,
+                        )));
+                    }
+                    RunKind::Text | RunKind::Math(_) => {
                         // A line end inside a run is a break of its own.
                         let mut first = true;
                         for piece in r.text.split(['\n', '\u{000B}']) {

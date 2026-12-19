@@ -12,6 +12,7 @@ use crate::code::{CodeEl, CodeShort};
 use crate::curve::{CurvePath, RelPoint};
 use crate::decode::{Cx, Decode, Defs, Object, decode_map, object, object_body, suggest, words};
 use crate::diagram::{DiagramShort, DiagramSource};
+use crate::equation::{EquationEl, EquationShort, MathEl, Read};
 use crate::motion::{Animate, EffectSpec, Transition};
 use crate::values::{
     Dim, Factor, FillSpec, Finish, Length, OneOrMany, Paint, ShadowSpec, StrokeSpec, Weight,
@@ -120,6 +121,7 @@ pub const INLINE_KINDS: &[&str] = &[
     "sub",
     "super",
     "code",
+    "math",
     "link",
     "linebreak",
     "slide_number",
@@ -134,6 +136,8 @@ pub enum Span {
     Styled(Box<Styled>),
     /// A link.
     Link(Box<Link>),
+    /// A formula.
+    Math(Box<Read<MathEl>>),
     /// A forced line break.
     Break,
     /// The number of the slide.
@@ -159,6 +163,7 @@ impl Inline {
             Span::Text(t) => t.is_empty(),
             Span::Styled(s) => s.text.is_empty(),
             Span::Link(l) => l.text.is_empty() && l.to.is_empty(),
+            Span::Math(_) => false,
             Span::Break => true,
             Span::SlideNumber => false,
         })
@@ -183,6 +188,7 @@ impl Inline {
                         l.text.push_plain(out);
                     }
                 }
+                Span::Math(m) => out.push_str(m.words()),
                 Span::Break => out.push(' '),
                 Span::SlideNumber => out.push('#'),
             }
@@ -241,6 +247,7 @@ fn decode_inline_into(v: &Value, cx: &mut Cx, out: &mut Vec<Span>) {
                         only_type(m, cx);
                         Span::SlideNumber
                     }
+                    "math" => Span::Math(Box::new(Read::<MathEl>::decode(m, cx)?)),
                     "link" => Span::Link(Box::new(decode_map(m, cx, &["type"]))),
                     kind => {
                         let mut s: Styled = decode_map(m, cx, &["type", "kind"]);
@@ -312,6 +319,7 @@ impl Decode for Inline {
             for kind in SPAN_KINDS {
                 options.push(tagged_schema::<Styled>(defs, kind, &["kind"]));
             }
+            options.push(tagged_schema::<MathEl>(defs, "math", &[]));
             options.push(tagged_schema::<Link>(defs, "link", &[]));
             options.push(json!({ "type": "object", "properties": { "type": { "enum": ["linebreak", "slide_number"] } }, "required": ["type"], "additionalProperties": false }));
             options.push(json!({ "type": "array", "items": { "$ref": "#/$defs/Inline" } }));
@@ -1293,6 +1301,7 @@ pub const ELEMENT_KINDS: &[&str] = &[
     "chart",
     "diagram",
     "code",
+    "equation",
     "shape",
     "line",
     "curve",
@@ -1330,6 +1339,8 @@ pub enum Block {
     Diagram(Box<DiagramEl>),
     /// Program code.
     Code(Box<CodeEl>),
+    /// A formula.
+    Equation(Box<Read<EquationEl>>),
     /// A shape.
     Shape(Box<ShapeEl>),
     /// A line.
@@ -1387,6 +1398,7 @@ impl Block {
             Self::Chart(e) => &e.place,
             Self::Diagram(e) => &e.place,
             Self::Code(e) => &e.place,
+            Self::Equation(e) => &e.0.place,
             Self::Shape(e) => &e.place,
             Self::Curve(e) => &e.place,
             Self::Polygon(e) => &e.place,
@@ -1435,6 +1447,7 @@ impl Block {
                 "chart" => Self::Chart(Box::new(decode_map(m, cx, t))),
                 "diagram" => Self::Diagram(Box::new(decode_map(m, cx, t))),
                 "code" => Self::Code(Box::new(decode_map(m, cx, t))),
+                "equation" => Self::Equation(Box::new(Read::<EquationEl>::decode(m, cx)?)),
                 "shape" => Self::Shape(Box::new(decode_map(m, cx, t))),
                 "line" => Self::Line(Box::new(decode_map(m, cx, t))),
                 "curve" => Self::Curve(Box::new(decode_map(m, cx, t))),
@@ -1571,6 +1584,7 @@ impl Decode for Content {
                 tagged_schema::<ChartEl>(defs, "chart", &[]),
                 tagged_schema::<DiagramEl>(defs, "diagram", &[]),
                 tagged_schema::<CodeEl>(defs, "code", &[]),
+                tagged_schema::<EquationEl>(defs, "equation", &[]),
                 tagged_schema::<ShapeEl>(defs, "shape", &[]),
                 tagged_schema::<LineEl>(defs, "line", &[]),
                 tagged_schema::<CurveEl>(defs, "curve", &[]),
@@ -1672,6 +1686,9 @@ object! {
         /// Program code that fills the slide: its text, or an object with
         /// `text`, `language` and the other settings of a `code` element.
         pub code: Option<CodeShort>,
+        /// A formula that fills the slide, in the notation of LaTeX, or an
+        /// object with `tex` and `alt`.
+        pub equation: Option<EquationShort>,
         /// The table of a table slide.
         pub table: Option<TableEl>,
         /// The figures of a numbers slide.

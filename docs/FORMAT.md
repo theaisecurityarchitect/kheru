@@ -69,7 +69,7 @@ that.
 | `content` | The body: text and elements, one below the other. |
 | `bullets` | A shortcut for a bulleted list as the body. |
 | `left`, `right` | The columns of a `two_columns` or `comparison` slide; `left_title`, `right_title` are the headings of a comparison. |
-| `picture`, `chart`, `table`, `quote`, `diagram`, `code` | The one thing the slide shows. |
+| `picture`, `chart`, `table`, `quote`, `diagram`, `code`, `equation` | The one thing the slide shows. |
 | `numbers`, `timeline`, `team` | The items of such a slide. |
 | `takeaway` | One line under the content that sums the slide up. |
 | `elements` | Elements placed by hand, on top of what the layout holds. |
@@ -132,6 +132,7 @@ Text is a string, or a list of pieces:
 | `code` | A font with letters of one width. |
 | `span` | Text with settings of its own, see below. |
 | `link` | `to` is an https, http, mailto or tel address, or a slide: `#3`, `#next`, `#previous`, `#first`, `#last`. `tooltip` is shown while the pointer rests on it. |
+| `math` | A formula: `tex`, `alt`, see [Formulas](#formulas). |
 | `linebreak` | A new line in the same paragraph. |
 | `slide_number` | The number of the slide. |
 
@@ -170,6 +171,7 @@ one paragraph made of pieces.
 | `table` | See [Tables](#tables). |
 | `diagram` | A diagram in the Mermaid notation, drawn with shapes: `source`, `alt`, see [Diagrams](#diagrams). |
 | `code` | Program code in the colours of its language, see [Code](#code). Among other text it stands in the line. |
+| `equation` | A formula on a line of its own: `tex`, `alt`, see [Formulas](#formulas). |
 | `chart` | See [Charts](#charts). |
 | `shape` | A shape, optionally with text: `shape`, `content`, `fill`, `stroke`, `radius`, `shadow`, `alt`. Shapes: `rect`, `rounded`, `ellipse`, `triangle`, `diamond`, `arrow_right`, `arrow_left`, `arrow_up`, `arrow_down`, `chevron`, `pentagon`, `tag` (a pentagon that points to the right), `star`, `hexagon`, `cloud`, `callout`, `heart`, `plus`, `pill`, or a preset name of DrawingML such as `flowChartDecision`. |
 | `line` | A line or arrow: `from` and `to`, each a point `[x, y]` or the name of an element; `route`, `stroke`, `start` and `end` (`arrow`, `triangle`, `circle`, `diamond`), `alt`. See [Drawings](#drawings). |
@@ -532,6 +534,46 @@ fills the slide, beside the text if there is some; as an element,
   that object and so is searched as well: hand it over as one placeholder.
 
 For figures, prefer a [chart](#charts): its data can be edited.
+
+## Formulas
+
+Formulas are written in the notation of LaTeX and become formulas of
+PowerPoint, which can be changed there. `math` is a formula in a line of text,
+also in a title or a table; `equation` one on a line of its own. As the
+`equation` of a slide it fills the slide, beside the text if there is some.
+
+```json
+{"title": ["When is ", {"type": "math", "tex": "p < 0.05"}, " enough?"],
+ "bullets": [["The error falls with ", {"type": "math", "tex": "1 / \\sqrt{n}"}]],
+ "equation": "(a+b)^2 &= a^2 + 2ab + b^2 \\\\ &\\ge 4ab"}
+```
+
+In JSON every backslash is written twice, so that `\\` at the end of a line of
+a formula becomes four. `&` aligns several lines at a sign.
+
+- An `equation` takes `tex`, `alt`, its place and the properties of text, such
+  as `size`, `color` and `align`. Without a size it is as large as its room
+  allows, up to 40 points on a slide of its own and 28 among other content.
+- `alt` of an `equation` says in words what it means, for those who cannot see
+  it. `alt` of a `math` is shown where only plain text is possible: in speaker
+  notes and in programs that do not know formulas on slides. Without one a
+  formula is told in plain characters, such as "a^2 + b^2 = c^2".
+- The same notation is known as in Medu: fractions, binomials, roots, sums and
+  integrals with limits, `\left … \middle … \right`, accents, braces with
+  labels, `\overset`, the alphabets `\mathbf`, `\mathbb`, `\mathcal` and
+  others, `\text`, `\operatorname`, `\textcolor` (with the colours of Kheru,
+  such as `accent2`), `\cancel`, `\boxed`, matrices, `cases`, `array`,
+  `aligned`, and the usual signs and functions. A name that is not known is an
+  error with a suggestion. There are no definitions of your own.
+- `{{` begins a [placeholder](#data), also in a formula; write `{ {` where two
+  braces are meant.
+- PowerPoint draws the formula, so some things are its own choice: the size of
+  indices, how far `\big` brackets reach (they grow with what they hold), and
+  the size that `\displaystyle` and `\dfrac` ask for. Lines between the
+  columns of an `array` and more room below a row do not exist there; a warning
+  says so. Formulas have no numbers.
+
+`examples/technical.json` shows them.
 
 ## Code
 

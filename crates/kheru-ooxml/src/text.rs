@@ -279,6 +279,9 @@ pub enum Run {
     /// (`slidenum`, `datetime1`, ...), properties and the text shown until
     /// the field is updated.
     Field(&'static str, RunProps, String),
+    /// A formula, written already: an `a14:m` element. The shape has to
+    /// stand in a choice that requires `a14`.
+    Math(String),
 }
 
 /// A paragraph.
@@ -316,6 +319,9 @@ impl Paragraph {
                     }
                     w.text_elem("a:t", text);
                     w.end();
+                }
+                Run::Math(xml) => {
+                    w.raw(xml);
                 }
                 Run::Break => {
                     w.start("a:br").end();

@@ -226,6 +226,18 @@ Diagrams are written in the Mermaid notation, read and laid out by Iteru, the
 sister project, and become shapes and attached lines in the colours of the
 theme. See [the format](docs/FORMAT.md#diagrams) and `examples/diagrams.json`.
 
+## Formulas and code
+
+```json
+{"title": ["When is ", {"type": "math", "tex": "p < 0.05"}, " enough?"],
+ "equation": "\\bar{x} = \\frac{1}{n} \\sum_{i=1}^{n} x_i"}
+```
+
+Formulas in the notation of LaTeX become formulas that can be changed in
+PowerPoint. Program code is coloured by its language. See
+[Formulas](docs/FORMAT.md#formulas), [Code](docs/FORMAT.md#code) and
+`examples/technical.json`.
+
 ## Movement
 
 ```json
