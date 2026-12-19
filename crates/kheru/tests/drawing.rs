@@ -812,3 +812,127 @@ fn a_chart_in_a_group_may_be_grouped() {
     let (slides, _) = make(&slide(chart));
     assert!(shape(&slides[0], "C").contains("noGrp"));
 }
+
+#[test]
+fn the_handles_of_a_shape_can_be_set() {
+    let (slides, warnings) = make(&slide(
+        r#"{"type": "shape", "shape": "arrow_right", "name": "A", "x": 100, "y": 100, "width": 100, "height": 60, "adjust": [null, 1.2]},
+            {"type": "shape", "shape": "blockArc", "name": "B", "x": 300, "y": 100, "width": 100, "height": 100, "adjust": [200, 340, 0.1]},
+            {"type": "shape", "shape": "star", "name": "S", "x": 500, "y": 100, "width": 100, "height": 100, "adjust": 0.4}"#,
+    ));
+    assert_eq!(warnings, Vec::new());
+    let a = shape(&slides[0], "A");
+    assert!(a.contains(r#"<a:gd name="adj2" fmla="val 120000"/>"#) && !a.contains("adj1"));
+    let b = shape(&slides[0], "B");
+    for part in [
+        r#""adj1" fmla="val 12000000""#,
+        r#""adj2" fmla="val 20400000""#,
+        r#""adj3" fmla="val 10000""#,
+    ] {
+        assert!(b.contains(part), "{b}");
+    }
+    assert!(shape(&slides[0], "S").contains(r#"<a:gd name="adj" fmla="val 40000"/>"#));
+}
+
+#[test]
+fn handles_a_shape_does_not_have_are_told() {
+    for (shape, adjust, said) in [
+        ("heart", "[0.5]", "has no handles"),
+        ("arrow_right", "[0.5, 0.5, 0.5]", "has 2 handles"),
+        ("star", "[0.5, 0.5]", "has one handle"),
+        ("star", "[1e9]", "between -20 and 20"),
+        ("pie", "[0, 400]", "between -360 and 360"),
+        ("star", "\"much\"", "a number or a list of numbers"),
+    ] {
+        let text = slide(&format!(
+            r#"{{"type": "shape", "shape": "{shape}", "x": 100, "y": 100, "width": 100, "height": 60, "adjust": {adjust}}}"#
+        ));
+        let errors = problems(&text);
+        assert!(
+            errors.iter().any(|e| e.message.contains(said)),
+            "{shape} {adjust}: {errors:?}"
+        );
+    }
+}
+
+#[test]
+fn what_is_mirrored_keeps_its_text_readable() {
+    let (slides, warnings) = make(&slide(
+        r#"{"type": "shape", "shape": "tag", "name": "H", "content": "a", "x": 100, "y": 300, "width": 100, "height": 60, "flip": "horizontal"},
+            {"type": "shape", "shape": "tag", "name": "V", "content": "a", "x": 300, "y": 300, "width": 100, "height": 60, "flip": "vertical", "rotate": 30},
+            {"type": "text", "name": "T", "content": "a", "x": 500, "y": 300, "width": 100, "height": 60, "flip": "both"}"#,
+    ));
+    let h = shape(&slides[0], "H");
+    assert!(
+        h.contains(r#"<a:xfrm flipH="1">"#) && !h.contains("<a:bodyPr rot="),
+        "{h}"
+    );
+    let v = shape(&slides[0], "V");
+    assert!(
+        v.contains(r#"<a:xfrm rot="1800000" flipV="1">"#)
+            && v.contains(r#"<a:bodyPr rot="10800000""#),
+        "{v}"
+    );
+    assert!(!shape(&slides[0], "T").contains("flip"));
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].message.contains("cannot be mirrored"));
+}
+
+#[test]
+fn a_line_finds_the_side_of_a_mirrored_element() {
+    let (slides, warnings) = make(&slide(
+        r#"{"type": "curve", "path": "M0 0 L60 0 L90 30 L60 60 L0 60 Z", "name": "A", "x": 300, "y": 300, "width": 100, "height": 60, "flip": "horizontal"},
+            {"type": "shape", "name": "B", "x": 600, "y": 300, "width": 100, "height": 60},
+            {"type": "line", "name": "L", "from": "A", "to": "B"}"#,
+    ));
+    assert_eq!(warnings, Vec::new());
+    // Its own left side is on the right now.
+    let l = shape(&slides[0], "L");
+    assert_eq!(after(l, "<a:stCxn ", "idx"), "1");
+    assert_eq!(way(l), [(400, 330), (600, 330)]);
+}
+
+#[test]
+fn a_group_turns_and_is_mirrored_as_one() {
+    let group = |more: &str| {
+        make(&slide(&format!(
+            r#"{{"type": "group", "name": "G"{more}, "elements": [
+                {{"type": "shape", "shape": "tag", "name": "A", "content": "a", "x": 100, "y": 300, "width": 100, "height": 60}},
+                {{"type": "shape", "name": "B", "x": 300, "y": 300, "width": 100, "height": 60}},
+                {{"type": "line", "name": "L", "from": "A", "to": "B", "route": "elbow"}}]}},
+               {{"type": "shape", "name": "Z", "x": 800, "y": 300, "width": 100, "height": 60}},
+               {{"type": "line", "name": "M", "from": "Z", "to": "B"}}"#
+        )))
+    };
+    // A quarter: what stood side by side stands one below the other.
+    let (slides, warnings) = group(r#", "rotate": 90"#);
+    assert_eq!(warnings, Vec::new());
+    let a = shape(&slides[0], "A");
+    assert!(a.contains(r#"rot="5400000""#), "{a}");
+    assert_eq!(way(shape(&slides[0], "L")), [(250, 280), (250, 380)]);
+    // A line from outside finds the element where it is now.
+    let m = shape(&slides[0], "M");
+    assert_eq!(way(m), [(800, 330), (280, 430)]);
+    assert_ne!(after(m, "<a:endCxn ", "id"), after(m, "<a:stCxn ", "id"));
+    // Mirrored, the first is on the right.
+    let (slides, _) = group(r#", "flip": "horizontal""#);
+    let a = shape(&slides[0], "A");
+    assert!(a.contains(r#"<a:xfrm flipH="1">"#), "{a}");
+    assert_eq!(way(shape(&slides[0], "L")), [(300, 330), (200, 330)]);
+}
+
+#[test]
+fn a_turned_picture_takes_its_caption_along() {
+    let (slides, _) = make(&slide(
+        r#"{"type": "picture", "name": "P", "src": "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+            "alt": "a", "caption": "c", "x": 100, "y": 100, "width": 100, "height": 120, "rotate": 180}"#,
+    ));
+    let picture = frame(shape(&slides[0], "P"));
+    let at = slides[0].find("name=\"Caption").unwrap();
+    let caption = frame(&slides[0][at..]);
+    // Upside down, the caption is above the picture.
+    assert!(
+        caption[1] + caption[3] <= picture[1],
+        "{caption:?} {picture:?}"
+    );
+}

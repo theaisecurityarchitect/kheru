@@ -5,13 +5,14 @@ use std::collections::BTreeMap;
 
 use kheru_ooxml::color::{Color, SchemeColor};
 use kheru_ooxml::drawing::{Effects, Fill, Geometry, Gradient, GradientKind, Line};
+use kheru_ooxml::handles::{self, Handle};
 use kheru_ooxml::units::{Emu, angle};
 
 use crate::decode::Problem;
 use crate::design::{Design, LayoutDef, PhDef};
 use crate::model::{
-    Align, Block, Case, Comment, Content, Dir, Document, Fit, Inline, Layout, Mask, Place, ShapeEl,
-    Slide, Span, TextBox, TextStyle, VAlign,
+    Adjust, Align, Block, Case, Comment, Content, Dir, Document, Fit, Inline, Layout, Mask, Place,
+    ShapeEl, Slide, Span, TextBox, TextStyle, VAlign,
 };
 use crate::scene::{
     self, Media, Ph, PhKind, Rect, Remark, SceneSlide, Shape, ShapeKind, TextShape,
@@ -1452,6 +1453,10 @@ impl<'a> Builder<'a> {
             ("roundRect", None, _) => rounded(frame, self.design.tokens.radius),
             (p, _, _) => Geometry::Preset(p, Vec::new()),
         };
+        let geometry = match &e.adjust {
+            Some(a) => self.adjusted(a, preset, e, geometry, path),
+            None => geometry,
+        };
         self.outline(
             &crate::draw::Look {
                 name: "Shape",
@@ -1471,6 +1476,73 @@ impl<'a> Builder<'a> {
             frame,
             path,
         )
+    }
+
+    /// The outline with the handles where the author wants them.
+    fn adjusted(
+        &mut self,
+        adjust: &Adjust,
+        preset: &'static str,
+        e: &ShapeEl,
+        usual: Geometry,
+        path: &str,
+    ) -> Geometry {
+        let at = format!("{path}/adjust");
+        let handles = handles::of(preset);
+        if adjust.0.len() > handles.len() {
+            let hint = (!handles.is_empty()).then(|| {
+                let list: Vec<String> = handles
+                    .iter()
+                    .map(|h| match h {
+                        Handle::Share(v) => format!("{v}"),
+                        Handle::Angle(v) => format!("{v} degrees"),
+                    })
+                    .collect();
+                format!("they usually stand at {}", list.join(", "))
+            });
+            self.error(
+                &at,
+                match handles.len() {
+                    0 => format!("the shape \"{}\" has no handles", e.shape),
+                    1 => format!("the shape \"{}\" has one handle", e.shape),
+                    n => format!("the shape \"{}\" has {n} handles", e.shape),
+                },
+                hint.as_deref(),
+            );
+            return usual;
+        }
+        if e.radius.is_some() && adjust.0.iter().any(Option::is_some) && preset == "roundRect" {
+            self.warn(
+                &at,
+                "\"adjust\" and \"radius\" both say how round the corners are; \"adjust\" counts",
+                None,
+            );
+        }
+        let mut list = match usual {
+            Geometry::Preset(_, list) => list,
+            custom @ Geometry::Custom(..) => return custom,
+        };
+        for (i, (value, handle)) in adjust.0.iter().zip(handles).enumerate() {
+            let Some(value) = *value else {
+                continue;
+            };
+            let most = match handle {
+                Handle::Share(_) => 20.0,
+                Handle::Angle(_) => 360.0,
+            };
+            if !(-most..=most).contains(&value) {
+                self.error(
+                    &format!("{at}/{i}"),
+                    format!("the value must lie between -{most} and {most}"),
+                    None,
+                );
+                continue;
+            }
+            let name = handles::name(preset, i);
+            list.retain(|(n, _)| *n != name);
+            list.push((name, handle.stored(value)));
+        }
+        Geometry::Preset(preset, list)
     }
 
     /// How much room an element wants in a column of the given width.
@@ -1668,24 +1740,49 @@ impl<'a> Builder<'a> {
             Block::Group(e) => Some(&e.animate),
             other => other.place().map(|p| &p.animate),
         };
-        if let Some(turn) = block.place().and_then(|p| p.rotate).filter(|r| *r != 0.0) {
+        if let Some(flip) = block.place().and_then(|p| p.flip) {
+            match block {
+                Block::Shape(_)
+                | Block::Curve(_)
+                | Block::Polygon(_)
+                | Block::Icon(_)
+                | Block::Picture(_)
+                | Block::Video(_) => {
+                    for shape in &mut out[before..] {
+                        crate::draw::mirror(shape, flip.ways());
+                    }
+                }
+                _ => self.warn(
+                    &format!("{path}/flip"),
+                    "the element cannot be mirrored; it stays as it is",
+                    Some("shapes, curves, polygons, icons, pictures, films and groups can"),
+                ),
+            }
+        }
+        if let Some(turn) = block
+            .place()
+            .and_then(|p| p.rotate)
+            .filter(|r| r.is_finite() && *r != 0.0)
+        {
             match block {
                 Block::Table(_) | Block::Chart(_) => self.warn(
                     &format!("{path}/rotate"),
                     "PowerPoint cannot turn tables and charts; the element stands upright",
                     None,
                 ),
-                Block::Diagram(_) | Block::Code(_) | Block::Equation(_) | Block::Icon(_) => {
-                    for shape in &mut out[before..] {
-                        shape.rotate = turn;
-                    }
-                }
                 _ if stands_upright(block) => self.warn(
                     &format!("{path}/rotate"),
                     "an element of several parts cannot be turned; it stands upright",
                     None,
                 ),
-                _ => {}
+                // What an element consists of turns as one, a picture with
+                // its caption for example.
+                _ => {
+                    for shape in &mut out[before..] {
+                        shape.rotate = 0.0;
+                    }
+                    crate::draw::carry(&mut out[before..], turn, (false, false));
+                }
             }
         }
         if let Some(animate) = animate.filter(|a| !a.list.is_empty()) {
@@ -1887,14 +1984,6 @@ impl<'a> Builder<'a> {
         let frame = self.placed(place, default, path);
         let before = out.len();
         self.element(block, frame, ink, path, None, out);
-        if let Some(turn) = place
-            .rotate
-            .filter(|r| r.is_finite() && !stands_upright(block))
-        {
-            for shape in &mut out[before..] {
-                shape.rotate = turn;
-            }
-        }
         // A line to an icon goes to its background, which is what is meant.
         if place.name.is_some()
             && out.len() - before > 1

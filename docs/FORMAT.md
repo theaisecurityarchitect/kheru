@@ -180,7 +180,7 @@ one paragraph made of pieces.
 | `code` | Program code in the colours of its language, see [Code](#code). Among other text it stands in the line. |
 | `equation` | A formula on a line of its own: `tex`, `alt`, see [Formulas](#formulas). |
 | `chart` | See [Charts](#charts). |
-| `shape` | A shape, optionally with text: `shape`, `content`, `fill`, `stroke`, `radius`, `shadow`, `alt`. Shapes: `rect`, `rounded`, `ellipse`, `triangle`, `diamond`, `arrow_right`, `arrow_left`, `arrow_up`, `arrow_down`, `chevron`, `pentagon`, `tag` (a pentagon that points to the right), `star`, `hexagon`, `cloud`, `callout`, `heart`, `plus`, `pill`, or a preset name of DrawingML such as `flowChartDecision`. |
+| `shape` | A shape, optionally with text: `shape`, `content`, `fill`, `stroke`, `radius`, `adjust`, `shadow`, `alt`. Shapes: `rect`, `rounded`, `ellipse`, `triangle`, `diamond`, `arrow_right`, `arrow_left`, `arrow_up`, `arrow_down`, `chevron`, `pentagon`, `tag` (a pentagon that points to the right), `star`, `hexagon`, `cloud`, `callout`, `heart`, `plus`, `pill`, or a preset name of DrawingML such as `flowChartDecision`. See [Drawings](#drawings) for `adjust`. |
 | `line` | A line or arrow: `from` and `to`, each a point `[x, y]` or the name of an element; `route`, `stroke`, `start` and `end` (`arrow`, `triangle`, `circle`, `diamond`), `alt`. See [Drawings](#drawings). |
 | `curve` | An outline of your own: `path`, `view`, and what a shape has. See [Drawings](#drawings). |
 | `polygon` | A closed outline with straight sides: `points` or `sides`, and what a shape has. See [Drawings](#drawings). |
@@ -215,7 +215,13 @@ values; elements under `elements` are always placed by hand.
   the slide; `width` and `height` the size. A number is points (a 16:9
   slide has 960 by 540), a string may carry a unit (`2cm`, `10mm`, `1in`,
   `16px`, `12pt`) or be a share of the slide (`50%`).
-- `rotate` turns the element clockwise, in degrees.
+- `rotate` turns the element clockwise, in degrees, a picture together
+  with its caption. Tables, charts and elements of several parts (`cards`,
+  `numbers` and the like) stay upright, with a warning.
+- `flip` mirrors a shape, a curve, a polygon, an icon, a picture, a film or
+  a group: `horizontal` swaps left and right, `vertical` top and bottom,
+  `both` does both. Texts stay readable. With `rotate` the element is
+  mirrored first and then turned.
 - `name` is the name PowerPoint shows in its selection pane. It is written
   as given, so that the shape can be found by it when the file is changed
   later.
@@ -296,11 +302,31 @@ counts from where the last step ended. A `polygon` takes its corners as
   numbers up to 100 000, all outlines together up to 200 000 pieces. One
   that leads far beyond its `view` is an error.
 
+**Handles.** Many shapes can be changed beyond their size, in PowerPoint
+with the yellow points: how far the head of an arrow reaches, how deep the
+notches of a star are, where a callout points to. `adjust` says where these
+handles stand, as a number for each, in their order:
+
+```json
+{"type": "shape", "shape": "arrow_right", "adjust": [0.3, 0.8], "x": 60, "y": 200, "width": 200, "height": 80}
+{"type": "shape", "shape": "star", "adjust": 0.4, "x": 300, "y": 200, "width": 90, "height": 90}
+{"type": "shape", "shape": "callout", "adjust": [0.9, -0.8], "x": 430, "y": 200, "width": 200, "height": 80}
+```
+
+Most are shares, where 0.5 is half of the shorter side (for a callout they
+are the way from the middle to the tip, in widths and heights); handles of
+arcs are angles in degrees, clockwise from the right. `null` leaves a handle
+where it usually stands. More numbers than the shape has handles is an error
+that says how many there are and where they usually stand.
+
 **Groups.** A `group` holds `elements`, each with its own place on the
 slide; its size is what they take together. PowerPoint moves and sizes
 the group as one, and `alt` describes it as a whole. What lies on top of
 each other inside a group gives no warning. Groups may lie in groups, up
-to 8 deep; a table cannot be part of one.
+to 8 deep; a table cannot be part of one. `rotate` and `flip` turn and
+mirror the group as a whole around its middle: every element gets its new
+place, and lines that join elements of the group go with it. A chart in it
+moves along but stays upright.
 
 ## Icons
 

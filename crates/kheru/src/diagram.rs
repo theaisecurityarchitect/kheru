@@ -28,7 +28,7 @@ use crate::text::{LinkTarget, Para, Run, RunKind, Text};
 type LinkText = (LinkTarget, Option<String>);
 
 /// Marks of nodes start here, far from those of the lines of the author.
-const FIRST_MARK: u32 = 1 << 24;
+pub(crate) const FIRST_MARK: u32 = 1 << 24;
 /// How far a connector may stray from the way Iteru drew, in its units.
 const STRAY: f64 = 22.0;
 /// The size of normal text Iteru draws with, in its own units.

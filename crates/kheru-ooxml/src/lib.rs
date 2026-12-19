@@ -12,6 +12,7 @@ pub mod color;
 pub mod docprops;
 pub mod drawing;
 pub mod error;
+pub mod handles;
 pub mod image;
 pub mod ns;
 pub mod opc;

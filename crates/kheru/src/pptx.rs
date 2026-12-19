@@ -438,15 +438,23 @@ const MASTER: &str = "/ppt/slideMasters/slideMaster1.xml";
 const NOTES_MASTER: &str = "/ppt/notesMasters/notesMaster1.xml";
 const PRESENTATION: &str = "/ppt/presentation.xml";
 
-fn transform(frame: Rect, rotate: f64) -> Transform {
+/// The place of an upright box.
+fn place(frame: Rect) -> Transform {
+    Transform::new(
+        Emu::from_pt(frame.x),
+        Emu::from_pt(frame.y),
+        Emu::from_pt(frame.w.max(0.0)),
+        Emu::from_pt(frame.h.max(0.0)),
+    )
+}
+
+/// The place of a shape.
+fn transform(shape: &Shape) -> Transform {
     Transform {
-        rot: angle(rotate),
-        ..Transform::new(
-            Emu::from_pt(frame.x),
-            Emu::from_pt(frame.y),
-            Emu::from_pt(frame.w.max(0.0)),
-            Emu::from_pt(frame.h.max(0.0)),
-        )
+        rot: angle(shape.rotate),
+        flip_h: shape.flip.0,
+        flip_v: shape.flip.1,
+        ..place(shape.frame)
     }
 }
 
@@ -819,7 +827,8 @@ impl Writer<'_> {
         w.end();
         w.end();
         let themed = self.themed(t.effects.as_ref());
-        let props = if t.ph.is_some() && t.inherit_frame {
+        let upright = shape.rotate == 0.0 && shape.flip == (false, false);
+        let props = if t.ph.is_some() && t.inherit_frame && upright {
             ShapeProps {
                 fill: t.fill.clone(),
                 line: t.line.clone(),
@@ -827,7 +836,7 @@ impl Writer<'_> {
             }
         } else {
             ShapeProps {
-                transform: Some(transform(shape.frame, shape.rotate)),
+                transform: Some(transform(shape)),
                 geometry: Some(t.geometry.clone()),
                 fill: t.fill.clone().or(t.ph.is_none().then_some(Fill::None)),
                 line: t.line.clone(),
@@ -838,7 +847,12 @@ impl Writer<'_> {
         if themed {
             write_theme_effect(w);
         }
-        let body = self.body(&t.text, part);
+        let mut body = self.body(&t.text, part);
+        // PowerPoint turns the text of a shape that is upside down; turned
+        // once more it can be read.
+        if shape.flip.1 && !t.text.is_blank() {
+            body.props.turn = angle(180.0);
+        }
         body.write(w, "p:txBody");
         w.end();
     }
@@ -888,7 +902,7 @@ impl Writer<'_> {
         };
         let themed = self.themed(p.effects.as_ref());
         ShapeProps {
-            transform: Some(transform(shape.frame, shape.rotate)),
+            transform: Some(transform(shape)),
             geometry: Some(geometry),
             fill: None,
             line: p.line.clone(),
@@ -1033,7 +1047,7 @@ impl Writer<'_> {
                     transform: Some(Transform {
                         flip_h: *flip_h,
                         flip_v: *flip_v,
-                        ..transform(shape.frame, shape.rotate)
+                        ..transform(shape)
                     }),
                     geometry: Some(Geometry::Preset(
                         preset,
@@ -1075,7 +1089,7 @@ impl Writer<'_> {
             w.end();
             // What the group holds keeps its place on the slide: the
             // group's own measure is the slide's.
-            let frame = transform(shape.frame, shape.rotate);
+            let frame = transform(shape);
             w.start("p:grpSpPr");
             w.start("a:xfrm");
             if frame.rot != 0 {
@@ -1124,7 +1138,7 @@ impl Writer<'_> {
         w.end();
         w.end();
         ShapeProps {
-            transform: Some(transform(def.frame, 0.0)),
+            transform: Some(place(def.frame)),
             geometry: Some(Geometry::rect()),
             ..ShapeProps::default()
         }
@@ -1765,7 +1779,7 @@ impl Writer<'_> {
         tree_start(&mut w);
         let frame = |w: &mut XmlWriter, r: Rect| {
             ShapeProps {
-                transform: Some(transform(r, 0.0)),
+                transform: Some(place(r)),
                 geometry: Some(Geometry::rect()),
                 ..ShapeProps::default()
             }
@@ -1793,7 +1807,7 @@ impl Writer<'_> {
         w.end();
         w.end();
         w.start("p:spPr");
-        transform(Rect::new(54.0, 54.0, image_w, image_h), 0.0).write(&mut w, "a:xfrm");
+        place(Rect::new(54.0, 54.0, image_w, image_h)).write(&mut w, "a:xfrm");
         Geometry::rect().write(&mut w);
         Fill::None.write(&mut w);
         Line::solid(Color::rgb(0, 0, 0), Emu(12_700)).write(&mut w, "a:ln");

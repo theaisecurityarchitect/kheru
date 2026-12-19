@@ -378,12 +378,18 @@ pub struct BodyProps {
     pub vertical: Option<&'static str>,
     /// Whether columns run right to left.
     pub rtl_columns: bool,
+    /// How far the text is turned inside its shape, clockwise in 60 000ths
+    /// of a degree.
+    pub turn: i32,
 }
 
 impl BodyProps {
     /// Writes `a:bodyPr`.
     pub fn write(&self, w: &mut XmlWriter) {
         w.start("a:bodyPr");
+        if self.turn != 0 {
+            w.attr("rot", self.turn);
+        }
         w.attr_opt("vert", self.vertical);
         if let Some(wrap) = self.wrap {
             w.attr("wrap", if wrap { "square" } else { "none" });

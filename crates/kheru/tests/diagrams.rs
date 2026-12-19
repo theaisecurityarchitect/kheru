@@ -321,8 +321,10 @@ fn a_diagram_can_be_turned_and_a_table_says_it_cannot() {
     let (out, slides) = make(&json!({"kheru": 1, "slides": [{"title": "T", "elements": [
         {"type": "diagram", "source": ORDER, "x": 50, "y": 150, "width": 400, "height": 200, "rotate": 10},
         {"type": "table", "rows": [["a"]], "x": 500, "y": 150, "width": 200, "rotate": 10}]}]}));
+    // Every shape of the diagram is turned, the group itself is upright.
     assert!(
-        slides[0].contains("<p:grpSpPr><a:xfrm rot=\"600000\">"),
+        slides[0].contains("<p:grpSpPr><a:xfrm><a:off")
+            && slides[0].contains("<p:spPr><a:xfrm rot=\"600000\">"),
         "{}",
         slides[0]
     );

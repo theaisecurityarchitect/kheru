@@ -434,11 +434,69 @@ object! {
         pub area: Option<Vec<u8>>,
         /// Clockwise rotation in degrees.
         pub rotate: Option<f64>,
+        /// Mirrors a shape, a drawing, an icon, a picture or a film:
+        /// "horizontal" swaps left and right, "vertical" top and bottom.
+        /// Text stays readable.
+        pub flip: Option<Flip>,
         /// A name for the element, shown in PowerPoint's selection pane.
         pub name: Option<String>,
         /// What the element does when the slide is presented: an effect
         /// such as "fade", an object, or several of them.
         pub animate: Animate,
+    }
+}
+
+words! {
+    /// How an element is mirrored.
+    pub enum Flip {
+        /// Left and right are swapped.
+        Horizontal = "horizontal",
+        /// Top and bottom are swapped.
+        Vertical = "vertical",
+        /// Both are swapped.
+        Both = "both",
+    }
+}
+
+impl Flip {
+    /// Whether left and right, and whether top and bottom are swapped.
+    pub fn ways(self) -> (bool, bool) {
+        (self != Self::Vertical, self != Self::Horizontal)
+    }
+}
+
+/// Where the handles of a shape stand, in their order: what PowerPoint
+/// shows as yellow points. `null` leaves one where it usually stands.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Adjust(pub Vec<Option<f64>>);
+
+impl Decode for Adjust {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        let one = |v: &Value, cx: &mut Cx| match v {
+            Value::Null => None,
+            v => f64::decode(v, cx),
+        };
+        match v {
+            Value::Array(items) => Some(Self(
+                items
+                    .iter()
+                    .take(64)
+                    .enumerate()
+                    .map(|(i, item)| cx.index(i, |cx| one(item, cx)))
+                    .collect(),
+            )),
+            Value::Number(_) => Some(Self(vec![one(v, cx)])),
+            other => {
+                cx.expected("a number or a list of numbers", other);
+                None
+            }
+        }
+    }
+    fn schema(_: &mut Defs) -> Value {
+        json!({ "anyOf": [
+            { "type": "number" },
+            { "type": "array", "items": { "type": ["number", "null"] }, "maxItems": 8 },
+        ] })
     }
 }
 
@@ -499,6 +557,11 @@ object! {
         pub stroke: Option<StrokeSpec>,
         /// How round the corners of a rounded shape are.
         pub radius: Option<Length>,
+        /// Where the handles of the shape stand, such as how far the head
+        /// of an arrow reaches: a number for each, in their order. Most
+        /// are shares (0.5 is half), some are angles in degrees; null
+        /// keeps the usual value.
+        pub adjust: Option<Adjust>,
         /// The space between the edge and the text.
         pub inset: Option<Length>,
         /// The vertical position of the text.
@@ -815,6 +878,11 @@ object! {
         pub alt: Option<String>,
         /// A name for the group, shown in PowerPoint's selection pane.
         pub name: Option<String>,
+        /// Clockwise rotation of the whole group around its middle, in
+        /// degrees.
+        pub rotate: Option<f64>,
+        /// Mirrors the whole group. Texts stay readable.
+        pub flip: Option<Flip>,
         /// What the group does when the slide is presented. The elements
         /// inside a group cannot be animated by themselves.
         pub animate: Animate,

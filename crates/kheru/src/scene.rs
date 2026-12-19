@@ -389,6 +389,9 @@ pub struct Shape {
     pub frame: Rect,
     /// Clockwise rotation in degrees.
     pub rotate: f64,
+    /// Whether left and right, and whether top and bottom are swapped,
+    /// before the shape is turned.
+    pub flip: (bool, bool),
     /// The JSON Pointer of the element the shape comes from.
     pub path: String,
     /// What the shape is.
@@ -425,6 +428,10 @@ impl Shape {
         let (sin, cos) = (-self.rotate).to_radians().sin_cos();
         let (dx, dy) = (x - cx, y - cy);
         let (dx, dy) = (dx * cos - dy * sin, dx * sin + dy * cos);
+        let (dx, dy) = (
+            if self.flip.0 { -dx } else { dx },
+            if self.flip.1 { -dy } else { dy },
+        );
         if dx.abs() > f.w / 2.0 || dy.abs() > f.h / 2.0 {
             return false;
         }
@@ -454,6 +461,7 @@ impl Shape {
             alt: None,
             frame,
             rotate: 0.0,
+            flip: (false, false),
             path: String::new(),
             kind,
             link: None,

@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::curve::{self, PathItem, Point};
 use crate::layout::{Builder, fill_of, line_of};
 use crate::model::{
-    Align, Arrow, Block, Content, End, GroupEl, Icon, IconEl, LineEl, Mask, Place, Route, Side,
-    TextStyle, VAlign, View,
+    Align, Arrow, Block, Content, End, Flip, GroupEl, Icon, IconEl, LineEl, Mask, Place, Route,
+    Side, TextStyle, VAlign, View,
 };
 use crate::scene::{Rect, Shape, ShapeKind, TextShape};
 use crate::values::{FillSpec, Finish, Length, Paint, StrokeSpec};
@@ -484,6 +484,8 @@ struct Target {
     joins: bool,
     /// Whether it lies beside the slide.
     unseen: bool,
+    /// The number lines already know it by.
+    mark: Option<u32>,
 }
 
 /// The numbers of the connection points at the top, right, bottom and left
@@ -504,9 +506,21 @@ fn targets(shapes: &[Shape], next: &mut usize, out: &mut Vec<Target>) {
         let order = *next;
         *next += 1;
         if shape.named {
-            let (sites, points) = outline_of(shape)
+            let (mut sites, mut points) = outline_of(shape)
                 .as_ref()
                 .map_or(([None; 4], MIDDLES), sites_of);
+            // In a mirrored shape the point on the left is the one that
+            // was made for the right.
+            if shape.flip.0 {
+                sites.swap(1, 3);
+                points.swap(1, 3);
+                points.iter_mut().for_each(|p| p.0 = 1.0 - p.0);
+            }
+            if shape.flip.1 {
+                sites.swap(0, 2);
+                points.swap(0, 2);
+                points.iter_mut().for_each(|p| p.1 = 1.0 - p.1);
+            }
             out.push(Target {
                 name: shape.name.clone(),
                 frame: shape.frame,
@@ -517,6 +531,7 @@ fn targets(shapes: &[Shape], next: &mut usize, out: &mut Vec<Target>) {
                 joins: !shape.unseen
                     && !matches!(shape.kind, ShapeKind::Line { .. } | ShapeKind::Group(_)),
                 unseen: shape.unseen,
+                mark: shape.mark,
             });
         }
         if let ShapeKind::Group(inner) = &shape.kind {
@@ -578,6 +593,8 @@ pub(crate) fn around(shapes: &[Shape]) -> Option<Rect> {
     let mut flat = Vec::new();
     crate::scene::flat(shapes, &mut flat);
     flat.iter()
+        // A line that still looks for its ends has no place yet.
+        .filter(|s| s.frame != Rect::default())
         .map(|s| {
             // A turned frame reaches as far as its corners.
             let f = s.frame;
@@ -641,6 +658,82 @@ pub(crate) fn geometry_of(
         MID_SITES
     };
     Geometry::Custom(vec![path], sites)
+}
+
+/// Whether a shape looks the same when it is mirrored.
+fn even(shape: &Shape) -> bool {
+    match &shape.kind {
+        ShapeKind::Text(t) => {
+            matches!(
+                t.geometry,
+                Geometry::Preset("rect" | "roundRect" | "ellipse" | "diamond", _)
+            ) && matches!(t.fill, None | Some(Fill::None | Fill::Solid(_)))
+        }
+        // PowerPoint cannot mirror tables and charts.
+        ShapeKind::Table(_) | ShapeKind::Chart(..) => true,
+        _ => false,
+    }
+}
+
+/// Mirrors a shape in its own place.
+pub(crate) fn mirror(shape: &mut Shape, (h, v): (bool, bool)) {
+    if even(shape) {
+        return;
+    }
+    if let ShapeKind::Line { flip_h, flip_v, .. } = &mut shape.kind {
+        *flip_h ^= h;
+        *flip_v ^= v;
+    } else {
+        shape.flip.0 ^= h;
+        shape.flip.1 ^= v;
+    }
+}
+
+/// Mirrors shapes and then turns them, as one, around their common middle.
+///
+/// Every shape gets its own new place, also those in groups: a group then
+/// stands upright itself, and lines and checks need to know of no turned
+/// groups. Says whether there was a table or chart, which only moves.
+pub(crate) fn carry(shapes: &mut [Shape], turn: f64, flip: (bool, bool)) -> bool {
+    let Some(all) = around(shapes) else {
+        return false;
+    };
+    let middle = Point::new(all.x + all.w / 2.0, all.y + all.h / 2.0);
+    carry_about(shapes, middle, turn, flip)
+}
+
+fn carry_about(shapes: &mut [Shape], middle: Point, turn: f64, flip: (bool, bool)) -> bool {
+    let (sin, cos) = turn.to_radians().sin_cos();
+    let mut stiff = false;
+    for shape in shapes {
+        if let ShapeKind::Group(inner) = &mut shape.kind {
+            stiff |= carry_about(inner, middle, turn, flip);
+            shape.frame = around(inner).unwrap_or(shape.frame);
+            continue;
+        }
+        let f = &mut shape.frame;
+        let mut dx = f.x + f.w / 2.0 - middle.x;
+        let mut dy = f.y + f.h / 2.0 - middle.y;
+        if flip.0 {
+            dx = -dx;
+        }
+        if flip.1 {
+            dy = -dy;
+        }
+        f.x = middle.x + dx * cos - dy * sin - f.w / 2.0;
+        f.y = middle.y + dx * sin + dy * cos - f.h / 2.0;
+        if matches!(shape.kind, ShapeKind::Table(_) | ShapeKind::Chart(..)) {
+            stiff = true;
+            continue;
+        }
+        // Seen in a mirror, a turn goes the other way round.
+        if flip.0 != flip.1 {
+            shape.rotate = -shape.rotate;
+        }
+        shape.rotate = (shape.rotate + turn).rem_euclid(360.0);
+        mirror(shape, flip);
+    }
+    stiff
 }
 
 impl Builder<'_> {
@@ -1176,6 +1269,18 @@ impl Builder<'_> {
         }
         let part = self.group();
         set_part(&mut inner, part);
+        let turn = e.rotate.filter(|r| r.is_finite()).unwrap_or(0.0);
+        let flip = e.flip.map_or((false, false), Flip::ways);
+        if turn != 0.0 || flip != (false, false) {
+            self.attach_within(&mut inner);
+            if carry(&mut inner, turn, flip) {
+                self.warn(
+                    path,
+                    "PowerPoint cannot turn charts; the one in the group stands upright",
+                    None,
+                );
+            }
+        }
         let frame = around(&inner).unwrap_or_default();
         let mut shape = Shape::new("Group", frame, ShapeKind::Group(inner));
         shape.path = path.to_owned();
@@ -1271,6 +1376,42 @@ impl Builder<'_> {
     /// made of several shapes.
     pub(crate) fn attach(&mut self, shapes: &mut [Shape], composed: &[String]) {
         let pending = std::mem::take(&mut self.pending);
+        self.join(shapes, composed, &pending);
+    }
+
+    /// Leads the lines of a group that stay inside it, before the group is
+    /// turned: they then turn with it, corners and all.
+    fn attach_within(&mut self, shapes: &mut [Shape]) {
+        if self.pending.is_empty() {
+            return;
+        }
+        let mut known = Vec::new();
+        targets(shapes, &mut 0, &mut known);
+        let names: BTreeSet<&str> = known
+            .iter()
+            .filter(|t| t.joins)
+            .map(|t| t.name.as_str())
+            .collect();
+        let mut flat = Vec::new();
+        crate::scene::flat(shapes, &mut flat);
+        let paths: BTreeSet<&str> = flat
+            .iter()
+            .filter(|s| matches!(s.kind, ShapeKind::Line { .. }))
+            .map(|s| s.path.as_str())
+            .collect();
+        let inside = |end: &End| match end {
+            End::At(..) => true,
+            End::Shape(name, _) => names.contains(name.as_str()),
+        };
+        let (own, rest) = std::mem::take(&mut self.pending)
+            .into_iter()
+            .partition(|p| paths.contains(p.path.as_str()) && inside(&p.from) && inside(&p.to));
+        self.pending = rest;
+        let composed = self.composed.clone();
+        self.join(shapes, &composed, &own);
+    }
+
+    fn join(&mut self, shapes: &mut [Shape], composed: &[String], pending: &[Pending]) {
         if pending.is_empty() || self.spent() {
             return;
         }
@@ -1282,10 +1423,19 @@ impl Builder<'_> {
         }
         let (sw, sh) = (self.design.size.width, self.design.size.height);
         let mut joined = BTreeMap::new();
-        let mut marks: BTreeMap<usize, u32> = BTreeMap::new();
+        let mut marks: BTreeMap<usize, u32> = known
+            .iter()
+            .filter_map(|t| Some((t.order, t.mark?)))
+            .collect();
+        let mut last = marks
+            .values()
+            .copied()
+            .filter(|m| *m < crate::diagram::FIRST_MARK)
+            .max()
+            .unwrap_or(0);
         // What was said about a name once is not said again.
         let mut told: BTreeSet<&str> = BTreeSet::new();
-        for line in &pending {
+        for line in pending {
             if self.spent() {
                 return;
             }
@@ -1377,8 +1527,10 @@ impl Builder<'_> {
                 };
                 let index = side_index(side);
                 if let Some(number) = t.sites[index] {
-                    let next = marks.len() as u32 + 1;
-                    let mark = *marks.entry(t.order).or_insert(next);
+                    let mark = *marks.entry(t.order).or_insert_with(|| {
+                        last += 1;
+                        last
+                    });
                     ends[i] = Some((mark, number));
                 } else {
                     self.warn(
