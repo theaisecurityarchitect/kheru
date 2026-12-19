@@ -334,3 +334,57 @@ fn a_diagram_can_be_turned_and_a_table_says_it_cannot() {
             .any(|w| w.path.ends_with("/elements/1/rotate"))
     );
 }
+
+#[test]
+fn pictures_in_a_diagram_are_shown_the_right_way_up() {
+    use kheru_ooxml::image::solid_png;
+    let png = format!(
+        "data:image/png;base64,{}",
+        encoded(&solid_png(40, 20, [9, 99, 9, 255]))
+    );
+    // The same photo as it is, and with a note that it lies on its side.
+    let ridge = include_bytes!("../../../examples/ridge.jpg");
+    let mut side = ridge[..2].to_vec();
+    side.extend_from_slice(
+        b"\xFF\xE1\x00\x22Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0",
+    );
+    side.extend_from_slice(&ridge[2..]);
+    let side = format!("data:image/jpeg;base64,{}", encoded(&side));
+    let source = format!(
+        "flowchart LR\n  A@{{ img: \"{png}\", label: \"One\", w: 80 }} --> B@{{ img: \"{png}\", label: \"Two\", w: 80 }} --> C@{{ img: \"{side}\", label: \"Three\", w: 60 }}"
+    );
+    let doc = serde_json::json!({"kheru": 1, "slides": [{"title": "Pictures", "diagram": source}]});
+    let out = kheru::render(
+        doc.to_string().as_bytes(),
+        &kheru::Assets::new(),
+        &kheru::Limits::default(),
+    )
+    .unwrap_or_else(|f| panic!("{f}"));
+    let pkg = common::sound(&out.pptx);
+    // The same picture is kept once.
+    assert_eq!(
+        pkg.names().filter(|n| n.starts_with("/ppt/media/")).count(),
+        2
+    );
+    let slide = common::text(&pkg, "/ppt/slides/slide1.xml");
+    assert_eq!(slide.matches("<p:pic>").count(), 3);
+    assert_eq!(slide.matches("rot=\"5400000\"").count(), 1);
+    // Lines hold on to pictures as to any node.
+    assert!(slide.matches("<a:stCxn").count() >= 1 && slide.contains("<a:endCxn"));
+}
+
+fn encoded(data: &[u8]) -> String {
+    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for part in data.chunks(3) {
+        let bits = part.iter().fold(0u32, |n, b| n << 8 | u32::from(*b)) << (8 * (3 - part.len()));
+        for i in 0..4 {
+            out.push(if i <= part.len() {
+                char::from(LETTERS[(bits >> (18 - 6 * i) & 63) as usize])
+            } else {
+                '='
+            });
+        }
+    }
+    out
+}

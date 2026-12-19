@@ -270,6 +270,14 @@ impl Builder<'_> {
         Some(())
     }
 
+    /// Keeps a picture unless there is the same one already.
+    pub(crate) fn keep_once(&mut self, data: &[u8], path: &str) -> Option<usize> {
+        match self.media.iter().position(|m| m.data == data) {
+            Some(i) => Some(i),
+            None => self.keep(data.to_vec(), path),
+        }
+    }
+
     /// Checks a picture and keeps it.
     fn keep(&mut self, data: Vec<u8>, path: &str) -> Option<usize> {
         self.make_room(data.len(), path)?;

@@ -21,7 +21,7 @@ use crate::decode::{Cx, Decode, Defs};
 use crate::draw::{Anchor, Routed, geometry_of, point_on, route, set_part, sites_of};
 use crate::layout::{Builder, rounded};
 use crate::model::{Align, DiagramEl, Fit, Route, Side, VAlign};
-use crate::scene::{Rect, Shape, ShapeKind, TextShape, Work};
+use crate::scene::{PictureShape, Rect, Shape, ShapeKind, TextShape, Work};
 use crate::text::{LinkTarget, Para, Run, RunKind, Text};
 
 /// A link with what is shown when pointing at it.
@@ -152,6 +152,25 @@ struct Drawing<'b> {
     joined: BTreeSet<[(u32, u32); 2]>,
     /// Pieces of outlines, to be counted against the limit.
     pieces: usize,
+    /// Where among the pictures of the presentation each one of the scene is
+    /// kept, by its place in the memory.
+    pictures: &'b BTreeMap<usize, usize>,
+}
+
+/// Where a picture of the scene is in the memory.
+fn place_of(picture: &iteru::picture::Picture) -> usize {
+    std::ptr::from_ref(picture) as usize
+}
+
+/// All pictures of a scene.
+fn pictures_of<'s>(items: &'s [Item], out: &mut Vec<&'s iteru::picture::Picture>) {
+    for item in items {
+        match item {
+            Item::Shape(s) => out.extend(&s.picture),
+            Item::Group(g) => pictures_of(&g.items, out),
+            Item::Text(_) => {}
+        }
+    }
 }
 
 fn add(a: Point, b: Point, t: f64) -> Point {
@@ -418,6 +437,61 @@ impl Drawing<'_> {
         Some(self.text_shape(frame, geometry, fill, line))
     }
 
+    /// The picture that fills a box, stretched to it.
+    fn picture(&self, s: &iteru::scene::Shape) -> Option<Shape> {
+        let (
+            picture,
+            Geom::Rect {
+                x,
+                y,
+                width,
+                height,
+                ..
+            },
+        ) = (s.picture.as_ref()?, &s.geom)
+        else {
+            return None;
+        };
+        let media = *self.pictures.get(&place_of(picture))?;
+        let mut frame = self.frame(iteru::geom::Rect::new(*x, *y, *width, *height));
+        // A photo may be stored on its side; office programs do not turn it
+        // by themselves.
+        let (flip, rotate) = match picture.turn() {
+            2 => ((true, false), 0.0),
+            3 => ((false, false), 180.0),
+            4 => ((false, true), 0.0),
+            5 => ((true, false), 270.0),
+            6 => ((false, false), 90.0),
+            7 => ((true, false), 90.0),
+            8 => ((false, false), 270.0),
+            _ => ((false, false), 0.0),
+        };
+        if picture.turn() >= 5 {
+            let (cx, cy) = (frame.x + frame.w / 2.0, frame.y + frame.h / 2.0);
+            frame = Rect::new(cx - frame.h / 2.0, cy - frame.w / 2.0, frame.h, frame.w);
+        }
+        let mut shape = Shape::new(
+            "Picture",
+            frame,
+            ShapeKind::Picture(Box::new(PictureShape {
+                media,
+                fallback: None,
+                crop: [0.0; 4],
+                mask: crate::model::Mask::None,
+                opacity: 1.0,
+                line: None,
+                effects: None,
+                ph: None,
+                play: None,
+            })),
+        );
+        (shape.flip, shape.rotate) = (flip, rotate);
+        shape.path = self.path.to_owned();
+        shape.alt = Some(String::new());
+        shape.decorative = true;
+        Some(shape)
+    }
+
     /// The frame and the geometry of an outline.
     fn outline(&mut self, items: &[PathItem]) -> Option<(Rect, Geometry)> {
         self.pieces += items.len();
@@ -590,6 +664,7 @@ impl Drawing<'_> {
                     // Text that came before lies below what follows.
                     self.texts(std::mem::take(&mut texts), from, link, out);
                     out.extend(self.shape(s));
+                    out.extend(self.picture(s));
                 }
                 Item::Text(t) => texts.push(t),
                 Item::Group(g) => {
@@ -707,15 +782,17 @@ impl Drawing<'_> {
         let area = |s: &Shape| s.frame.w * s.frame.h;
         let Some(host) = shapes
             .iter_mut()
-            .filter(|s| matches!(s.kind, ShapeKind::Text(_)) && s.rotate == 0.0)
+            .filter(|s| {
+                matches!(s.kind, ShapeKind::Text(_) | ShapeKind::Picture(_)) && s.rotate == 0.0
+            })
             .max_by(|a, b| area(a).total_cmp(&area(b)))
         else {
             return;
         };
-        let ShapeKind::Text(t) = &host.kind else {
-            return;
+        let (sites, points) = match &host.kind {
+            ShapeKind::Text(t) => sites_of(&t.geometry),
+            _ => sites_of(&Geometry::rect()),
         };
-        let (sites, points) = sites_of(&t.geometry);
         let mark = self.next_mark;
         self.next_mark += 1;
         host.mark = Some(mark);
@@ -1216,6 +1293,15 @@ impl Builder<'_> {
         let mut style = self.design.other.clone();
         style.chars.lang.clone_from(&self.lang);
         let source = format!("{path}/source");
+        let mut found = Vec::new();
+        pictures_of(&scene.items, &mut found);
+        let mut pictures = BTreeMap::new();
+        for picture in found {
+            let Some(media) = self.keep_once(picture.data(), &source) else {
+                return;
+            };
+            pictures.insert(place_of(picture), media);
+        }
         let mut drawing = Drawing {
             x: frame.x + (frame.w - w) / 2.0,
             y: frame.y + (frame.h - h) / 2.0,
@@ -1228,6 +1314,7 @@ impl Builder<'_> {
             next_mark: FIRST_MARK + self.diagram_nodes,
             joined: BTreeSet::new(),
             pieces: 0,
+            pictures: &pictures,
         };
         drawing.squeeze = self.squeeze(&scene, &drawing);
         // Nodes first: connections, which Iteru draws below them, hold on
