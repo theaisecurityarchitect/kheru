@@ -7,6 +7,7 @@
 //! that the animation pane shows it under its own name and it can be
 //! changed afterwards.
 
+use kheru_ooxml::drawing::{Fill, Line};
 use kheru_ooxml::xml::XmlWriter;
 use serde_json::{Value, json};
 
@@ -16,9 +17,8 @@ use crate::layout::Builder;
 use crate::scene::{PhKind, Shape, ShapeKind};
 use crate::values::OneOrMany;
 
-/// The most effects one slide plays, counting every paragraph that comes
-/// by itself.
-pub const MAX_EFFECTS: usize = 1000;
+/// The most effects one element has.
+pub const MAX_LIST: usize = 20;
 /// The longest an effect lasts or waits, and the longest a slide stays
 /// before it moves on by itself, in seconds.
 pub const MAX_SECONDS: f64 = 3600.0;
@@ -110,13 +110,57 @@ object! {
         /// What a "morph" follows: "object", "word" or "letter".
         pub by: Option<MorphBy>,
         /// How long the transition takes, in seconds.
-        pub duration: Option<f64>,
+        pub duration: Option<Seconds>,
         /// After how many seconds the presentation moves on from this slide by itself.
-        pub after: Option<f64>,
+        pub after: Option<Seconds>,
         /// Whether a click moves on from this slide.
         pub click: bool = true,
     }
     required(kind)
+}
+
+/// A time in seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Seconds(pub f64);
+
+impl Decode for Seconds {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        let s = f64::decode(v, cx)?;
+        if !(0.0..=MAX_SECONDS).contains(&s) {
+            cx.error(
+                format!("a time lies between 0 and {MAX_SECONDS} seconds"),
+                None,
+            );
+            return None;
+        }
+        Some(Self(s))
+    }
+    fn schema(_: &mut Defs) -> Value {
+        json!({ "type": "number", "minimum": 0, "maximum": MAX_SECONDS })
+    }
+}
+
+/// How often an effect plays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Times(pub u32);
+
+impl Decode for Times {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        match v.as_u64() {
+            Some(n) if (1..=u64::from(MAX_REPEAT)).contains(&n) => Some(Self(n as u32)),
+            Some(_) => {
+                cx.error(format!("an effect plays 1 to {MAX_REPEAT} times"), None);
+                None
+            }
+            None => {
+                cx.expected(&format!("a whole number from 1 to {MAX_REPEAT}"), v);
+                None
+            }
+        }
+    }
+    fn schema(_: &mut Defs) -> Value {
+        json!({ "type": "integer", "minimum": 1, "maximum": MAX_REPEAT })
+    }
 }
 
 /// How a slide appears: a word such as `"fade"`, or an object.
@@ -295,11 +339,11 @@ object! {
         /// it, or "after" it.
         pub start: Start,
         /// How long the effect waits before it starts, in seconds.
-        pub delay: f64,
+        pub delay: Seconds,
         /// How long the effect takes, in seconds.
-        pub duration: Option<f64>,
+        pub duration: Option<Seconds>,
         /// How often the effect plays.
-        pub repeat: u32 = 1,
+        pub repeat: Times = Times(1),
         /// Whether the effect runs back to where it began each time.
         pub reverse: bool,
         /// In how many steps: "whole", "paragraph" or "item".
@@ -339,27 +383,36 @@ impl Decode for EffectSpec {
 
 /// The effects of an element: one, or several that play one after the other.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct Animate(pub Vec<EffectSpec>);
+pub struct Animate {
+    /// The effects.
+    pub list: Vec<EffectSpec>,
+    /// Whether they were written as a list, for the places of problems.
+    pub listed: bool,
+}
 
 impl Decode for Animate {
     fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
         if let Value::Array(a) = v
-            && a.len() > 20
+            && a.len() > MAX_LIST
         {
-            cx.error("an element has at most 20 effects", None);
+            cx.error(format!("an element has at most {MAX_LIST} effects"), None);
             return None;
         }
-        OneOrMany::<EffectSpec>::decode(v, cx).map(|m| Self(m.0))
+        OneOrMany::<EffectSpec>::decode(v, cx).map(|m| Self {
+            list: m.0,
+            listed: v.is_array(),
+        })
     }
     fn schema(defs: &mut Defs) -> Value {
-        OneOrMany::<EffectSpec>::schema(defs)
+        let item = EffectSpec::schema(defs);
+        json!({ "anyOf": [item, { "type": "array", "items": item, "maxItems": MAX_LIST }] })
     }
 }
 
 /// How a slide appears, checked and ready to write.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Shift {
-    /// The kind. Never `None`.
+    /// The kind; with `None` only the moving on is written.
     pub kind: TransitionKind,
     /// The edge the slide comes from.
     pub from: Edge,
@@ -462,8 +515,8 @@ fn frame_of_the_slide(shape: &Shape) -> bool {
 }
 
 impl Builder<'_> {
-    fn seconds(&mut self, value: Option<f64>, least: f64, path: &str) -> Option<u32> {
-        let v = value?;
+    fn seconds(&mut self, value: Option<Seconds>, least: f64, path: &str) -> Option<u32> {
+        let v = value?.0;
         if !(least..=MAX_SECONDS).contains(&v) {
             self.error(
                 path,
@@ -481,22 +534,12 @@ impl Builder<'_> {
         let t = &spec.0;
         let duration = self.seconds(t.duration, 0.01, &format!("{path}/duration"));
         let after = self.seconds(t.after, 0.0, &format!("{path}/after"));
-        if t.kind == K::None {
-            if after.is_none() && t.click {
-                return None;
-            }
-            // A slide that moves on by itself needs no effect for it.
-            return Some(Shift {
-                kind: K::None,
-                from: Edge::Left,
-                vertical: false,
-                inward: false,
-                black: false,
-                by: MorphBy::Object,
-                duration: None,
-                after,
-                click: t.click,
-            });
+        if t.kind == K::None && duration.is_some() {
+            self.warn(
+                &format!("{path}/duration"),
+                "\"none\" takes no time; \"duration\" is not used",
+                None,
+            );
         }
         let sides: &[Edge] = match t.kind {
             K::Push | K::Wipe | K::Cover | K::Uncover | K::Pan | K::Cube => {
@@ -560,6 +603,10 @@ impl Builder<'_> {
         } else {
             Edge::Right
         };
+        // A slide that moves on by itself needs no effect for it.
+        if t.kind == K::None && after.is_none() && t.click {
+            return None;
+        }
         Some(Shift {
             kind: t.kind,
             from: t.from.filter(|f| sides.contains(f)).unwrap_or(usual),
@@ -567,7 +614,7 @@ impl Builder<'_> {
             inward: t.direction == Some(InOut::In),
             black: t.through_black,
             by: t.by.unwrap_or_default(),
-            duration,
+            duration: duration.filter(|_| t.kind != K::None),
             after,
             click: t.click,
         })
@@ -598,13 +645,15 @@ impl Builder<'_> {
                 None => sound = false,
             }
         }
-        if !(1..=MAX_REPEAT).contains(&e.repeat) {
-            self.error(
-                &format!("{path}/repeat"),
-                format!("an effect plays 1 to {MAX_REPEAT} times"),
+        let (mut repeat, mut reverse) = (e.repeat.0, e.reverse);
+        if kind.usual() == 0 && (repeat > 1 || reverse) {
+            let key = if repeat > 1 { "repeat" } else { "reverse" };
+            self.warn(
+                &format!("{path}/{key}"),
+                format!("\"{word}\" takes no time; \"{key}\" is not used"),
                 None,
             );
-            sound = false;
+            (repeat, reverse) = (1, false);
         }
 
         // The side.
@@ -682,7 +731,7 @@ impl Builder<'_> {
             }
             (K::Spin, a) => {
                 let a = a.unwrap_or(360.0);
-                if !(-3600.0..=3600.0).contains(&a) || a == 0.0 {
+                if !(-3600.0..=3600.0).contains(&a) || (a * 60_000.0).round() == 0.0 {
                     self.error(
                         &format!("{path}/amount"),
                         "\"spin\" turns by up to 3600 degrees, and not by 0",
@@ -737,8 +786,8 @@ impl Builder<'_> {
             ),
             (_, None) => {}
         }
-        let once = u64::from(duration) * if e.reverse { 2 } else { 1 };
-        if sound && u64::from(delay) + once * u64::from(e.repeat) > millis(MAX_SECONDS).into() {
+        let once = u64::from(duration) * if reverse { 2 } else { 1 };
+        if sound && u64::from(delay) + once * u64::from(repeat) > millis(MAX_SECONDS).into() {
             self.error(
                 path,
                 "an effect takes at most an hour, with its delay and its repeats",
@@ -760,8 +809,8 @@ impl Builder<'_> {
                 start: e.start,
                 delay,
                 duration,
-                repeat: e.repeat,
-                reverse: e.reverse,
+                repeat,
+                reverse,
                 paragraphs: false,
                 order: e.order,
                 seq: 0,
@@ -781,15 +830,20 @@ impl Builder<'_> {
         let (w, h) = (self.design.size.width, self.design.size.height);
         let mut out = String::new();
         let mut moves = 0;
-        let mut drawn = false;
+        // Looked at as it is written: what rounds to the start goes nowhere.
+        let mut places = std::collections::BTreeSet::new();
         let mut far = false;
         let mut point = |p: crate::curve::Point, out: &mut String| {
             let (x, y) = (p.x / w, p.y / h);
             far |= !(x.abs() <= 10.0 && y.abs() <= 10.0);
-            out.push(' ');
-            out.push_str(&share(x));
-            out.push(' ');
-            out.push_str(&share(y));
+            let (x, y) = (share(x), share(y));
+            for n in [&x, &y] {
+                out.push(' ');
+                out.push_str(n);
+            }
+            if places.len() < 2 {
+                places.insert((x, y));
+            }
         };
         for item in &items {
             match *item {
@@ -799,12 +853,10 @@ impl Builder<'_> {
                     point(p, &mut out);
                 }
                 PathItem::Line(p) => {
-                    drawn = true;
                     out.push_str(" L");
                     point(p, &mut out);
                 }
                 PathItem::Cubic(a, b, p) => {
-                    drawn = true;
                     out.push_str(" C");
                     point(a, &mut out);
                     point(b, &mut out);
@@ -813,7 +865,7 @@ impl Builder<'_> {
                 PathItem::Close => out.push_str(" Z"),
             }
         }
-        if !drawn || moves != 1 || !matches!(items.first(), Some(PathItem::Move(_))) {
+        if places.len() < 2 || moves != 1 || !matches!(items.first(), Some(PathItem::Move(_))) {
             self.error(
                 at,
                 "a path starts once and then goes somewhere",
@@ -833,15 +885,13 @@ impl Builder<'_> {
     /// of the element, in the order they come on the slide.
     pub(crate) fn animate(
         &mut self,
-        specs: &[EffectSpec],
-        default_by: By,
+        animate: &Animate,
         shapes: &mut [Shape],
         which: &[usize],
         path: &str,
     ) {
-        let many = specs.len() > 1;
-        for (i, spec) in specs.iter().enumerate() {
-            let at = if many {
+        for (i, spec) in animate.list.iter().enumerate() {
+            let at = if animate.listed {
                 format!("{path}/{i}")
             } else {
                 path.to_owned()
@@ -849,23 +899,9 @@ impl Builder<'_> {
             let Some((effect, by)) = self.effect(spec, &at) else {
                 continue;
             };
-            let by = by.unwrap_or(default_by);
+            let by = by.unwrap_or_default();
             self.effect_seq += 1;
-            // The steps: shapes that belong to one card come together.
-            let mut steps: Vec<Vec<usize>> = Vec::new();
-            for &k in which {
-                let key = (shapes[k].part_of, shapes[k].item);
-                match steps.last_mut() {
-                    Some(last)
-                        if by == By::Whole
-                            || (key.0.is_some()
-                                && (shapes[last[0]].part_of, shapes[last[0]].item) == key) =>
-                    {
-                        last.push(k)
-                    }
-                    _ => steps.push(vec![k]),
-                }
-            }
+            let steps = steps(shapes, which, by);
             if by == By::Item && steps.len() < 2 && !which.is_empty() {
                 self.warn(
                     &format!("{at}/by"),
@@ -878,19 +914,8 @@ impl Builder<'_> {
                 for (n, &k) in step.iter().enumerate() {
                     let mut e = effect.clone();
                     e.seq = self.effect_seq;
-                    e.start = match (j, n) {
-                        (0, 0) => effect.start,
-                        (_, 0) if effect.start == Start::Click => Start::Click,
-                        (_, 0) => Start::After,
-                        _ => Start::With,
-                    };
-                    let paras = shapes[k]
-                        .text()
-                        .map_or(0, |t| t.paras.iter().filter(|p| !blank(p)).count());
-                    // Text of its own comes in paragraphs; a figure or a card
-                    // stays in one piece.
-                    let own = shapes[k].part_of.is_none() && shapes[k].item.is_none();
-                    e.paragraphs = by == By::Paragraph && own && paras > 1;
+                    e.start = follow(effect.start, j == 0, n == 0);
+                    e.paragraphs = by == By::Paragraph && has_paragraphs(&shapes[k]);
                     split |= e.paragraphs;
                     shapes[k].effects.push(e);
                 }
@@ -898,7 +923,7 @@ impl Builder<'_> {
             if by == By::Paragraph && !split && steps.len() < 2 && !which.is_empty() {
                 self.warn(
                     &format!("{at}/by"),
-                    "there is only one paragraph; the element comes as a whole",
+                    "there are no paragraphs that could come one after the other; the element comes as a whole",
                     None,
                 );
             }
@@ -907,19 +932,15 @@ impl Builder<'_> {
 
     /// Builds the body of a slide up step by step: everything that is not
     /// the title, the footer or decoration, and has no effect of its own.
+    /// What has one plays it when its turn comes.
     pub(crate) fn build_up(&mut self, spec: &EffectSpec, shapes: &mut [Shape], path: &str) {
-        let which: Vec<usize> = shapes
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| {
-                s.effects.is_empty()
-                    && !s.unseen
-                    && !frame_of_the_slide(s)
-                    && !(s.decorative && s.part_of.is_none())
-            })
-            .map(|(i, _)| i)
-            .collect();
-        if which.is_empty() {
+        let built = |s: &Shape| {
+            s.effects.is_empty()
+                && !s.unseen
+                && !frame_of_the_slide(s)
+                && (!s.decorative || s.part_of.is_some() || is_line(s))
+        };
+        if !shapes.iter().any(built) {
             self.warn(path, "there is nothing on the slide to build up", None);
             return;
         }
@@ -930,31 +951,86 @@ impl Builder<'_> {
                 None,
             );
         }
-        self.animate(
-            std::slice::from_ref(spec),
-            By::Paragraph,
-            shapes,
-            &which,
-            path,
-        );
+        let Some((effect, by)) = self.effect(spec, path) else {
+            return;
+        };
+        let by = by.unwrap_or(By::Paragraph);
+
+        // The order things come in: that of the slide, but a line that
+        // means nothing by itself comes with the later of the elements it
+        // joins, not before it.
+        let place_of = |mark: u32| {
+            fn holds(s: &Shape, mark: u32) -> bool {
+                s.mark == Some(mark)
+                    || matches!(&s.kind, ShapeKind::Group(inner) if inner.iter().any(|s| holds(s, mark)))
+            }
+            shapes.iter().position(|s| holds(s, mark))
+        };
+        let mut order: Vec<(usize, bool, usize)> = Vec::new();
+        for (i, s) in shapes.iter().enumerate() {
+            if !built(s) && s.effects.is_empty() {
+                continue;
+            }
+            let quiet = is_quiet_line(s) && s.effects.is_empty();
+            let mut after = i;
+            if quiet && let ShapeKind::Line { ends, .. } = &s.kind {
+                for (mark, _) in ends.iter().flatten() {
+                    after = after.max(place_of(*mark).unwrap_or(i));
+                }
+            }
+            order.push((after, after != i, i));
+        }
+        order.sort_unstable();
+
+        // Numbered anew, so that effects play in that order.
+        let mut renumbered: std::collections::BTreeMap<u32, u32> = Default::default();
+        let mut last: Option<usize> = None;
+        let mut first = true;
+        for (_, _, i) in order {
+            if !shapes[i].effects.is_empty() {
+                for e in &mut shapes[i].effects {
+                    let next = &mut self.effect_seq;
+                    e.seq = *renumbered.entry(e.seq).or_insert_with(|| {
+                        *next += 1;
+                        *next
+                    });
+                }
+                continue;
+            }
+            let joins = !first
+                && (by == By::Whole
+                    || is_quiet_line(&shapes[i])
+                    || last.is_some_and(|l| together(&shapes[l], &shapes[i])));
+            let mut e = effect.clone();
+            self.effect_seq += 1;
+            e.seq = self.effect_seq;
+            e.start = follow(effect.start, first, !joins);
+            e.paragraphs = by == By::Paragraph && has_paragraphs(&shapes[i]);
+            shapes[i].effects.push(e);
+            if !is_quiet_line(&shapes[i]) {
+                last = Some(i);
+            }
+            first = false;
+        }
     }
 
     /// Checks the effects of a finished slide as a whole.
     pub(crate) fn settle_effects(&mut self, shapes: &mut [Shape], path: &str) {
-        let mut count = 0;
-        for shape in shapes.iter() {
-            for e in &shape.effects {
-                count += if e.paragraphs {
-                    shape.text().map_or(1, |t| t.paras.len())
-                } else {
-                    1
-                };
-            }
+        // A long path costs as much as several effects.
+        let cost = |s: &Shape, e: &Effect| parts(s, e).len() * (1 + e.path.len() / 500);
+        let count: usize = shapes
+            .iter()
+            .flat_map(|s| s.effects.iter().map(move |e| cost(s, e)))
+            .sum();
+        if count == 0 {
+            return;
         }
-        if count > MAX_EFFECTS {
+        self.effects = self.effects.saturating_add(count);
+        let most = self.limits.max_effects_per_slide;
+        if count > most {
             self.error(
                 path,
-                format!("the slide plays {count} effects; {MAX_EFFECTS} is the most"),
+                format!("the slide plays {count} effects; {most} is the most"),
                 Some("animate fewer elements, or whole elements instead of their parts"),
             );
             for shape in shapes.iter_mut() {
@@ -962,6 +1038,17 @@ impl Builder<'_> {
             }
             return;
         }
+        if self.effects > self.limits.max_effects {
+            self.stop(
+                path,
+                format!(
+                    "the presentation plays more than {} effects",
+                    self.limits.max_effects
+                ),
+            );
+            return;
+        }
+        self.look_at_order(shapes);
         // Something that leaves before it came, or comes when it is
         // already there, is most often a slip.
         for shape in shapes.iter() {
@@ -990,6 +1077,137 @@ impl Builder<'_> {
             }
         }
     }
+
+    /// An effect that starts with or after another one means the one
+    /// before it. `order` may have put a different one there.
+    fn look_at_order(&mut self, shapes: &[Shape]) {
+        let mut written: Vec<(&Effect, &Shape)> = shapes
+            .iter()
+            .flat_map(|s| s.effects.iter().map(move |e| (e, s)))
+            .collect();
+        if written.iter().all(|(e, _)| e.order == 0) {
+            return;
+        }
+        // Effects with one number belong to one element; the first of them
+        // is the one that waits for what is before.
+        written.sort_by_key(|(e, _)| e.seq);
+        written.dedup_by_key(|(e, _)| e.seq);
+        let mut played = written.clone();
+        played.sort_by_key(|(e, _)| (e.order, e.seq));
+        let before =
+            |list: &[(&Effect, &Shape)]| -> std::collections::BTreeMap<u32, Option<(u32, i32)>> {
+                let mut last = None;
+                list.iter()
+                    .map(|(e, _)| (e.seq, last.replace((e.seq, e.order))))
+                    .collect()
+            };
+        let (wrote, plays) = (before(&written), before(&played));
+        for (e, shape) in &played {
+            if e.start == Start::Click {
+                continue;
+            }
+            let (was, is) = (wrote[&e.seq], plays[&e.seq]);
+            // One that was moved itself was meant to find another before it.
+            let left = was.is_some_and(|(_, order)| order != e.order) && e.order == 0;
+            if was.map(|w| w.0) != is.map(|w| w.0) && (is.is_none() || left) {
+                self.warn(
+                    &format!("{}/animate", shape.path),
+                    if is.is_none() {
+                        "\"order\" makes this effect the first one, and it does not wait for a click: the slide starts by itself"
+                    } else {
+                        "this effect starts with or after the one before it, and \"order\" has put another one there"
+                    },
+                    Some("give both effects the same \"order\", or let this one start with a click"),
+                );
+            }
+        }
+    }
+}
+
+fn is_line(s: &Shape) -> bool {
+    matches!(s.kind, ShapeKind::Line { .. })
+}
+
+/// A line without a description: it means something only with what it joins.
+fn is_quiet_line(s: &Shape) -> bool {
+    is_line(s) && s.alt.as_deref().is_none_or(str::is_empty)
+}
+
+/// Whether two neighbours come together: shapes of one card, or of one step
+/// of a timeline. What belongs to no item, such as the line of a timeline,
+/// comes with the first one.
+fn together(a: &Shape, b: &Shape) -> bool {
+    a.part_of.is_some() && a.part_of == b.part_of && (a.item.is_none() || a.item == b.item)
+}
+
+/// The steps an element comes in.
+fn steps(shapes: &[Shape], which: &[usize], by: By) -> Vec<Vec<usize>> {
+    let mut steps: Vec<Vec<usize>> = Vec::new();
+    for &k in which {
+        match steps.last_mut() {
+            Some(step)
+                if by == By::Whole
+                    || step
+                        .last()
+                        .is_some_and(|&l| together(&shapes[l], &shapes[k])) =>
+            {
+                step.push(k);
+            }
+            _ => steps.push(vec![k]),
+        }
+    }
+    steps
+}
+
+/// When a part starts: the first one as the author says, the first of every
+/// further step like it, and the rest of a step together with its first.
+fn follow(start: Start, first_step: bool, first_of_step: bool) -> Start {
+    match (first_of_step, first_step, start) {
+        (false, ..) => Start::With,
+        (true, true, s) => s,
+        (true, false, Start::Click) => Start::Click,
+        (true, false, _) => Start::After,
+    }
+}
+
+/// Whether the shape holds paragraphs that can come one after the other.
+/// Text of its own does; a figure or a card stays in one piece.
+fn has_paragraphs(s: &Shape) -> bool {
+    s.part_of.is_none()
+        && s.item.is_none()
+        && s.text()
+            .is_some_and(|t| t.paras.iter().filter(|p| !blank(p)).count() > 1)
+}
+
+/// Whether a shape is seen without its text.
+fn has_back(s: &Shape) -> bool {
+    match &s.kind {
+        ShapeKind::Text(t) => {
+            t.fill.as_ref().is_some_and(|f| *f != Fill::None)
+                || t.line.as_ref().is_some_and(|l| *l != Line::none())
+        }
+        _ => false,
+    }
+}
+
+/// What an effect acts on one after the other, each with how deep it lies
+/// below the first paragraph of its list item.
+fn parts(shape: &Shape, effect: &Effect) -> Vec<(Part, u8)> {
+    let Some(text) = shape.text().filter(|_| effect.paragraphs) else {
+        return vec![(Part::All, 0)];
+    };
+    let mut out = Vec::new();
+    if has_back(shape) {
+        out.push((Part::Back, 0));
+    }
+    out.extend(
+        text.paras
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| !blank(p))
+            .map(|(i, p)| (Part::Para(i as u32), p.depth)),
+    );
+    out
 }
 
 impl Edge {
@@ -1144,7 +1362,18 @@ pub fn write_transition(w: &mut XmlWriter, t: &Shift) {
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Target {
     shape: u32,
-    para: Option<u32>,
+    part: Part,
+}
+
+/// The part of a shape an effect acts on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Part {
+    /// The whole shape.
+    All,
+    /// The shape without its text.
+    Back,
+    /// One paragraph.
+    Para(u32),
 }
 
 /// One entry of the timeline.
@@ -1178,10 +1407,16 @@ impl Timeline<'_> {
     fn target(&mut self, t: Target) {
         self.w.start("p:tgtEl");
         self.w.start("p:spTgt").attr("spid", t.shape);
-        if let Some(p) = t.para {
-            self.w.start("p:txEl");
-            self.w.start("p:pRg").attr("st", p).attr("end", p).end();
-            self.w.end();
+        match t.part {
+            Part::All => {}
+            Part::Back => {
+                self.w.start("p:bg").end();
+            }
+            Part::Para(p) => {
+                self.w.start("p:txEl");
+                self.w.start("p:pRg").attr("st", p).attr("end", p).end();
+                self.w.end();
+            }
         }
         self.w.end();
         self.w.end();
@@ -1645,49 +1880,32 @@ fn preset(e: &Effect) -> (u32, &'static str, u32) {
 pub fn write_timing(w: &mut XmlWriter, shapes: &[(u32, &Shape)]) {
     // What plays, in the order it plays.
     let mut items: Vec<Item> = Vec::new();
-    // The build list: shape, group, and whether by paragraph.
-    let mut builds: Vec<(u32, u32, bool)> = Vec::new();
+    // The build list: shape, group, whether by paragraph, and whether the
+    // box takes part.
+    let mut builds: Vec<(u32, u32, bool, bool)> = Vec::new();
     for &(id, shape) in shapes {
         let own = matches!(shape.kind, ShapeKind::Text(_));
         for (g, effect) in shape.effects.iter().enumerate() {
             let group = own.then_some(g as u32);
-            let paras: Vec<(u32, u8)> = match shape.text() {
-                Some(text) if effect.paragraphs => text
-                    .paras
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, p)| !blank(p))
-                    .map(|(i, p)| (i as u32, p.depth))
-                    .collect(),
-                _ => Vec::new(),
-            };
-            if paras.len() < 2 {
+            let parts = parts(shape, effect);
+            let top = parts
+                .iter()
+                .filter(|p| matches!(p.0, Part::Para(_)))
+                .map(|p| p.1)
+                .min()
+                .unwrap_or(0);
+            // The box comes together with its first paragraph.
+            let first_text = usize::from(parts[0].0 == Part::Back);
+            for (n, (part, depth)) in parts.iter().enumerate() {
+                let start = follow(
+                    effect.start,
+                    n == 0,
+                    n == 0 || (n > first_text && *depth <= top),
+                );
                 items.push(Item {
                     target: Target {
                         shape: id,
-                        para: None,
-                    },
-                    effect,
-                    start: effect.start,
-                    group,
-                });
-                if let Some(g) = group {
-                    builds.push((id, g, false));
-                }
-                continue;
-            }
-            let top = paras.iter().map(|p| p.1).min().unwrap_or(0);
-            for (n, (index, level)) in paras.iter().enumerate() {
-                let start = match (n, *level > top) {
-                    (0, _) => effect.start,
-                    (_, true) => Start::With,
-                    (_, false) if effect.start == Start::Click => Start::Click,
-                    (_, false) => Start::After,
-                };
-                items.push(Item {
-                    target: Target {
-                        shape: id,
-                        para: Some(*index),
+                        part: *part,
                     },
                     effect,
                     start,
@@ -1695,7 +1913,12 @@ pub fn write_timing(w: &mut XmlWriter, shapes: &[(u32, &Shape)]) {
                 });
             }
             if let Some(g) = group {
-                builds.push((id, g, true));
+                builds.push((
+                    id,
+                    g,
+                    effect.paragraphs,
+                    !effect.paragraphs || first_text == 1,
+                ));
             }
         }
     }
@@ -1832,11 +2055,12 @@ pub fn write_timing(w: &mut XmlWriter, shapes: &[(u32, &Shape)]) {
     t.w.end(); // p:tnLst
     if !builds.is_empty() {
         t.w.start("p:bldLst");
-        for (shape, group, by_paragraph) in builds {
+        for (shape, group, by_paragraph, back) in builds {
             t.w.start("p:bldP").attr("spid", shape).attr("grpId", group);
             if by_paragraph {
                 t.w.attr("build", "p");
-            } else {
+            }
+            if back {
                 t.w.attr("animBg", "1");
             }
             t.w.end();

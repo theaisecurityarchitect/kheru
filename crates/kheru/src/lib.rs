@@ -92,6 +92,11 @@ pub struct Limits {
     pub max_time: Option<std::time::Duration>,
     /// The most series of a chart.
     pub max_chart_series: usize,
+    /// The most effects one slide plays, counting every paragraph that
+    /// comes by itself; a long path counts as several.
+    pub max_effects_per_slide: usize,
+    /// The most effects of the whole presentation.
+    pub max_effects: usize,
     /// The most pieces of all outlines (curves and polygons) together.
     pub max_outline_pieces: usize,
     /// The most comments and answers of a presentation.
@@ -125,6 +130,8 @@ impl Default for Limits {
             max_chart_label_chars: 255,
             max_time: Some(std::time::Duration::from_secs(60)),
             max_chart_series: 60,
+            max_effects_per_slide: 1000,
+            max_effects: 20_000,
             max_outline_pieces: 200_000,
             max_comments: 2000,
             package: kheru_ooxml::Limits::default(),
@@ -563,6 +570,15 @@ fn lay_out_raw(
                     "/info",
                     "\"info\" does not change the file: it keeps its title, author and other properties",
                 ).hint("\"author\" and \"date\" are used to sign comments that name nobody"));
+            }
+            if editing
+                && document.transition.is_some()
+                && !document.changes.iter().any(|c| c.add.is_some())
+            {
+                early.push(Problem::new(
+                    "/transition",
+                    "\"transition\" is not used: it holds for new slides, and none is added",
+                ));
             }
             t.design.clone()
         }

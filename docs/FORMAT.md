@@ -351,16 +351,27 @@ Every effect takes:
   lets cards, figures, the steps of a timeline, the rows of a status and
   people come one after the other.
 - `order`: effects play in the order of the elements on the slide; a
-  lower `order` plays earlier (0 when left out).
+  lower `order` plays earlier (0 when left out). `with` and `after` mean
+  the effect that plays before, once the order is settled; where that is
+  no longer the one they were written after, a warning says so.
 
-An element that is made of several shapes, such as cards, moves as one. A
-group moves as one; what is inside a group cannot be animated by itself.
+An element that is made of several shapes, such as cards, plays its effect
+on all of them at the same time, each around its own middle. A `group`
+grows, turns and moves as one; what is inside a group cannot be animated
+by itself. With `by: "paragraph"` a filled box comes together with its
+first paragraph.
+
+An element has up to 20 effects, a slide plays up to 1000 and the
+presentation up to 20 000; a path has up to 500 pieces, and a long one
+counts as several effects. An effect plays up to 1000 times and takes up
+to an hour in all.
 
 **Building a slide up.** `build` on a slide is one effect for the whole
 body: text comes paragraph by paragraph, figures, cards and steps one
-after the other, everything else as a whole, each with a click. The title,
-the footer and decoration stay; an element with an `animate` of its own
-keeps it.
+after the other, everything else as a whole, each with a click. A line
+without an `alt` comes with the later of the elements it joins, or with
+what was before it. The title, the footer and decoration stay. An element
+with an `animate` of its own keeps it and plays it when its turn comes.
 
 Every effect is written the way PowerPoint writes it when it is chosen
 there, so the animation pane shows it under its own name and it can be

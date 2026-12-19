@@ -69,9 +69,11 @@ pub struct Builder<'a> {
     pub(crate) pending: Vec<crate::draw::Pending>,
     pub(crate) group_depth: usize,
     /// How slides appear that do not say it for themselves.
-    pub(crate) transition: Option<crate::motion::Transition>,
+    pub(crate) transition: Option<crate::motion::Shift>,
     /// Counts the effects that were asked for, so that they play in that order.
     pub(crate) effect_seq: u32,
+    /// The effects of all slides so far.
+    pub(crate) effects: usize,
     pub(crate) elements: usize,
     pub(crate) paragraphs: usize,
     pub(crate) run_count: usize,
@@ -263,7 +265,7 @@ const SHAPE_WORDS: &[&str] = &[
 impl<'a> Builder<'a> {
     /// A builder for a presentation of `slide_count` slides.
     pub fn new(design: &'a Design, doc: &Document, assets: &'a Assets, limits: &'a Limits) -> Self {
-        Self {
+        let mut builder = Self {
             design,
             fonts: design.fonts(),
             assets,
@@ -292,8 +294,9 @@ impl<'a> Builder<'a> {
             groups: 0,
             pending: Vec::new(),
             group_depth: 0,
-            transition: doc.transition.clone(),
+            transition: None,
             effect_seq: 0,
+            effects: 0,
             elements: 0,
             paragraphs: 0,
             run_count: 0,
@@ -305,7 +308,12 @@ impl<'a> Builder<'a> {
             deadline: None,
             current: 0,
             slide_path: None,
+        };
+        // Looked at once, not for every slide that uses it.
+        if let Some(t) = &doc.transition {
+            builder.transition = builder.transition(t, "/transition");
         }
+        builder
     }
 
     /// Whether the work has to stop: a limit over the whole presentation is
@@ -1436,7 +1444,7 @@ impl<'a> Builder<'a> {
             Block::Group(e) => Some(&e.animate),
             other => other.place().map(|p| &p.animate),
         };
-        let Some(animate) = animate.filter(|a| !a.0.is_empty()) else {
+        let Some(animate) = animate.filter(|a| !a.list.is_empty()) else {
             return;
         };
         let at = format!("{path}/animate");
@@ -1452,7 +1460,7 @@ impl<'a> Builder<'a> {
         let which: Vec<usize> = (before..out.len())
             .filter(|&i| out[i].effects.is_empty() && !out[i].unseen)
             .collect();
-        self.animate(&animate.0, crate::motion::By::Whole, out, &which, &at);
+        self.animate(animate, out, &which, &at);
     }
 
     /// The shapes of an element.
@@ -2819,10 +2827,7 @@ impl<'a> Builder<'a> {
         self.settle_effects(&mut shapes, &path);
         let transition = match &slide.transition {
             Some(t) => self.transition(t, &format!("{path}/transition")),
-            None => self
-                .transition
-                .clone()
-                .and_then(|t| self.transition(&t, "/transition")),
+            None => self.transition.clone(),
         };
 
         SceneSlide {

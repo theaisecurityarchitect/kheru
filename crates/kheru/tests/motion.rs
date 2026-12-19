@@ -275,7 +275,7 @@ fn amounts_paths_and_times_reach_the_file() {
     assert!(t.contains(r#"dur="3000" fill="hold""#));
     // What leaves is hidden at the end of its effect, and waits first.
     assert!(t.contains(r#"<p:cond delay="1500"/>"#));
-    assert!(t.contains(r#"<p:cTn id="19" dur="2000"/>"#) || t.contains(r#"dur="2000"/>"#));
+    assert!(t.contains(r#"dur="2000"/>"#));
     assert!(t.contains(r#"<p:cond delay="1999"/>"#));
 }
 
@@ -403,11 +403,12 @@ fn a_slide_is_built_up_step_by_step() {
     let t = timing(&slides[1]);
     assert_eq!(t.matches("clickEffect").count(), 2);
     assert!(!t.contains("p:txEl"));
-    // The line of a timeline first, then step by step, without a click.
+    // The line of a timeline with the first step, then the second, without
+    // a click.
     let t = timing(&slides[2]);
     assert_eq!(t.matches("clickEffect").count(), 0);
-    assert_eq!(t.matches("afterEffect").count(), 3);
-    assert!(t.matches("withEffect").count() >= 4);
+    assert_eq!(t.matches("afterEffect").count(), 2);
+    assert_eq!(t.matches("withEffect").count(), 5);
 }
 
 #[test]
@@ -422,7 +423,7 @@ fn composed_elements_come_as_a_whole_or_item_by_item() {
     let (slides, _) = make(&cards(r#""fade""#));
     let t = timing(&slides[0]);
     assert_eq!(t.matches("clickEffect").count(), 1);
-    assert!(t.matches("withEffect").count() >= 5);
+    assert_eq!(t.matches("withEffect").count(), 5);
     let (slides, _) = make(&cards(r#"{"effect": "fade", "by": "item"}"#));
     assert_eq!(timing(&slides[0]).matches("clickEffect").count(), 3);
 }
@@ -615,4 +616,252 @@ fn a_slide_added_to_a_file_moves_and_the_others_stay_as_they_are() {
     let added = text(&pkg, "/ppt/slides/slide2.xml");
     assert!(added.contains(r#"<p:transition spd="med"><p:fade/></p:transition>"#));
     assert_eq!(timing(&added).matches("clickEffect").count(), 2);
+}
+
+/// The shapes that play, in the order they play: their names, and what
+/// starts them.
+fn plays(xml: &str) -> Vec<(String, String)> {
+    let t = timing(xml);
+    t.split("<p:cTn ")
+        .filter(|node| node.contains("presetID="))
+        .map(|node| {
+            let start = node[node.find("nodeType=\"").unwrap() + 10..]
+                .split('"')
+                .next()
+                .unwrap();
+            (start.trim_end_matches("Effect").to_owned(), node)
+        })
+        .map(|(start, node)| {
+            // The target stands in a node further in.
+            let from = t.find(node).unwrap();
+            let id = all(&t[from..], "spid")[0];
+            let at = xml.find(&format!("<p:cNvPr id=\"{id}\" name=\"")).unwrap();
+            let name = all(&xml[at..], "name")[0];
+            (name.to_owned(), start)
+        })
+        .collect()
+}
+
+fn played(list: &[(&str, &str)]) -> Vec<(String, String)> {
+    list.iter()
+        .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
+        .collect()
+}
+
+#[test]
+fn a_filled_box_comes_with_its_first_paragraph() {
+    let (slides, warnings) = make(&slide(
+        r#"{"type": "shape", "name": "S", "content": ["One", "", "Two"], "x": 100, "y": 200, "width": 200, "height": 160,
+            "animate": {"effect": "fade", "by": "paragraph"}}"#,
+    ));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let t = timing(&slides[0]);
+    let id = id_of(&slides[0], "S");
+    assert_eq!(
+        all(t, "nodeType")[2..],
+        ["clickEffect", "withEffect", "clickEffect"]
+    );
+    let back = format!(r#"<p:spTgt spid="{id}"><p:bg/></p:spTgt>"#);
+    assert!(t.find(&back).unwrap() < t.find("<p:pRg").unwrap());
+    // The empty paragraph keeps its number and plays no effect.
+    assert_eq!(all(t, "st"), ["0", "0", "2", "2"]);
+    assert!(t.contains(&format!(
+        r#"<p:bldP spid="{id}" grpId="0" build="p" animBg="1"/>"#
+    )));
+}
+
+#[test]
+fn a_slide_is_built_up_in_the_order_of_its_elements() {
+    let (slides, warnings) = make(&slide(&format!(
+        r#"{{"type": "line", "name": "L", "from": "A", "to": "B"}}, {}, {}, {},
+           {{"type": "line", "name": "D", "from": [60, 400], "to": [300, 400], "alt": "The way back"}}"#,
+        r#"{"type": "shape", "name": "A", "content": "x", "x": 60, "y": 200, "width": 100, "height": 60}"#,
+        r#"{"type": "shape", "name": "Own", "content": "x", "x": 600, "y": 200, "width": 100, "height": 60, "animate": ["zoom", {"effect": "pulse", "start": "after"}]}"#,
+        r#"{"type": "shape", "name": "B", "content": "x", "x": 300, "y": 200, "width": 100, "height": 60}"#,
+    ))
+    .replace(r#""title": "T","#, r#""title": "T", "build": "fade","#));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    // The line comes with the later of the two it joins; one that is
+    // described comes by itself.
+    assert_eq!(
+        plays(&slides[0]),
+        played(&[
+            ("A", "click"),
+            ("Own", "click"),
+            ("Own", "after"),
+            ("B", "click"),
+            ("L", "with"),
+            ("D", "click")
+        ])
+    );
+    // One element, one click, and nothing to complain about.
+    for body in [
+        r#""bullets": ["One"]"#,
+        r#""chart": {"kind": "column", "categories": ["a"], "series": [{"name": "s", "values": [1]}], "alt": "One"}"#,
+    ] {
+        let (slides, warnings) = make(&format!(
+            r#"{{"kheru": 1, "slides": [{{"title": "T", "build": "fade", {body}}}]}}"#
+        ));
+        assert!(warnings.is_empty(), "{body}: {warnings:?}");
+        assert_eq!(plays(&slides[0]).len(), 1, "{body}");
+    }
+}
+
+#[test]
+fn an_order_that_parts_two_effects_is_pointed_out() {
+    let said = |list: &[String]| {
+        let (_, warnings) = make(&slide(&list.join(",")));
+        warnings.iter().map(|w| w.path.clone()).collect::<Vec<_>>()
+    };
+    // B was to come with A, which now comes later.
+    assert_eq!(
+        said(&[
+            boxed("C", r#""fade""#),
+            boxed("A", r#"{"effect": "fade", "order": 5}"#),
+            boxed("B", r#"{"effect": "fade", "start": "with"}"#),
+        ]),
+        ["/slides/0/elements/2/animate"]
+    );
+    // B comes first and starts the slide by itself.
+    assert_eq!(
+        said(&[
+            boxed("A", r#""fade""#),
+            boxed("B", r#"{"effect": "fade", "start": "with", "order": -5}"#),
+        ]),
+        ["/slides/0/elements/1/animate"]
+    );
+    assert!(
+        said(&[
+            boxed("A", r#"{"effect": "fade", "order": 2}"#),
+            boxed("B", r#"{"effect": "fade", "start": "with", "order": 2}"#),
+            boxed("C", r#""fade""#),
+        ])
+        .is_empty()
+    );
+}
+
+#[test]
+fn the_transition_of_the_presentation_is_looked_at_once() {
+    let deck = |transition: &str| {
+        format!(
+            r#"{{"kheru": 1, "transition": {transition}, "slides": [{{"title": "A"}}, {{"title": "B"}}, {{"title": "C"}}]}}"#
+        )
+    };
+    let (_, warnings) = make(&deck(r#"{"kind": "fade", "from": "left"}"#));
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert_eq!(
+        problems(&deck(r#"{"kind": "fade", "duration": -1}"#)).len(),
+        1
+    );
+    // Also when every slide says it for itself.
+    let found = problems(
+        r#"{"kheru": 1, "transition": {"kind": "flip", "from": "top"}, "slides": [{"title": "A", "transition": "cut"}]}"#,
+    );
+    assert_eq!(found[0].path, "/transition/from");
+
+    let first = render(
+        br#"{"kheru": 1, "slides": [{"title": "Old"}]}"#,
+        &Assets::new(),
+        &Limits::default(),
+    )
+    .unwrap();
+    let mut assets = Assets::new();
+    assets.insert("old.pptx".into(), first.pptx);
+    let out = render(
+        br#"{"kheru": 1, "edit": "old.pptx", "transition": "fade", "changes": [{"slide": 1, "notes": "x"}]}"#,
+        &assets,
+        &Limits::default(),
+    )
+    .unwrap();
+    assert!(
+        out.warnings.iter().any(|w| w.path == "/transition"),
+        "{:?}",
+        out.warnings
+    );
+}
+
+#[test]
+fn no_transition_still_says_when_the_slide_moves_on() {
+    let one = |t: &str| {
+        make(&format!(
+            r#"{{"kheru": 1, "slides": [{{"title": "A", "transition": {t}}}]}}"#
+        ))
+    };
+    let (slides, warnings) = one(r#"{"kind": "none", "after": 4}"#);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(slides[0].contains(r#"<p:transition spd="med" advTm="4000"/>"#));
+    let (_, warnings) = one(
+        r#"{"kind": "none", "click": false, "duration": 2, "from": "left", "through_black": true}"#,
+    );
+    for key in ["click", "duration", "from", "through_black"] {
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.path.ends_with(&format!("/{key}"))),
+            "{key}: {warnings:?}"
+        );
+    }
+    let (slides, _) = one(r#"{"kind": "morph", "duration": 1}"#);
+    assert!(slides[0].contains(&format!(
+        r#"xmlns:p14="{}""#,
+        "http://schemas.microsoft.com/office/powerpoint/2010/main"
+    )));
+    assert!(slides[0].contains(r#"p14:dur="1000""#));
+}
+
+#[test]
+fn what_rounds_to_nothing_and_what_is_not_used_is_said() {
+    let p = problems(&slide(&boxed(
+        "A",
+        r#"[{"effect": "fade", "duration": -1}]"#,
+    )));
+    assert_eq!(p[0].path, "/slides/0/elements/0/animate/0/duration");
+    for animate in [
+        r#"{"effect": "spin", "amount": 1e-9}"#,
+        r#"{"effect": "move", "path": "M 0 0 L 1e-9 0"}"#,
+    ] {
+        assert!(
+            !problems(&slide(&boxed("A", animate))).is_empty(),
+            "{animate}"
+        );
+    }
+    let (slides, warnings) = make(&slide(&boxed(
+        "A",
+        r#"{"effect": "transparency", "repeat": 3, "reverse": true}"#,
+    )));
+    assert!(
+        warnings.iter().any(|w| w.path.ends_with("/repeat")),
+        "{warnings:?}"
+    );
+    assert!(!timing(&slides[0]).contains("repeatCount"));
+}
+
+#[test]
+fn the_limits_of_effects_hold_at_their_edge() {
+    let limits = |slide: usize, all: usize| Limits {
+        max_effects_per_slide: slide,
+        max_effects: all,
+        ..Limits::default()
+    };
+    let one = r#"{"title": "T", "bullets": ["a", "b", "c"], "build": "fade"}"#;
+    let deck = format!(r#"{{"kheru": 1, "slides": [{one}, {one}]}}"#);
+    let run = |l: &Limits| {
+        check(deck.as_bytes(), &Assets::new(), l)
+            .map(|_| ())
+            .map_err(|f| f.to_string())
+    };
+    assert!(run(&limits(3, 6)).is_ok());
+    assert!(run(&limits(2, 6)).unwrap_err().contains("plays 3 effects"));
+    assert!(
+        run(&limits(3, 5))
+            .unwrap_err()
+            .contains("more than 5 effects")
+    );
+    // A long path counts as several effects.
+    let path = format!("M 0 0 {}", "L 123.4 56.7 L 12.3 45.6 ".repeat(200));
+    let deck = slide(&boxed(
+        "A",
+        &format!(r#"{{"effect": "move", "path": "{path}"}}"#),
+    ));
+    assert!(check(deck.as_bytes(), &Assets::new(), &limits(5, 100)).is_err());
 }
