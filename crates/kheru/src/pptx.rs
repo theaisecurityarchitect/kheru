@@ -553,6 +553,8 @@ struct Writer<'a> {
     /// The part of each picture, once it is used.
     media_parts: Vec<Option<String>>,
     clip_parts: Vec<Option<String>>,
+    /// The part of each file of subtitles.
+    track_parts: std::collections::HashMap<Vec<u8>, String>,
     /// The part of each layout of each slide master.
     layout_parts: Vec<Vec<String>>,
     /// The design of the slide being written.
@@ -580,7 +582,13 @@ struct Writer<'a> {
 }
 
 /// Writes which sound or film a picture stands for, and how it is cut.
-fn write_clip(w: &mut XmlWriter, link: &str, media: &str, play: &Play) {
+fn write_clip(
+    w: &mut XmlWriter,
+    link: &str,
+    media: &str,
+    tracks: &[(String, String)],
+    play: &Play,
+) {
     w.start(if play.video {
         "a:videoFile"
     } else {
@@ -613,6 +621,30 @@ fn write_clip(w: &mut XmlWriter, link: &str, media: &str, play: &Play) {
                 w.attr(name, millis);
             }
         }
+        w.end();
+    }
+    if !tracks.is_empty() {
+        w.start("p14:extLst");
+        w.start("p:ext")
+            .attr("uri", "{3AFAAA56-56D3-431D-BCD4-E75A35582382}");
+        w.start("p173:tracksInfo")
+            .attr(
+                "xmlns:p173",
+                "http://schemas.microsoft.com/office/powerpoint/2017/3/main",
+            )
+            .attr("displayLoc", "media");
+        w.start("p173:trackLst");
+        for (track, (rel, id)) in play.tracks.iter().zip(tracks) {
+            w.start("p173:track")
+                .attr("id", id)
+                .attr("label", &track.label)
+                .attr("lang", &track.lang)
+                .attr("r:embed", rel)
+                .end();
+        }
+        w.end();
+        w.end();
+        w.end();
         w.end();
     }
     w.end();
@@ -662,6 +694,32 @@ impl Writer<'_> {
             self.pkg.relate(part, kind, &name),
             self.pkg.relate(part, ns::rel::MEDIA, &name),
         ))
+    }
+
+    /// The relationships of a part to the subtitles of a film, each with an
+    /// identifier of its own.
+    fn track_rels(
+        &mut self,
+        part: &str,
+        play: &Play,
+        shape: u32,
+    ) -> Result<Vec<(String, String)>, Error> {
+        let mut out = Vec::new();
+        for track in &play.tracks {
+            let name = match self.track_parts.get(&track.data) {
+                Some(name) => name.clone(),
+                None => {
+                    let name = self.pkg.free_name("/ppt/media/subtitles", ".vtt");
+                    self.pkg.put(&name, ns::ct::SUBTITLES, track.data.clone())?;
+                    self.track_parts.insert(track.data.clone(), name.clone());
+                    name
+                }
+            };
+            let rel = self.pkg.relate(part, ns::rel::TRACK, &name);
+            let id = guid(&[part, &shape.to_string(), &track.lang, "track"]);
+            out.push((rel, id));
+        }
+        Ok(out)
     }
 
     /// The relationships of a part to a picture: to the picture every program
@@ -897,7 +955,11 @@ impl Writer<'_> {
     ) -> Result<(), Error> {
         let (rel_id, svg_rel_id) = self.picture_rels(part, p.media, p.fallback)?;
         let clip = match &p.play {
-            Some(play) => Some((self.clip_rels(part, play)?, play)),
+            Some(play) => Some((
+                self.clip_rels(part, play)?,
+                self.track_rels(part, play, id)?,
+                play,
+            )),
             None => None,
         };
         w.start("p:pic");
@@ -910,8 +972,8 @@ impl Writer<'_> {
         if let Some(ph) = p.ph {
             write_ph(w, ph);
         }
-        if let Some(((link, media), play)) = clip {
-            write_clip(w, &link, &media, play);
+        if let Some(((link, media), tracks, play)) = clip {
+            write_clip(w, &link, &media, &tracks, play);
         }
         w.end();
         w.end();
@@ -2136,6 +2198,7 @@ pub fn write(scene: &Scene, package: Option<Package>) -> Result<Vec<u8>, Error> 
         pkg: Package::new(),
         media_parts: vec![None; scene.media.len()],
         clip_parts: vec![None; scene.clips.len()],
+        track_parts: std::collections::HashMap::new(),
         layout_parts: vec![(0..scene.design.layouts.len()).map(layout_name).collect()],
         design: scene.design,
         notes_master: NOTES_MASTER.to_owned(),
@@ -2713,6 +2776,7 @@ fn write_into(
             parts
         },
         clip_parts: vec![None; scene.clips.len()],
+        track_parts: std::collections::HashMap::new(),
         layout_parts,
         design: scene.design,
         slide_parts,

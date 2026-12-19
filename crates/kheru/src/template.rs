@@ -705,6 +705,7 @@ fn policy(rel_type: &str) -> Policy {
             | "2015/10/relationships/revisionInfo"
             | "2016/11/relationships/changesInfo"
             | "2017/06/relationships/model3d"
+            | "2017/04/relationships/track"
             | "2018/10/relationships/comments"
             | "2018/10/relationships/authors"
             | "2020/02/relationships/classificationlabels"
@@ -841,6 +842,13 @@ fn without_notes(
     use kheru_ooxml::{clip, notes};
     let content = content.to_ascii_lowercase();
     let image = content.starts_with("image/");
+    // Who wrote subtitles may be noted between them.
+    if content == ns::ct::SUBTITLES || data.starts_with(b"WEBVTT") {
+        return match kheru_ooxml::subtitles::Subtitles::read(&data) {
+            Ok(s) => (s.to_vtt().into_bytes(), None),
+            Err(_) => (data, Some("subtitles that cannot be read")),
+        };
+    }
     let media = content.starts_with("audio/") || content.starts_with("video/");
     // A part of a kind of its own, such as a font or a workbook.
     if !image && !media && !name.to_ascii_lowercase().contains("/media/") {

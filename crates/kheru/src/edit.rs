@@ -1187,6 +1187,7 @@ fn is_shared(rel_type: &str) -> bool {
                 | "media"
                 | "video"
                 | "audio"
+                | "track"
                 | "hyperlink"
                 | "font"
         )

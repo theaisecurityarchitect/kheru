@@ -101,6 +101,8 @@ pub mod rel {
         "http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail";
     /// Media embedded by Office 2010 and later.
     pub const MEDIA: &str = "http://schemas.microsoft.com/office/2007/relationships/media";
+    /// Subtitles of a film.
+    pub const TRACK: &str = "http://schemas.microsoft.com/office/2017/04/relationships/track";
     /// The style of a chart.
     pub const CHART_STYLE: &str =
         "http://schemas.microsoft.com/office/2011/relationships/chartStyle";
@@ -125,6 +127,8 @@ pub mod ct {
     pub const THEME: &str = "application/vnd.openxmlformats-officedocument.theme+xml";
     /// A chart.
     pub const CHART: &str = "application/vnd.openxmlformats-officedocument.drawingml.chart+xml";
+    /// Subtitles of a film, as WebVTT.
+    pub const SUBTITLES: &str = "text/vtt";
     /// A workbook, also when embedded.
     pub const XLSX: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
     /// The main part of a workbook.

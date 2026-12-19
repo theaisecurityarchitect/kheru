@@ -1105,6 +1105,19 @@ object! {
 }
 
 object! {
+    /// Subtitles of a film in one language.
+    pub struct Subtitle {
+        /// The name of a WebVTT (`.vtt`) or SubRip (`.srt`) file among the
+        /// files handed over, or a `data:` address.
+        pub src: String,
+        /// The language, such as "de". The one of the presentation if it is
+        /// left out.
+        pub lang: Option<String>,
+    }
+    required(src)
+}
+
+object! {
     /// A film that plays on the slide. It is stored in the presentation.
     pub struct VideoEl {
         /// The name of an MP4 or MOV file among the files handed over, or a
@@ -1115,6 +1128,8 @@ object! {
         pub poster: Option<String>,
         /// What the film shows, for people who cannot see it.
         pub alt: Option<String>,
+        /// Subtitles, which the viewer turns on and chooses by language.
+        pub subtitles: Vec<Subtitle>,
         /// Plays without sound.
         pub muted: bool,
         /// Fills the whole screen while it plays.

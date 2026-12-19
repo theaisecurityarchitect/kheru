@@ -265,6 +265,19 @@ pub(crate) fn of(doc: &Document, slides: &[SceneSlide]) -> Vec<Problem> {
                 );
             }
         }
+        if let Some(scene) = slides.get(i).filter(|s| s.path == path) {
+            for shape in &scene.shapes {
+                if shape
+                    .play()
+                    .is_some_and(|p| p.video && p.heard && p.tracks.is_empty())
+                {
+                    out.push(
+                        Problem::new(&shape.path, "the film can be heard but has no subtitles")
+                            .hint("if somebody speaks in it, add \"subtitles\": [{\"src\": \"film.vtt\", \"lang\": \"en\"}]; if its sound does not matter, \"muted\": true"),
+                    );
+                }
+            }
+        }
         for (at, chart) in &held.charts {
             chart_advice(chart, at, &mut out);
         }

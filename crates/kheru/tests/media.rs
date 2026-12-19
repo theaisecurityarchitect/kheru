@@ -3,6 +3,7 @@
 mod common;
 use common::{sound, text};
 use kheru::{Assets, Limits, Problem, check, render};
+use kheru_ooxml::image::to_base64;
 
 fn files() -> Assets {
     let mut files = Assets::new();
@@ -54,6 +55,14 @@ fn the_example_renders_without_warnings() {
     files.insert("colours.mp4".into(), film);
     let still = files["still.jpg"].clone();
     files.insert("colours.jpg".into(), still);
+    files.insert(
+        "colours-en.vtt".into(),
+        include_bytes!("../../../examples/colours-en.vtt").to_vec(),
+    );
+    files.insert(
+        "colours-de.srt".into(),
+        include_bytes!("../../../examples/colours-de.srt").to_vec(),
+    );
     let json = include_str!("../../../examples/media.json");
     let out = render(json.as_bytes(), &files, &Limits::default()).unwrap_or_else(|f| panic!("{f}"));
     assert_eq!(out.warnings, Vec::new());
@@ -322,4 +331,134 @@ fn a_hidden_sound_has_no_place() {
             .any(|p| p.hint.as_deref().is_some_and(|h| h.contains("data:audio"))),
         "{found:?}"
     );
+}
+
+#[test]
+fn films_have_subtitles_in_several_languages() {
+    const TRACK: &str = "http://schemas.microsoft.com/office/2017/04/relationships/track";
+    let mut files = files();
+    let vtt = "WEBVTT\n\nNOTE by SECRET\n\n00:01.000 --> 00:02.000\nHi";
+    files.insert("en.vtt".into(), vtt.into());
+    let srt = "1\n00:00:01,000 --> 00:00:02,000\nHallo\n";
+    files.insert("de.srt".into(), srt.into());
+    let film = r#"{"type": "video", "src": "film.mp4", "alt": "C",
+        "subtitles": [{"src": "en.vtt"}, {"src": "de.srt", "lang": "de-AT"}]}"#;
+    let json = format!(
+        r#"{{"kheru": 1, "lang": "en", "slides": [{{"title": "Both", "left": {film}, "right": {film}}}, {{"title": "T", "content": {film}}}]}}"#
+    );
+    let out = render(json.as_bytes(), &files, &Limits::default()).unwrap_or_else(|f| panic!("{f}"));
+    assert_eq!(out.warnings, Vec::new());
+    assert!(!out.advice.iter().any(|a| a.message.contains("subtitles")));
+    let pkg = sound(&out.pptx);
+    let texts = |pkg: &kheru_ooxml::opc::Package| -> Vec<String> {
+        pkg.parts()
+            .filter(|(_, p)| p.content_type == "text/vtt")
+            .map(|(_, p)| String::from_utf8(p.data.clone()).unwrap())
+            .collect()
+    };
+    // Each file is stored once, as WebVTT and without its comment.
+    assert_eq!(
+        texts(&pkg),
+        [
+            "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHi\n",
+            "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHallo\n"
+        ]
+    );
+    let mut ids = std::collections::HashSet::new();
+    for n in [1, 2] {
+        let name = format!("/ppt/slides/slide{n}.xml");
+        let xml = text(&pkg, &name);
+        assert!(
+            xml.contains(r#"label="English" lang="en" r:embed="#),
+            "{xml}"
+        );
+        assert!(xml.contains(r#"label="Deutsch (AT)" lang="de-AT" r:embed="#));
+        for id in xml.split("<p173:track id=\"").skip(1) {
+            assert!(ids.insert(id[..38].to_owned()), "two have the same number");
+        }
+        let rels = pkg.rels(&name).unwrap();
+        assert_eq!(rels.iter().filter(|r| r.rel_type == TRACK).count(), 2);
+    }
+    assert_eq!(ids.len(), 6);
+
+    // A file that is changed keeps them, also on a slide that is copied.
+    files.insert("old.pptx".into(), out.pptx);
+    let change = r#"{"kheru": 1, "edit": "old.pptx", "changes": [{"slide": 2, "copy": true, "title": "New"}]}"#;
+    let out = render(change.as_bytes(), &files, &Limits::default()).unwrap();
+    assert_eq!(out.warnings, Vec::new());
+    let pkg = sound(&out.pptx);
+    assert_eq!(texts(&pkg).len(), 2);
+    let with = (1..=3)
+        .filter(|n| {
+            let rels = pkg.rels(&format!("/ppt/slides/slide{n}.xml")).unwrap();
+            rels.iter().filter(|r| r.rel_type == TRACK).count() == 2
+        })
+        .count();
+    assert_eq!(with, 3);
+}
+
+#[test]
+fn subtitles_that_cannot_be_used_are_told() {
+    let film = |list: &str| {
+        format!(r#"{{"type": "video", "src": "film.mp4", "alt": "C", "subtitles": [{list}]}}"#)
+    };
+    let data = |text: &str, more: &str| {
+        let data = to_base64(text.as_bytes());
+        film(&format!(
+            r#"{{"src": "data:text/vtt;base64,{data}"{more}}}"#
+        ))
+    };
+    let good = "WEBVTT\n\n00:01.000 --> 00:02.000\nx";
+    for (json, at, part) in [
+        (film(r#"{"src": "no.vtt", "lang": "en"}"#), "/src", "no.vtt"),
+        (
+            film(r#"{"src": "hills.png", "lang": "en"}"#),
+            "/src",
+            "UTF-8",
+        ),
+        (data("Hello", r#", "lang": "en""#), "/src", "WEBVTT"),
+        (
+            data("WEBVTT\n\n00:01 --> 00:02\nx", r#", "lang": "en""#),
+            "/src",
+            "line 3",
+        ),
+        (data(good, ""), "/subtitles/0", "language"),
+        (data(good, r#", "lang": "d e""#), "/lang", "language"),
+    ] {
+        let found = refused(&json);
+        assert!(
+            found
+                .iter()
+                .any(|p| p.path.ends_with(at) && p.message.contains(part)),
+            "{part}: {found:?}"
+        );
+    }
+    let one = format!(
+        r#"{{"src": "data:text/vtt;base64,{}", "lang": "en"}}"#,
+        to_base64(good.as_bytes())
+    );
+    let found = refused(&film(&format!("{one}, {one}")));
+    assert!(found.iter().any(|p| p.message.contains("already has")));
+    let found = refused(&film(&vec![one; 41].join(",")));
+    assert!(found.iter().any(|p| p.message.contains("at most 40")));
+
+    let late = "WEBVTT\n\nSTYLE\n::cue {}\n\n00:09.000 --> 00:10.000\nx";
+    let (_, told) = make(&data(late, r#", "lang": "en""#), "");
+    assert!(
+        told.iter().any(|w| w.message.contains("9.0 seconds")),
+        "{told:?}"
+    );
+    assert!(told.iter().any(|w| w.message.contains("left out")));
+}
+
+#[test]
+fn a_film_that_is_heard_wants_subtitles() {
+    let told = |more: &str| {
+        let film = format!(r#"{{"type": "video", "src": "film.mp4", "alt": "C"{more}}}"#);
+        let out = render(deck(&film, "").as_bytes(), &files(), &Limits::default()).unwrap();
+        out.advice
+            .iter()
+            .any(|a| a.path.starts_with("/slides/0/content") && a.message.contains("subtitles"))
+    };
+    assert!(told("") && !told(r#", "muted": true"#) && !told(r#", "volume": 0"#));
 }

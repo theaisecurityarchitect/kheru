@@ -4,9 +4,11 @@
 use kheru_ooxml::clip::{self, Info};
 use kheru_ooxml::color::{Color, Rgb, SchemeColor};
 use kheru_ooxml::image;
+use kheru_ooxml::subtitles::{MAX_BYTES, Subtitles};
+use kheru_ooxml::text::is_lang;
 
 use crate::layout::Builder;
-use crate::model::{Align, AudioEl, ClipStart, Mask, Picture, Playing, Slides, VideoEl};
+use crate::model::{Align, AudioEl, ClipStart, Mask, Picture, Playing, Slides, Subtitle, VideoEl};
 use crate::motion::{Effect, Start};
 use crate::scene::{Rect, Shape, ShapeKind};
 use crate::values::Paint;
@@ -18,6 +20,17 @@ pub struct Clip {
     pub data: Vec<u8>,
     /// What it is.
     pub info: Info,
+}
+
+/// Subtitles of a film, checked and ready to embed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Track {
+    /// The text, as WebVTT.
+    pub data: Vec<u8>,
+    /// The language.
+    pub lang: String,
+    /// What the list of PowerPoint calls them.
+    pub label: String,
 }
 
 /// How a clip plays on a slide.
@@ -51,6 +64,67 @@ pub struct Play {
     pub started: bool,
     /// Not to be seen while the slide is presented.
     pub hidden: bool,
+    /// The subtitles of a film.
+    pub tracks: Vec<Track>,
+    /// Whether there is something to hear.
+    pub heard: bool,
+}
+
+/// The most subtitles of one film.
+const MAX_TRACKS: usize = 40;
+
+/// What a language calls itself, with the region if there is one.
+fn own_name(lang: &str) -> String {
+    const NAMES: [(&str, &str); 42] = [
+        ("ar", "العربية"),
+        ("bg", "Български"),
+        ("bs", "Bosanski"),
+        ("ca", "Català"),
+        ("cs", "Čeština"),
+        ("da", "Dansk"),
+        ("de", "Deutsch"),
+        ("el", "Ελληνικά"),
+        ("en", "English"),
+        ("es", "Español"),
+        ("et", "Eesti"),
+        ("fa", "فارسی"),
+        ("fi", "Suomi"),
+        ("fr", "Français"),
+        ("ga", "Gaeilge"),
+        ("he", "עברית"),
+        ("hi", "हिन्दी"),
+        ("hr", "Hrvatski"),
+        ("hu", "Magyar"),
+        ("id", "Bahasa Indonesia"),
+        ("is", "Íslenska"),
+        ("it", "Italiano"),
+        ("ja", "日本語"),
+        ("ko", "한국어"),
+        ("lt", "Lietuvių"),
+        ("lv", "Latviešu"),
+        ("mk", "Македонски"),
+        ("nb", "Norsk bokmål"),
+        ("nl", "Nederlands"),
+        ("no", "Norsk"),
+        ("pl", "Polski"),
+        ("pt", "Português"),
+        ("ro", "Română"),
+        ("ru", "Русский"),
+        ("sk", "Slovenčina"),
+        ("sl", "Slovenščina"),
+        ("sq", "Shqip"),
+        ("sr", "Српски"),
+        ("sv", "Svenska"),
+        ("tr", "Türkçe"),
+        ("uk", "Українська"),
+        ("zh", "中文"),
+    ];
+    let (main, rest) = lang.split_once('-').unwrap_or((lang, ""));
+    match NAMES.iter().find(|(tag, _)| main.eq_ignore_ascii_case(tag)) {
+        Some((_, name)) if rest.is_empty() => (*name).to_owned(),
+        Some((_, name)) => format!("{name} ({rest})"),
+        None => lang.to_owned(),
+    }
 }
 
 /// The number that stands for all slides that follow.
@@ -129,6 +203,32 @@ fn sound_picture(ground: Rgb, ink: Rgb) -> Vec<u8> {
 /// The codes of encodings every PowerPoint of today plays.
 fn plays_everywhere(codec: &str) -> bool {
     matches!(codec, "avc1" | "avc3" | "mp4a" | "mp3" | "pcm")
+}
+
+/// The codes of encodings of sound that films have.
+fn is_sound(codec: &str) -> bool {
+    matches!(
+        codec,
+        "mp4a"
+            | "mp3"
+            | "pcm"
+            | ".mp3"
+            | "alac"
+            | "ac-3"
+            | "ec-3"
+            | "Opus"
+            | "fLaC"
+            | "sowt"
+            | "twos"
+            | "lpcm"
+            | "in24"
+            | "in32"
+            | "fl32"
+            | "fl64"
+            | "ulaw"
+            | "alaw"
+            | "samr"
+    )
 }
 
 impl Builder<'_> {
@@ -304,7 +404,100 @@ impl Builder<'_> {
             slides: 1,
             started: p.start != ClipStart::Press,
             hidden: false,
+            tracks: Vec::new(),
+            heard: info.codecs.iter().any(|c| is_sound(c)),
         }
+    }
+
+    /// Reads the subtitles of a film that plays for `millis`.
+    fn tracks(&mut self, list: &[Subtitle], millis: Option<u32>, path: &str) -> Vec<Track> {
+        let mut out: Vec<Track> = Vec::new();
+        if list.len() > MAX_TRACKS {
+            self.error(
+                &format!("{path}/subtitles"),
+                format!("a film has subtitles in at most {MAX_TRACKS} languages"),
+                None,
+            );
+            return out;
+        }
+        for (i, subtitle) in list.iter().enumerate() {
+            let at = format!("{path}/subtitles/{i}");
+            let lang = match &subtitle.lang {
+                Some(lang) if is_lang(lang) => lang.clone(),
+                Some(_) => {
+                    self.error(
+                        &format!("{at}/lang"),
+                        "this is no language",
+                        Some("write it as \"de\" or \"en-GB\""),
+                    );
+                    continue;
+                }
+                None => match &self.lang {
+                    Some(lang) => lang.clone(),
+                    None => {
+                        self.error(
+                            &at,
+                            "nothing says in which language the subtitles are",
+                            Some("add \"lang\", such as \"de\""),
+                        );
+                        continue;
+                    }
+                },
+            };
+            if out.iter().any(|t| t.lang.eq_ignore_ascii_case(&lang)) {
+                self.error(
+                    &format!("{at}/lang"),
+                    format!("the film already has subtitles in \"{lang}\""),
+                    Some("give each its own \"lang\""),
+                );
+                continue;
+            }
+            let src = format!("{at}/src");
+            let Some(data) = self.bytes(
+                &subtitle.src,
+                &src,
+                MAX_BYTES as u64,
+                "a file of subtitles",
+                "data:text/vtt",
+            ) else {
+                continue;
+            };
+            let read = match Subtitles::read(&data) {
+                Ok(read) => read,
+                Err(e) => {
+                    self.error(&src, e.to_string(), None);
+                    continue;
+                }
+            };
+            if millis.is_some_and(|m| read.last_start() >= u64::from(m)) {
+                self.warn(
+                    &src,
+                    format!(
+                        "the last of the subtitles begins at {:.1} seconds, after the film is over",
+                        read.last_start() as f64 / 1000.0
+                    ),
+                    Some("see whether they belong to this film"),
+                );
+            }
+            if read.styled {
+                self.warn(
+                    &src,
+                    "the subtitles bring their own colours or regions, which are left out",
+                    None,
+                );
+            }
+            let data = read.to_vtt().into_bytes();
+            if self.make_room(data.len(), &src).is_none() {
+                return out;
+            }
+            self.media_bytes += data.len() as u64;
+            out.push(Track {
+                data,
+                label: own_name(&lang),
+                lang,
+            });
+        }
+        out
     }
 
     fn not_in_a_group(&mut self, path: &str) -> bool {
@@ -377,7 +570,9 @@ impl Builder<'_> {
         };
         let mut play = self.play_of(index, &e.playing, path);
         play.muted = e.muted;
+        play.heard &= !e.muted && play.volume > 0;
         play.full_screen = e.full_screen;
+        play.tracks = self.tracks(&e.subtitles, info.millis, path);
         let picture = Picture {
             src: e.src.clone(),
             fallback: None,

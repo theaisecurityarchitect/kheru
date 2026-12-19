@@ -51,7 +51,7 @@ brackets say how far an open item is.
 - [x] Icons
       (181 of Kheru's own, drawn for it, under 451 names; as elements, on cards, figures, steps of a timeline, status lines and people; each one shape that can be recoloured; as marks of lists, which PowerPoint wants as pictures; icons of the author's own by a name. All looked at in PowerPoint; `examples/icons.json`. Not yet: icons in a line of text, where PowerPoint has no place for them)
 - [x] Sound and video handed over by the caller
-      (MP4, MOV, MP3, M4A, WAV; start by a click on it, by the next click, with or after an effect; parts of a file, fading, loop, volume, full screen, sound over several slides. PowerPoint writes the timelines back unchanged, and a film it exported plays the chosen part by itself. `examples/media.json`. Not yet: subtitles, bookmarks, films on the web)
+      (MP4, MOV, MP3, M4A, WAV; start by a click on it, by the next click, with or after an effect; parts of a file, fading, loop, volume, full screen, sound over several slides. PowerPoint writes the timelines back unchanged, and a film it exported plays the chosen part by itself. Subtitles in several languages, from WebVTT or SubRip, which PowerPoint for Mac took over and wrote back as its own; not yet looked at while a film plays. `examples/media.json`. Not yet: bookmarks, films on the web)
 
 ## 4. Presenting
 - [x] Speaker notes, slide numbers, date, footer, sections

@@ -253,6 +253,7 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("mp3", "audio/mpeg"),
     ("m4a", "audio/mp4"),
     ("wav", "audio/wav"),
+    ("vtt", ns::ct::SUBTITLES),
 ];
 
 fn extension(name: &str) -> String {

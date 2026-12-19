@@ -17,6 +17,7 @@ goes through the threats one by one, with the test for each and what is open.
   Windows are cleaned as well. Of a film the times and the names of programs
   are emptied, and only the tracks with pictures, sound and closed captions
   stay: the way a camera went, the time of day, titles and subtitles go.
+  Of files of subtitles the comments, names and style sheets go.
   What is seen does not change; how a photo is to be turned is still said.
   Not looked for: names of parts (`id`) of an SVG, the description of a
   colour profile, what a program wrote into the coded pictures or sound

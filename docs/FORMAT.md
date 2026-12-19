@@ -696,11 +696,27 @@ What is to play as soon as the slide appears therefore stands before
 everything that waits for a click. With `build` a film appears first and
 plays then.
 
-A `video` also has `poster`, `muted`, `full_screen`, `fit` (`contain`,
+A `video` also has `subtitles`, `poster`, `muted`, `full_screen`, `fit` (`contain`,
 `cover` or `stretch`), `mask`, `stroke` and `caption`, as a picture does.
 The poster is a PNG or JPEG in the proportions of the film, shown until it
 plays. Kheru cannot take a picture out of the film; without a poster it
 draws a dark one with a sign to play.
+
+`subtitles` lists files of text, one for each language:
+
+```json
+{"type": "video", "src": "tour.mp4", "alt": "A walk through the plant",
+ "subtitles": [{"src": "tour-de.vtt", "lang": "de"}, {"src": "tour-en.srt", "lang": "en"}]}
+```
+
+They are WebVTT or SubRip in UTF-8, and are stored as WebVTT. Their times
+count from the beginning of the film, also when only a part of it plays.
+Bold, italic, the names of speakers and the place of a line stay; comments,
+colours of their own and regions are left out. Without `lang` they are in
+the language of the presentation. PowerPoint offers them by the name of the
+language while the film plays; they are off until somebody turns them on.
+`advice` asks for subtitles where a film
+can be heard.
 
 An `audio` shows a round sign with a loudspeaker; `color` gives its colour,
 `align` its place and `width` its size. The colour is part of a picture and
@@ -709,7 +725,7 @@ sign above the slide, where it is not seen; its place, size and colour are
 then not used. `slides` lets the sound go on
 over so many slides, or over `"all"` that follow.
 
-Not yet: subtitles, bookmarks in a film, films on the web, and effects that
+Not yet: bookmarks in a film, films on the web, and effects that
 stop or pause a clip.
 
 ## Tables

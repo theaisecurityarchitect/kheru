@@ -1,0 +1,11 @@
+1
+00:00:00,300 --> 00:00:02,000
+Es beginnt mit einer Farbe.
+
+2
+00:00:02,200 --> 00:00:04,000
+Andere fließen hinein,
+
+3
+00:00:04,200 --> 00:00:05,800
+und keine von ihnen bleibt.

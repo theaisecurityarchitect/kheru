@@ -373,6 +373,17 @@ fn films_of_a_template_lead_nowhere() {
             assert!(problems[0].message.contains("a.bin"), "{problems:?}");
         }
     }
+    // Who wrote subtitles is not told on; a file that is changed keeps it.
+    let vtt = b"WEBVTT\n\nNOTE SECRET\n\n00:01.000 --> 00:02.000\nx".to_vec();
+    let [made, changed] = with_media("text/vtt", vtt);
+    assert_eq!(holds_secret(&made.unwrap().pptx), None);
+    assert!(holds_secret(&changed.unwrap().pptx).is_some());
+    let [made, _] = with_media("text/vtt", b"WEBVTT\n\nSECRET".to_vec());
+    let told = made.unwrap().warnings;
+    assert!(
+        told.iter().any(|w| w.message.contains("subtitles")),
+        "{told:?}"
+    );
     // What cannot be cleaned is told.
     let [made, _] = with_media("video/x-ms-wmv", b"\x30\x26\xB2\x75 a film".to_vec());
     let told = made.unwrap().warnings;
