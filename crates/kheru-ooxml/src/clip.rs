@@ -254,34 +254,80 @@ pub fn stays_here(data: &[u8]) -> Result<()> {
     if is_boxed(data) {
         return film(data, false).map(|_| ());
     }
-    // Lists are text, whatever their kind; sounds and films are not.
-    let start = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
-    let start = start.get(..start.len().min(512)).unwrap_or(start);
-    // Letters of other scripts may stand among it.
-    let plain = start.iter().filter(|b| b.is_ascii()).count();
-    let words = plain * 2 > start.len()
-        && start
-            .iter()
-            .all(|b| !b.is_ascii_control() || b.is_ascii_whitespace());
-    let wide = match start.get(..2) {
-        Some([0xFF, 0xFE]) => Some(0),
-        Some([0xFE, 0xFF]) => Some(1),
-        _ => None,
-    };
-    let text = match wide {
-        Some(side) => {
-            let body = &start[2..];
-            let high = body.iter().skip(1 - side).step_by(2);
-            high.clone().all(|b| *b == 0) && high.count() > 0
-        }
-        None => words,
-    };
-    if text {
+    if is_known(data) {
+        return Ok(());
+    }
+    if is_text(data) || names_addresses(data) {
         return Err(bad(
             "text stands where a sound or film should be, as in a list of addresses",
         ));
     }
     Ok(())
+}
+
+/// Whether data begins as the usual sounds and films do.
+fn is_known(data: &[u8]) -> bool {
+    const STARTS: [&[u8]; 12] = [
+        b"ID3",
+        b"OggS",
+        b"fLaC",
+        b"MThd",
+        b"FLV\x01",
+        b"#!AMR\n",
+        b"#!AMR-WB\n",
+        b"\x1A\x45\xDF\xA3",
+        b"\x30\x26\xB2\x75\x8E\x66\xCF\x11",
+        b"\x00\x00\x01\xBA",
+        b"\x00\x00\x01\xB3",
+        b".snd\x00",
+    ];
+    let form = |name: &[u8], kinds: &[&[u8]]| {
+        data.starts_with(name) && data.get(8..12).is_some_and(|k| kinds.contains(&k))
+    };
+    STARTS.iter().any(|s| data.starts_with(s))
+        || form(b"RIFF", &[b"WAVE", b"AVI ", b"RMID"])
+        || form(b"FORM", &[b"AIFF", b"AIFC"])
+        // A frame of MPEG audio. The mark of UTF-16 looks like one of a kind
+        // nobody uses.
+        || matches!(data, [0xFF, b, ..] if b & 0xE0 == 0xE0 && *b < 0xFE)
+}
+
+/// Whether data is plain text. Letters of other scripts may stand among it.
+fn is_text(data: &[u8]) -> bool {
+    let start = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
+    let start = start.get(..start.len().min(512)).unwrap_or(start);
+    let plain = start.iter().filter(|b| b.is_ascii()).count();
+    plain * 2 > start.len()
+        && start
+            .iter()
+            .all(|b| !b.is_ascii_control() || b.is_ascii_whitespace())
+}
+
+/// Whether the beginning of data holds what lists of addresses hold, in
+/// letters of one or of two bytes.
+fn names_addresses(data: &[u8]) -> bool {
+    const SIGNS: [&[u8]; 8] = [
+        b"://",
+        b"#extm3u",
+        b"#extinf",
+        b"<asx",
+        b"<smil",
+        b"[playlist",
+        b"[reference",
+        b"<?wpl",
+    ];
+    if matches!(data, [0xFF, 0xFE, ..] | [0xFE, 0xFF, ..]) {
+        return true;
+    }
+    let start = data.get(..data.len().min(65_536)).unwrap_or(data);
+    let letters: Vec<u8> = start
+        .iter()
+        .filter(|b| **b != 0)
+        .map(u8::to_ascii_lowercase)
+        .collect();
+    SIGNS
+        .iter()
+        .any(|s| letters.windows(s.len()).any(|w| w == *s))
 }
 
 const ELSEWHERE: &str = "the film points to other files, which are not handed over with it";

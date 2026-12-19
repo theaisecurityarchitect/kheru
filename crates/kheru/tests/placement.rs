@@ -282,3 +282,80 @@ fn what_does_nothing_is_told() {
         );
     }
 }
+
+#[test]
+fn a_height_a_table_is_given_is_taken() {
+    let (xml, warnings) = slide(
+        r#"{"title": "Sized", "content": [
+            {"type": "table", "name": "T", "height": 250, "header": [["A", "B"]], "rows": [["1", "2"], ["3", "4"]]},
+            {"type": "shape", "shape": "rect", "name": "After", "height": 40}
+        ]}"#,
+    );
+    assert_eq!(warnings, Vec::new());
+    let [table, after] = ["T", "After"].map(|name| frame(&xml, name));
+    assert!(near(table[3], 250.0), "{table:?}");
+    assert!(after[1] >= table[1] + 250.0 && after[1] < table[1] + 290.0);
+}
+
+#[test]
+fn a_turned_element_gets_the_room_it_takes() {
+    let (xml, warnings) = slide(
+        r#"{"title": "Turned", "content": [
+            {"type": "shape", "shape": "rect", "name": "Turned", "width": 200, "height": 60, "rotate": 90},
+            {"type": "shape", "shape": "rect", "name": "After", "width": 300, "height": 60}
+        ]}"#,
+    );
+    assert_eq!(warnings, Vec::new());
+    let [turned, after] = ["Turned", "After"].map(|name| frame(&xml, name));
+    assert_eq!((turned[2], turned[3]), (200.0, 60.0));
+    // Its lower end is half its width below its middle.
+    assert!(turned[1] + 30.0 + 100.0 <= after[1], "{turned:?} {after:?}");
+    let (_, warnings) = slide(
+        r#"{"title": "On top", "layout": "title_only", "elements": [
+            {"type": "shape", "shape": "rect", "name": "One", "content": "One", "x": 300, "y": 200, "width": 200, "height": 60, "rotate": 90},
+            {"type": "shape", "shape": "rect", "name": "Two", "content": "Two", "x": 350, "y": 290, "width": 100, "height": 60}
+        ]}"#,
+    );
+    assert!(
+        warnings[0].message.contains("lies on top of"),
+        "{warnings:?}"
+    );
+}
+
+#[test]
+fn a_formula_of_a_chosen_width_stands_where_it_is_aligned() {
+    for (align, left) in [("left", 0.0), ("center", 1.0), ("right", 2.0)] {
+        let (xml, _) = slide(&format!(
+            r#"{{"title": "Sized", "content": [
+                {{"type": "equation", "name": "E", "tex": "a", "align": "{align}", "width": 300, "height": 60}},
+                {{"type": "shape", "shape": "rect", "name": "All", "height": 60}}
+            ]}}"#
+        ));
+        let [e, all] = ["E", "All"].map(|name| frame(&xml, name));
+        assert!(
+            near(e[0], all[0] + (all[2] - 300.0) / 2.0 * left),
+            "{align} {e:?}"
+        );
+    }
+}
+
+/// The same hint for many places must not crowd out another one.
+#[test]
+fn many_equal_hints_do_not_hide_the_others() {
+    let piece = r#"{"type": "strong", "text": "A ", "align": "left", "leading": 2}"#;
+    let shape = r#"{"type": "shape", "shape": "ellipse", "radius": 3, "height": 5}"#;
+    let (_, warnings) = slide(&format!(
+        r#"{{"title": "Many", "content": [[{}], {}, {{"type": "shape", "shape": "rect", "width": 3000, "height": 9}}]}}"#,
+        [piece; 200].join(","),
+        [shape; 30].join(",")
+    ));
+    let of = |word: &str| warnings.iter().filter(|w| w.message.contains(word)).count();
+    assert_eq!((of("\"align\""), of("\"leading\"")), (1, 1), "{warnings:?}");
+    assert_eq!(of("\"radius\""), 10);
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.path.ends_with("/width") && w.message.contains("there is room for")),
+        "{warnings:?}"
+    );
+}

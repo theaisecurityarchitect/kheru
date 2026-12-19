@@ -31,6 +31,7 @@ R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 # A model may leave anything there: how much is read.
 MOST_BYTES = 32 << 20
 MOST_PARTS = 2000
+MOST_SLIDES = 50
 
 
 def low(text):
@@ -105,7 +106,7 @@ class Slide:
     def __init__(self, deck, part):
         self.part, self.root = part, deck.xml(part)
         self.notes, self.charts, self.layout, self.workbooks = [], [], None, 0
-        for kind, target in deck.rels(part).values():
+        for kind, target in sorted(set(deck.rels(part).values())):
             if kind == "notesSlide":
                 for shape in deck.xml(target).iter(P + "sp"):
                     place = shape.find(f"{P}nvSpPr/{P}nvPr/{P}ph")
@@ -156,12 +157,21 @@ def series(chart):
 
 class Deck:
     def __init__(self, path):
-        self.parts, self.names = read(path)
+        (self.parts, self.names), self.read = read(path), {}
         main = next(t for k, t in self.rels("").values() if k == "officeDocument")
         self.main, rels = self.xml(main), self.rels(main)
-        self.slides = [Slide(self, rels[s.get(R + "id")][1]) for s in self.main.iter(P + "sldId")]
+        parts = [rels[s.get(R + "id")][1] for s in self.main.iter(P + "sldId")]
+        if len(parts) > MOST_SLIDES or len(set(parts)) != len(parts):
+            raise ValueError("too many slides, or one that is named twice")
+        self.slides = [Slide(self, part) for part in parts]
 
     def xml(self, part):
+        """A part, read once however often it is asked for."""
+        if part not in self.read:
+            self.read[part] = self.parse(part)
+        return self.read[part]
+
+    def parse(self, part):
         text = self.parts[part].decode("utf-8-sig")
         if "<!DOCTYPE" in text or "<!ENTITY" in text:
             raise ValueError("a document type in the XML")

@@ -524,3 +524,28 @@ fn measuring_words_does_not_use_up_paragraphs() {
     let found = errors(&deck(&slide), &Assets::new(), &limits);
     assert!(found.is_empty(), "{found:?}");
 }
+
+/// Looking for what was meant is work, and not done for problems that nobody
+/// is shown.
+#[test]
+fn wrong_references_cost_little() {
+    let formulas: Vec<String> = (0..1000)
+        .map(|i| format!(r#"{{"type": "equation", "tex": "a", "label": "{i:a>64}"}}"#))
+        .collect();
+    let wrong = format!(r#"{{"type": "ref", "to": "{}"}}"#, "b".repeat(64));
+    let json = format!(
+        r#"{{"kheru": 1, "slides": [{{"title": "T", "content": [{}, [{}]]}}]}}"#,
+        formulas.join(","),
+        vec![wrong; 20_000].join(",")
+    );
+    let start = std::time::Instant::now();
+    let problems = render(json.as_bytes(), &Assets::new(), &Limits::default())
+        .unwrap_err()
+        .problems;
+    assert!(
+        problems[0].message.contains("no formula has the label"),
+        "{}",
+        problems[0]
+    );
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+}

@@ -126,6 +126,12 @@ impl Cx {
         });
     }
 
+    /// Whether as many problems were found as are shown. What follows in a
+    /// list is not read any more then, as nobody would hear of it.
+    pub fn is_full(&self) -> bool {
+        self.dropped > 0
+    }
+
     /// Records that something else was expected here.
     pub fn expected(&mut self, what: &str, got: &Value) {
         self.error(format!("expected {what}, found {}", describe(got)), None);
@@ -186,10 +192,8 @@ impl Cx {
     /// Ends the run and hands out the problems.
     pub fn finish(mut self) -> Vec<Problem> {
         if self.dropped > 0 {
-            self.problems.push(Problem::new(
-                "",
-                format!("{} more problems are not shown", self.dropped),
-            ));
+            self.problems
+                .push(Problem::new("", "more problems are not shown"));
         }
         self.problems
     }
@@ -214,10 +218,13 @@ pub fn describe(v: &Value) -> String {
     }
 }
 
-/// The edit distance between two short words.
-fn distance(a: &str, b: &str) -> usize {
-    let a: Vec<char> = a.chars().take(64).collect();
+/// The edit distance between two short words, or nothing if it is more than
+/// `most`: then it ends early.
+fn distance(a: &[char], b: &str, most: usize) -> Option<usize> {
     let b: Vec<char> = b.chars().take(64).collect();
+    if a.len().abs_diff(b.len()) > most {
+        return None;
+    }
     // Three rows: two letters that changed places count as one slip, which
     // needs the row before the last.
     let mut before: Vec<usize> = Vec::new();
@@ -231,18 +238,25 @@ fn distance(a: &str, b: &str) -> usize {
                 row[j + 1] = row[j + 1].min(before[j - 1] + 1);
             }
         }
+        if row.iter().chain(&last).min().is_some_and(|m| *m > most) {
+            return None;
+        }
         before = std::mem::replace(&mut last, row);
     }
-    last[b.len()]
+    Some(last[b.len()]).filter(|d| *d <= most)
 }
 
 /// The option closest to `word`, if one is close enough to be meant.
 pub fn closest<'s>(word: &str, options: impl IntoIterator<Item = &'s str>) -> Option<&'s str> {
     let lower = word.to_lowercase().replace(['-', ' '], "_");
+    let long = lower.chars().count();
+    let letters: Vec<char> = lower.chars().take(64).collect();
     options
         .into_iter()
-        .map(|o| (distance(&lower, &o.to_lowercase()), o))
-        .filter(|(d, o)| *d <= (o.chars().count().max(lower.chars().count()) / 3).max(1))
+        .filter_map(|o| {
+            let most = (o.chars().count().max(long) / 3).max(1);
+            Some((distance(&letters, &o.to_lowercase(), most)?, o))
+        })
         .min_by_key(|(d, _)| *d)
         .map(|(_, o)| o)
 }
@@ -421,7 +435,12 @@ impl<T: Decode> Decode for Vec<T> {
                 items
                     .iter()
                     .enumerate()
-                    .filter_map(|(i, item)| cx.index(i, |cx| T::decode(item, cx)))
+                    .filter_map(|(i, item)| {
+                        if cx.is_full() {
+                            return None;
+                        }
+                        cx.index(i, |cx| T::decode(item, cx))
+                    })
                     .collect(),
             ),
             other => {
@@ -826,9 +845,12 @@ mod tests {
 
     #[test]
     fn close_words_are_suggested() {
-        assert_eq!(distance("titel", "title"), 1);
-        assert_eq!(distance("kitten", "sitting"), 3);
-        assert_eq!(distance("", "abc"), 3);
+        let distance = |a: &str, b, most| distance(&a.chars().collect::<Vec<_>>(), b, most);
+        assert_eq!(distance("titel", "title", 1), Some(1));
+        assert_eq!(distance("titel", "title", 0), None);
+        assert_eq!(distance("kitten", "sitting", 3), Some(3));
+        assert_eq!(distance("kitten", "sitting", 2), None);
+        assert_eq!(distance("", "abc", 3), Some(3));
         assert_eq!(
             closest("titel", ["subtitle", "title", "table"]),
             Some("title")

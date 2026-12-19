@@ -309,9 +309,8 @@ pub(crate) fn decode(m: &Map<String, Value>, cx: &mut Cx) -> Option<Span> {
     let to = e.to.trim();
     let Some(target) = cx.labels.names.get(to).cloned() else {
         let shown: String = to.chars().take(LONGEST).collect();
-        let near =
-            crate::decode::closest(to, cx.labels.names.keys().take(1000).map(String::as_str))
-                .map(|c| format!("did you mean \"{c}\"?"));
+        let near = crate::decode::closest(to, cx.labels.names.keys().take(300).map(String::as_str))
+            .map(|c| format!("did you mean \"{c}\"?"));
         let hint = near
             .unwrap_or_else(|| "give the formula it leads to a \"label\" of that name".to_owned());
         cx.key("to", |cx| {

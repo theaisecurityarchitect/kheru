@@ -290,6 +290,16 @@ fn most_zoom(block: &Block) -> Option<f64> {
     }
 }
 
+/// Whether the picture of a slide fills the place the layout has for it. One
+/// that says how large it is keeps its shape.
+fn fills(p: &crate::model::Picture) -> bool {
+    let sized = !p.place.is_explicit() && (p.place.width.is_some() || p.place.height.is_some());
+    p.fit == crate::model::PictureFit::Contain && p.mask == Mask::None && !sized
+}
+
+/// How often the same is said of different places.
+const MAX_SAME: usize = 10;
+
 /// The shapes one entry of a content became, and the numbers their effects
 /// have: those after `before`, up to `after`.
 struct Made {
@@ -746,9 +756,15 @@ impl<'a> Builder<'a> {
 
     pub(crate) fn warn(&mut self, path: &str, message: impl Into<String>, hint: Option<&str>) {
         if self.warnings.len() < crate::decode::MAX_PROBLEMS {
+            // The same words again and again must not hide the others.
+            let message = message.into();
+            let mut same = self.warnings.iter().filter(|w| w.message == message);
+            if same.clone().any(|w| w.path == path) || same.nth(MAX_SAME - 1).is_some() {
+                return;
+            }
             self.warnings.push(Problem {
                 path: path.to_owned(),
-                message: message.into(),
+                message,
                 hint: hint.map(str::to_owned),
             });
         }
@@ -1884,7 +1900,16 @@ impl<'a> Builder<'a> {
             block,
             Block::Text(_) | Block::Table(_) | Block::Code(_) | Block::Status(_) | Block::Quote(_)
         );
-        let x = if read { 0.0 } else { (room.w - w) / 2.0 };
+        let align = match block {
+            Block::Equation(e) => e.0.style.align,
+            _ => None,
+        };
+        let x = match align {
+            Some(Align::Left | Align::Justify) => 0.0,
+            Some(Align::Right) => room.w - w,
+            _ if read => 0.0,
+            _ => (room.w - w) / 2.0,
+        };
         Rect::new(room.x + x, room.y + (room.h - h) / 2.0, w, h)
     }
 
@@ -1892,6 +1917,16 @@ impl<'a> Builder<'a> {
     fn want(&mut self, block: &Block, width: f64) -> Want {
         let (w, h) = self.own_size(block);
         let want = self.usual_want(block, w.map_or(width, |w| w.min(width)));
+        // One that is turned takes the height it has then.
+        let turn = block.place().and_then(|p| p.rotate).unwrap_or(0.0);
+        let turned = turn.is_finite() && turn != 0.0 && !stands_upright(block);
+        let h = match (w, h) {
+            (Some(w), Some(h)) if turned => {
+                let (sin, cos) = turn.to_radians().sin_cos();
+                Some(w.min(width) * sin.abs() + h * cos.abs())
+            }
+            _ => h,
+        };
         match h {
             Some(h) => Want {
                 min: h.min(want.min),
@@ -3535,7 +3570,7 @@ impl<'a> Builder<'a> {
                     match place.map(|p| p.frame).or(panel.map(|d| d.frame)) {
                         Some(frame) => {
                             let mut p = p.clone();
-                            if p.fit == crate::model::PictureFit::Contain && p.mask == Mask::None {
+                            if fills(&p) {
                                 p.fit = crate::model::PictureFit::Cover;
                             }
                             self.element(
@@ -3693,10 +3728,7 @@ impl<'a> Builder<'a> {
                     Some(p) => {
                         let mut p = p.clone();
                         // In its placeholder a picture fills the frame.
-                        if pic_def.is_some()
-                            && p.fit == crate::model::PictureFit::Contain
-                            && p.mask == Mask::None
-                        {
+                        if pic_def.is_some() && fills(&p) {
                             p.fit = crate::model::PictureFit::Cover;
                         }
                         let block = Block::Picture(Box::new(p));

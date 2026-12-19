@@ -82,19 +82,21 @@ fn is_timing(line: &str) -> bool {
 /// `{\an8}` for the place.
 fn without_codes(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find("{\\") {
-        out.push_str(&rest[..at]);
-        let end = rest[at..].find(['}', '\n']).map(|e| at + e);
-        match end.filter(|e| rest.as_bytes()[*e] == b'}') {
-            Some(end) => rest = &rest[end + 1..],
-            None => {
-                out.push_str("{\\");
-                rest = &rest[at + 2..];
-            }
+    // Line by line: what is not closed in one is left as it is.
+    for (i, line) in text.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
         }
+        let mut rest = line;
+        while let Some(at) = rest.find("{\\") {
+            let Some(end) = rest[at..].find('}') else {
+                break;
+            };
+            out.push_str(&rest[..at]);
+            rest = &rest[at + end + 1..];
+        }
+        out.push_str(rest);
     }
-    out.push_str(rest);
     out
 }
 
@@ -431,6 +433,16 @@ mod tests {
             "1\n00:00:01,000 --> 00:00:02,000\n{\\an8}One {\\x\n2\n00:00:03,000 --> 00:00:04,000\nTwo",
         );
         assert!(got.contains("02.000\nOne {\\x\n\n00:00:03"), "{got}");
+    }
+
+    #[test]
+    fn codes_that_do_not_end_cost_little() {
+        let start = std::time::Instant::now();
+        for code in ["{\\", "{\\}", "{\\\n"] {
+            let text = code.repeat(300_000);
+            vtt(&format!("1\n00:00:01,000 --> 00:00:02,000\nA{text}"));
+        }
+        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
     }
 
     #[test]

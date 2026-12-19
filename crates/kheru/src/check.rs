@@ -764,6 +764,8 @@ pub fn slide(
             {
                 words(&t.text, s.frame, design)
             }
+            // Of one that lies on its side it is known well enough.
+            _ if (s.rotate.rem_euclid(180.0) - 90.0).abs() < 1.0 => around(s.frame, s),
             _ => s.frame,
         })
         .collect();

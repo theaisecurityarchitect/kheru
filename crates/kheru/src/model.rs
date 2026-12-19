@@ -257,6 +257,9 @@ fn decode_inline_into(v: &Value, cx: &mut Cx, out: &mut Vec<Span>) {
         Value::Number(n) => out.push(Span::Text(n.to_string())),
         Value::Array(items) => {
             for (i, item) in items.iter().enumerate() {
+                if cx.is_full() {
+                    break;
+                }
                 cx.index(i, |cx| decode_inline_into(item, cx, out));
             }
         }
@@ -2033,6 +2036,9 @@ impl Decode for Content {
             Value::Array(items) if is_one_line(items) => out.push(par_of(v, cx)),
             Value::Array(items) => {
                 for (i, item) in items.iter().enumerate() {
+                    if cx.is_full() {
+                        break;
+                    }
                     cx.index(i, |cx| match item {
                         Value::Null => {}
                         Value::Object(m) => out.extend(Block::decode_tagged(m, cx)),

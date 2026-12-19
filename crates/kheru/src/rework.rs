@@ -33,29 +33,43 @@ pub fn counted(data: &ChartData) -> Option<Wrong> {
     Some((at.to_owned(), WORKED_OUT.0.to_owned(), Some(WORKED_OUT.1)))
 }
 
-/// Whether the columns of a chart may be counted in its workbook, as those of
-/// a histogram: a single series that does not stand in the second column.
-pub fn may_be_counted(root: &Element) -> bool {
-    let mut names = Vec::new();
+/// The first cell of the values of a chart whose columns may be counted in its
+/// workbook, as those of a histogram: a single series that does not stand in
+/// the second column.
+pub fn may_be_counted(root: &Element) -> Option<String> {
+    let mut found = Vec::new();
     root.walk(&mut |e| {
-        if e.is(ns::C, "ser") && names.len() < 2 {
+        if e.is(ns::C, "ser") && found.len() < 2 {
             let name = e.path(ns::C, &["tx", "strRef", "f"]).map(Element::text);
-            names.push(name.unwrap_or_default());
+            let values = e.path(ns::C, &["val", "numRef", "f"]).map(Element::text);
+            found.push((name, values));
         }
     });
-    matches!(&names[..], [one] if one.ends_with("!$C$1"))
+    let [(Some(name), Some(values))] = &found[..] else {
+        return None;
+    };
+    let cells = values.rsplit('!').next()?;
+    let first = cells.split(':').next()?.replace('$', "");
+    let sound = first.len() <= 12 && first.bytes().all(|b| b.is_ascii_alphanumeric());
+    (name.ends_with("!$C$1") && sound && !first.is_empty()).then_some(first)
 }
 
-/// Whether a workbook counts values in ranges.
-pub fn counts(book: &[u8], limits: &kheru_ooxml::Limits) -> bool {
+/// Whether a cell of a workbook counts values in ranges.
+pub fn counts(book: &[u8], cell: &str, limits: &kheru_ooxml::Limits) -> bool {
     let Ok(book) = kheru_ooxml::opc::Package::read(book, limits) else {
         return false;
     };
+    let name = format!("r=\"{cell}\"");
+    let find = |data: &[u8], what: &[u8]| data.windows(what.len()).position(|w| w == what);
     book.parts()
         .filter(|(name, _)| name.contains("/worksheets/"))
         .any(|(_, p)| {
-            let mut found = p.data.windows(9);
-            found.any(|w| matches!(w, b"<f>COUNT(" | b"<f>COUNTI"))
+            let Some(at) = find(&p.data, name.as_bytes()) else {
+                return false;
+            };
+            let rest = &p.data[at..];
+            let rest = &rest[..find(rest, b"</c>").unwrap_or(rest.len())];
+            find(rest, b"<f>COUNT").is_some()
         })
 }
 

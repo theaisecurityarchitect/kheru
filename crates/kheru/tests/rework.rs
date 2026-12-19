@@ -993,3 +993,46 @@ fn the_calculated_bars_of_a_waterfall_are_not_taken_for_data() {
     )
     .unwrap_or_else(|p| panic!("{p:?}"));
 }
+
+/// A chart of somebody else may have its only series in the third column; a
+/// formula that counts something else in its workbook does not matter.
+#[test]
+fn only_the_cells_a_chart_shows_make_it_a_histogram() {
+    let file = render(
+        json!({"kheru": 1, "slides": [{"title": "T", "chart": {"name": "H", "kind": "histogram", "alt": "x",
+            "series": [{"values": [1, 2, 9]}]}}]})
+        .to_string()
+        .as_bytes(),
+        &Assets::new(),
+        &Limits::default(),
+    )
+    .unwrap_or_else(|f| panic!("{f}"))
+    .pptx;
+    let mut package = common::sound(&file);
+    let book = package
+        .names()
+        .find(|n| n.ends_with(".xlsx"))
+        .unwrap()
+        .to_owned();
+    let mut inner = kheru_ooxml::opc::Package::read(
+        package.get(&book).unwrap().data.as_slice(),
+        &kheru_ooxml::Limits::default(),
+    )
+    .unwrap();
+    let sheet = inner
+        .names()
+        .find(|n| n.contains("/worksheets/"))
+        .unwrap()
+        .to_owned();
+    let xml = common::text(&inner, &sheet).replace("<f>COUNT", "<f>SUM");
+    assert!(xml.contains("<f>SUM"));
+    let xml = xml.replacen(
+        "</sheetData>",
+        "<row r=\"99\"><c r=\"H99\"><f>COUNTIF(A1:A3,1)</f><v>1</v></c></row></sheetData>",
+        1,
+    );
+    inner.get_mut(&sheet).unwrap().data = xml.into_bytes();
+    package.get_mut(&book).unwrap().data = inner.write().unwrap();
+    let changes = json!([{"slide": 1, "charts": {"H": {"categories": ["a", "b", "c"], "series": [{"values": [1, 2, 3]}]}}}]);
+    run(package.write().unwrap(), &doc(changes)).unwrap_or_else(|p| panic!("{p:?}"));
+}

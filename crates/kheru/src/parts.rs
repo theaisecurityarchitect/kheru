@@ -147,11 +147,12 @@ fn idle_words(e: &ChartEl) -> (String, Vec<(String, bool)>) {
     if matches!(e.kind, K::Histogram | K::BoxPlot) {
         return (word, Vec::new());
     }
+    // A series without a kind of its own has that of the chart.
     let has = |kinds: &[ChartKind]| {
-        kinds.contains(&e.kind)
+        e.series.is_empty() && kinds.contains(&e.kind)
             || e.series.iter().any(|s| {
-                s.kind
-                    .is_some_and(|k| kinds.iter().any(|n| n.as_str() == k.as_str()))
+                let kind = s.kind.map_or(e.kind.as_str(), |k| k.as_str());
+                kinds.iter().any(|n| n.as_str() == kind)
             })
     };
     let bars = has(&[K::Column, K::Bar, K::Waterfall, K::Funnel]);
@@ -160,11 +161,16 @@ fn idle_words(e: &ChartEl) -> (String, Vec<(String, bool)>) {
         ("hole".to_owned(), e.hole.is_some() && !has(&[K::Doughnut])),
         ("filled".to_owned(), e.filled && !has(&[K::Radar])),
     ];
-    for (i, s) in e.series.iter().enumerate() {
-        let x = !s.x.is_empty() && !has(&[K::Scatter, K::Bubble]);
-        out.push((format!("series/{i}/x"), x));
-        let sizes = !s.sizes.is_empty() && !has(&[K::Bubble]);
-        out.push((format!("series/{i}/sizes"), sizes));
+    // Said once, of the first series it is true for.
+    let x = e.series.iter().position(|s| !s.x.is_empty());
+    let sizes = e.series.iter().position(|s| !s.sizes.is_empty());
+    for (key, at, used) in [
+        ("x", x, has(&[K::Scatter, K::Bubble])),
+        ("sizes", sizes, has(&[K::Bubble])),
+    ] {
+        if let Some(i) = at {
+            out.push((format!("series/{i}/{key}"), !used));
+        }
     }
     (word, out)
 }
@@ -1029,7 +1035,14 @@ impl Builder<'_> {
             return;
         };
         table.ph = ph;
-        let height: f64 = table.rows.iter().map(|r| r.0).sum();
+        let mut height: f64 = table.rows.iter().map(|r| r.0).sum();
+        // A height it is given is shared among the rows.
+        if t.place.height.is_some() && height > 0.0 && height < frame.h {
+            for row in &mut table.rows {
+                row.0 *= frame.h / height;
+            }
+            height = frame.h;
+        }
         let mut shape = Shape::new(
             "Table",
             Rect::new(frame.x, frame.y, frame.w, height),

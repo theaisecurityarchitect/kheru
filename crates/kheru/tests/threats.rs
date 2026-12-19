@@ -378,6 +378,19 @@ fn films_of_a_template_lead_nowhere() {
         b"http://evil.example/a.mp3",
         b"RTSPtext\r\nrtsp://evil.example/a",
         b"\xFF\xFE#\0E\0X\0T\0",
+        // Signs that no text holds do not make a sound of it.
+        b"#EXTM3U\n#\x01\nhttp://evil.example/a.mp3",
+        b"[playlist]\n;\x02\nFile1=http://evil.example/a",
+        b"<ASX version=\"3.0\"><!--\x01--><Ref/></ASX>",
+        &[
+            b"#EXTM3U\n#",
+            "\u{e9}".repeat(300).as_bytes(),
+            b"\nhttp://evil.example/a",
+        ]
+        .concat(),
+        b"\xFF\xFE#\0E\0X\0T\0M\x003\0U\0\x22\x6F",
+        b"\xFE\xFF\0<\0a\0s\0x\0>\x6F\x22",
+        b"\0\x01h\0t\0t\0p\0:\0/\0/\0e\0",
     ] {
         for kind in ["audio/x-mpegurl", "video/mp4"] {
             for made in with_media(kind, list.to_vec()) {

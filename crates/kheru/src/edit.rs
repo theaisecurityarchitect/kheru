@@ -1222,9 +1222,22 @@ struct Charts {
     uses: Option<BTreeMap<String, usize>>,
     /// Bytes copied so that a chart can change alone.
     copied: u64,
+    /// Whether a cell of a workbook counts values. Copies of a slide hold
+    /// the same workbook, which is unpacked only once.
+    counted: BTreeMap<(usize, u64, String), bool>,
 }
 
 impl Charts {
+    fn counts(&mut self, book: &[u8], cell: &str, limits: &kheru_ooxml::Limits) -> bool {
+        use std::hash::{DefaultHasher, Hasher};
+        let mut hash = DefaultHasher::new();
+        hash.write(book);
+        *self
+            .counted
+            .entry((book.len(), hash.finish(), cell.to_owned()))
+            .or_insert_with(|| crate::rework::counts(book, cell, limits))
+    }
+
     /// Takes one use away from a chart and says whether others stay. What
     /// is shown elsewhere must not change with it.
     fn shared(&mut self, package: &Package, chart: &str) -> bool {
@@ -1592,13 +1605,13 @@ fn put_chart(
         label: b.limits.max_chart_label_chars,
     };
     if let Some(no) = crate::rework::counted(data)
-        && crate::rework::may_be_counted(&root)
+        && let Some(cell) = crate::rework::may_be_counted(&root)
     {
         let books = package.rels(&part).into_iter().flat_map(|r| r.iter());
         let mut books = books
             .filter(|r| r.rel_type == ns::rel::PACKAGE && !r.external)
             .filter_map(|r| package.get(&package.target(&part, &r.id)?));
-        if books.any(|p| crate::rework::counts(&p.data, &b.limits.package)) {
+        if books.any(|p| charts.counts(&p.data, &cell, &b.limits.package)) {
             return Err(no);
         }
     }

@@ -282,7 +282,8 @@ values; elements under `elements` are always placed by hand.
   its column and takes that size. What is looked at, such as a picture or a
   chart, then stands in the middle of the column, what is read, such as a
   text or a table, at its left. If there is less room, it gets what there
-  is, with a warning. Beside `area` they are not used.
+  is, with a warning. Beside `area` they are not used. A table that is given
+  more height than it needs has higher rows.
 - `rotate` turns the element clockwise, in degrees, a picture together
   with its caption. Tables, charts and elements of several parts (`cards`,
   `numbers` and the like) stay upright, with a warning.
@@ -916,11 +917,15 @@ stands after `\\` or has a space behind it. `&` aligns several lines at a sign.
   formula stays in the middle if it is short enough. The 1 is counted through
   the presentation, so `"(1)"` at every formula gives (1), (2), (3); `"(a)"`,
   `"(A)"`, `"(i)"` and `"(I)"` count in letters and Roman numbers, `"(01)"`
-  in two digits. Anything else, such as `"(7)"` or `"(1.1)"`, stays as it is.
+  in two digits. Anything else, such as `"(7)"` or `"(1.1)"`, stays as it is,
+  but is counted as a formula: the next `"(1)"` goes on after it. When a file
+  is changed, only the formulas of the new slides are counted; give them fixed
+  numbers if the file has some already.
 - `label` gives a formula a name, and with it a number, `"(1)"` unless
   `numbering` says otherwise. `{"type": "ref", "to": "gauss"}` in a line of
   text then shows "Equation 2" in the language of the presentation and leads
-  to the slide of the formula. `supplement` is another word, empty for none.
+  to the slide of the formula, except on that slide itself and on slides added
+  to a file. `supplement` is another word, empty for none.
 - `alt` of an `equation` says in words what it means, for those who cannot see
   it. `alt` of a `math` is shown where only plain text is possible: in speaker
   notes and in programs that do not know formulas on slides. Without one a
