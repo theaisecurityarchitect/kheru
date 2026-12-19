@@ -7,8 +7,8 @@ use kheru_ooxml::ns;
 use kheru_ooxml::workbook::{self, Book, CellValue, SHEET_NAME, column_name, number};
 use kheru_ooxml::xml::{Attr, Element, Node};
 
-use crate::format::Date;
 use crate::model::{ChartData, SeriesData};
+use medu_template::format::Date;
 
 /// What is wrong: where below the change, what, and what helps.
 pub type Wrong = (String, String, Option<&'static str>);

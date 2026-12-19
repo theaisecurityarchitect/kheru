@@ -373,7 +373,7 @@ fn an_object_of_the_data_goes_nowhere_but_into_with() {
     doc["data"] = json!({"r": {"text": "x", "type": "shape"}});
     let problems = run(base(), &doc).unwrap_err();
     assert!(
-        problems[0].message.contains("object of the data"),
+        problems[0].message.contains("bring elements"),
         "{problems:?}"
     );
 }

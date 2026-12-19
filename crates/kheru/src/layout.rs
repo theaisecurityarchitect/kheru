@@ -49,9 +49,7 @@ pub struct Builder<'a> {
     pub clips: Vec<crate::media::Clip>,
     /// The values that were filled into the document, if it asked for data:
     /// the placeholders of a file that is changed are filled from them.
-    pub values: Option<serde_json::Value>,
-    /// What filling placeholders in a file has cost so far.
-    pub(crate) fill_work: usize,
+    pub values: Option<medu_template::Filler>,
     pub(crate) media_index: BTreeMap<String, usize>,
     /// The same for sounds and films, and for the pictures Kheru draws. They
     /// are kept apart, as a document may name anything.
@@ -389,7 +387,6 @@ impl<'a> Builder<'a> {
             media: Vec::new(),
             clips: Vec::new(),
             values: None,
-            fill_work: 0,
             media_index: BTreeMap::new(),
             clip_index: BTreeMap::new(),
             drawn_index: BTreeMap::new(),

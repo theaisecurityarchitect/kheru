@@ -272,12 +272,7 @@ fn what_cannot_be_filled_is_said() {
 fn quick(doc: &serde_json::Value) -> Result<serde_json::Value, Vec<kheru::Problem>> {
     let started = std::time::Instant::now();
     // The filling alone: what comes out need not be a presentation.
-    let out = match doc {
-        serde_json::Value::Object(map) => {
-            kheru::fill::expand(map, None, &Limits::default().data).map(serde_json::Value::Object)
-        }
-        _ => panic!("a document is an object"),
-    };
+    let out = kheru::fill::expand(doc, None, &Limits::default().data).map(|(filled, _)| filled);
     let took = started.elapsed();
     assert!(took.as_secs() < 20, "filling took {took:?}");
     out
@@ -393,6 +388,12 @@ fn a_list_handed_to_a_component_is_not_copied_at_every_look() {
     let _ = quick(&doc);
 }
 
+/// Whether it was said that the data may not bring a part of the document.
+fn brings(problems: &[kheru::Problem]) -> bool {
+    let message = &problems[0].message;
+    message.contains("bring elements") || message.contains("object")
+}
+
 #[test]
 fn data_gives_values_and_never_parts_of_a_presentation() {
     let picture = json!({"type": "picture", "src": "secret.png"});
@@ -403,19 +404,13 @@ fn data_gives_values_and_never_parts_of_a_presentation() {
             "slides": [{"title": "T", "content": at}]}),
         )
         .unwrap_err();
-        assert!(
-            problems[0].message.contains("object of the data"),
-            "{problems:?}"
-        );
+        assert!(brings(&problems), "{problems:?}");
     }
     // Nor as an entry of a list that is gone through.
     let problems = quick(&json!({"kheru": 1, "data": {"list": [picture]}, "slides": [
         {"title": "T", "content": [{"type": "each", "in": "list", "content": ["{{item}}"]}]}]}))
     .unwrap_err();
-    assert!(
-        problems[0].message.contains("object of the data"),
-        "{problems:?}"
-    );
+    assert!(brings(&problems), "{problems:?}");
     // A component takes a record of the data, and still cannot put it in whole.
     let component = |content: serde_json::Value| {
         json!({"kheru": 1, "data": {"x": {"name": "Ada", "src": "secret.png"}},
@@ -426,10 +421,7 @@ fn data_gives_values_and_never_parts_of_a_presentation() {
     let filled = quick(&component(json!("Name: {{who.name}}"))).unwrap();
     assert_eq!(filled["slides"][0]["bullets"], json!(["Name: Ada"]));
     let problems = quick(&component(json!("{{who}}"))).unwrap_err();
-    assert!(
-        problems[0].message.contains("object of the data"),
-        "{problems:?}"
-    );
+    assert!(brings(&problems), "{problems:?}");
     // What the author writes into a component goes in as it is, with the
     // values of the data as text inside.
     let filled = quick(&json!({"kheru": 1, "data": {"name": "<Ada>"},
@@ -484,19 +476,23 @@ fn the_language_is_known_before_the_data() {
         (&filled["lang"], &filled["slides"][0]["title"]),
         (&json!("de"), &json!("1,5"))
     );
-    for lang in [
-        "{{ l + 'x' }}",
-        "{{missing}}",
-        "{{n}}",
-        "{{l}}-CH",
-        "{{nested}}",
-    ] {
+    for lang in ["{{ l + 'x' }}", "{{missing}}", "{{n}}", "{{l}}-CH"] {
         let problems = quick(&json!({"kheru": 1, "lang": lang,
-            "data": {"l": "de", "n": 1, "nested": "{{l}}"},
+            "data": {"l": "de", "n": 1},
             "slides": [{"title": "{{ 1.5 | number:1 }}"}]}))
         .unwrap_err();
         assert_eq!(problems[0].path, "/lang", "{lang}");
     }
+    // What stands there is a language, not another placeholder.
+    let nested = json!({"kheru": 1, "lang": "{{nested}}", "data": {"l": "de", "nested": "{{l}}"},
+        "slides": [{"title": "x"}]});
+    let failure = render(
+        &serde_json::to_vec(&nested).unwrap(),
+        &Assets::new(),
+        &Limits::default(),
+    )
+    .unwrap_err();
+    assert_eq!(failure.problems[0].path, "/lang");
     let filled = quick(&json!({"kheru": 1, "lang": "de-Latn-CH", "data": {},
         "slides": [{"title": "{{ 1234.5 | number:1 }}"}]}))
     .unwrap();

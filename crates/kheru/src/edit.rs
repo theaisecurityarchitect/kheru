@@ -1010,7 +1010,6 @@ impl Filling {
         b: &mut Builder,
         root: &mut Element,
         n: usize,
-        lang: Option<&str>,
         budget: &mut Budget,
     ) -> (bool, usize) {
         let mut count = 0;
@@ -1018,16 +1017,35 @@ impl Filling {
         let Some(at) = &self.at else {
             return (false, 0);
         };
-        let Some(values) = b.values.take() else {
+        let Some(mut filler) = b.values.take() else {
             return (false, 0);
         };
         let mut found = BTreeSet::new();
         if placeholders(root, &mut found, 0) {
             let found: Vec<String> = found.into_iter().collect();
-            let mut work = b.fill_work;
-            let outcome =
-                crate::fill::texts(&values, &self.own, lang, &found, &b.limits.data, &mut work);
-            b.fill_work = work;
+            let own: Vec<(&str, &serde_json::Value)> = self
+                .own
+                .iter()
+                .map(|(name, value)| (name.as_str(), value))
+                .collect();
+            let mut texts = Vec::with_capacity(found.len());
+            let mut wrong = Vec::new();
+            for text in &found {
+                match filler.sentence(text, "", &own) {
+                    Ok(t) => texts.push(t),
+                    Err(problems) => {
+                        wrong.extend(problems.into_iter().map(|p| (text, p)));
+                        if wrong.len() >= 20 {
+                            break;
+                        }
+                    }
+                }
+            }
+            let outcome = if wrong.is_empty() {
+                Ok(texts)
+            } else {
+                Err(wrong)
+            };
             match outcome {
                 Ok(texts) => {
                     // A value with a line end stays within its line.
@@ -1038,21 +1056,9 @@ impl Filling {
                     changed = fill_all(root, &values, &mut count, budget, 0);
                 }
                 Err(problems) => {
-                    for p in problems.into_iter().take(20) {
-                        // The place is the number of the placeholder.
-                        let which = p
-                            .path
-                            .rsplit('/')
-                            .next()
-                            .and_then(|i| i.parse::<usize>().ok())
-                            .and_then(|i| found.get(i));
-                        let message = match which {
-                            Some(w) => {
-                                let short: String = w.chars().take(80).collect();
-                                format!("slide {n}, {short}: {}", p.message)
-                            }
-                            None => format!("slide {n}: {}", p.message),
-                        };
+                    for (text, p) in problems.into_iter().take(20) {
+                        let short: String = text.chars().take(80).collect();
+                        let message = format!("slide {n}, {short}: {}", p.message);
                         b.error(at, message, p.hint.as_deref());
                     }
                 }
@@ -1066,7 +1072,7 @@ impl Filling {
                 Some("write \\{{ for two braces that are meant as text"),
             );
         }
-        b.values = Some(values);
+        b.values = Some(filler);
         (changed, count)
     }
 }
@@ -2306,7 +2312,7 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
         let filling: Vec<usize> = ks.iter().copied().filter(|k| changes[*k].fill).collect();
         let asked = Filling::of(changes, &filling);
         let n = origin[index];
-        let (new, count) = asked.fill(b, &mut root, n, lang.as_deref(), &mut budget);
+        let (new, count) = asked.fill(b, &mut root, n, &mut budget);
         changed |= new;
         for k in &filling {
             filled[*k] += count;
@@ -2335,7 +2341,7 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
                         continue;
                     }
                 };
-                let (mut new, count) = asked.fill(b, &mut diagram, n, lang.as_deref(), &mut budget);
+                let (mut new, count) = asked.fill(b, &mut diagram, n, &mut budget);
                 for k in &filling {
                     filled[*k] += count;
                 }

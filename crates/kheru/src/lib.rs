@@ -23,7 +23,6 @@ mod draw;
 pub mod edit;
 mod equation;
 pub mod fill;
-pub mod format;
 mod highlight;
 mod icons;
 pub mod layout;
@@ -151,6 +150,7 @@ impl Default for Limits {
                 max_nodes: 500_000,
                 max_bytes: 16 * 1024 * 1024,
                 max_work: 50_000_000,
+                ..fill::FillLimits::default()
             },
         }
     }
@@ -229,7 +229,7 @@ struct Read {
     /// The JSON it was read from, with the data filled in.
     value: serde_json::Value,
     /// The values that were filled in, if the document asked for data.
-    values: Option<serde_json::Map<String, serde_json::Value>>,
+    values: Option<medu_template::Filler>,
 }
 
 /// The JSON of a document with its data filled in: repetitions, conditions
@@ -311,11 +311,14 @@ fn read(json: &[u8], data: Option<&serde_json::Value>, limits: &Limits) -> Resul
     // Data is filled in before anything is checked: what is checked is
     // the document that results.
     let mut values = None;
-    let value = if fill::is_template(map) || data.is_some() {
-        let (filled, used) = fill::expand_with_values(map, data, &limits.data)
-            .map_err(|problems| Failure { problems })?;
+    let value = if fill::is_template(&value) || data.is_some() {
+        let mut bounds = limits.data.clone();
+        let until = limits.max_time.map(|t| std::time::Instant::now() + t);
+        bounds.deadline = bounds.deadline.or(until);
+        let (filled, used) =
+            fill::expand(&value, data, &bounds).map_err(|problems| Failure { problems })?;
         values = Some(used);
-        serde_json::Value::Object(filled)
+        filled
     } else {
         value
     };
@@ -607,7 +610,7 @@ fn lay_out_raw(
     let (slides, plan, media, clips, newer_comments, errors, mut warnings) = {
         let mut builder = layout::Builder::new(&design, &document, assets, limits);
         builder.deadline = limits.max_time.map(|t| started + t);
-        builder.values = values.map(serde_json::Value::Object);
+        builder.values = values;
         let mut slides: Vec<SceneSlide> = Vec::new();
         let mut plan = None;
         match template.as_mut().filter(|_| editing) {
