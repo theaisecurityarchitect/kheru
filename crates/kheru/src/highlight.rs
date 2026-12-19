@@ -275,6 +275,28 @@ fn string_len(s: &str, quote: char) -> usize {
     s.len()
 }
 
+/// The length of a pattern of JavaScript with the letters after it, if it
+/// ends on its line.
+fn pattern_len(s: &str) -> Option<usize> {
+    let (mut escaped, mut set) = (false, false);
+    for (i, c) in s.char_indices().skip(1) {
+        match c {
+            '\n' => return None,
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '[' => set = true,
+            ']' => set = false,
+            '/' if !set => {
+                let end = i + 1;
+                let flags = s[end..].bytes().take_while(u8::is_ascii_alphabetic).count();
+                return Some(end + flags);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
@@ -370,7 +392,35 @@ pub fn lines(text: &str, language: Option<&str>) -> Vec<Line> {
             .take(3)
             .take_while(|c| is_word(*c))
             .count();
-        if language.quotes.contains(&c) && prefix < 3 {
+        // One character of Rust, as in '"'.
+        if c == '\'' && language.names.contains(&"rust") {
+            let mut inner = rest[1..].chars();
+            let len = match (inner.next(), inner.next(), inner.next()) {
+                (Some('\\'), Some(_), Some('\'')) => Some(4),
+                (Some(one), Some('\''), _) if one != '\'' => Some(2 + one.len_utf8()),
+                _ => None,
+            };
+            if let Some(len) = len.filter(|l| rest.is_char_boundary(*l)) {
+                take(len, Class::Text, &mut rest);
+                continue;
+            }
+        }
+        // A pattern of JavaScript, where no value stands that is divided.
+        if c == '/' && language.names.contains(&"js") {
+            let so_far = text[..text.len() - rest.len()].trim_end_matches([' ', '\t']);
+            let value = so_far
+                .ends_with(|c: char| is_word(c) || matches!(c, ')' | ']' | '}' | '"' | '\'' | '`'))
+                && !["return", "typeof", "case", "in", "of"]
+                    .iter()
+                    .any(|w| so_far.ends_with(w));
+            if !value && let Some(len) = pattern_len(rest) {
+                take(len, Class::Text, &mut rest);
+                continue;
+            }
+        }
+        // In YAML and the like a quotation mark within a word is only that.
+        let within = prefix > 0 && language.names.iter().any(|n| matches!(*n, "yaml" | "toml"));
+        if language.quotes.contains(&c) && prefix < 3 && !within {
             let len = string_len(rest, c);
             let is_key = keys && rest[len..].trim_start_matches(' ').starts_with(':');
             take(
@@ -489,6 +539,24 @@ mod tests {
         has("return f\"a {b}\" if c", "python", "\"a {b}\"", Class::Text);
         has("return f\"a {b}\" if c", "python", "if", Class::Keyword);
         has("x = rb'a'", "python", "'a'", Class::Text);
+        // A character, a lifetime and a label are three things.
+        has("if c == '\"' { return 1; }", "rust", "'\"'", Class::Text);
+        has(
+            "if c == '\"' { return 1; }",
+            "rust",
+            "return",
+            Class::Keyword,
+        );
+        has("if c == '\\'' { return 1; }", "rust", "'\\''", Class::Text);
+        has(
+            "fn a<'a>(b: &'a str) {}",
+            "rust",
+            " a<'a>(b: &'a str) {}",
+            Class::Plain,
+        );
+        has("key: it's fine # c", "yaml", "# c", Class::Comment);
+        has("a.replace(/\"[/]/g, 1)", "js", "/\"[/]/g", Class::Text);
+        has("a = b / 2 // \"c", "js", "2", Class::Number);
         let python = lines("x = \"\"\"a\nb\"\"\"", Some("py"));
         assert_eq!(python[1], [("b\"\"\"".to_owned(), Class::Text)]);
     }

@@ -41,6 +41,36 @@ impl Default for FillLimits {
     }
 }
 
+/// A value of the data within a formula: a number or a letter as it is,
+/// anything else as text. Its signs do not count as notation.
+fn as_tex(text: &str) -> String {
+    let mut letters = text.chars();
+    let one = letters.next().is_some_and(char::is_alphanumeric) && letters.next().is_none();
+    let number = text.chars().any(|c| c.is_ascii_digit())
+        && text.chars().all(|c| {
+            c.is_ascii_digit() || matches!(c, '.' | ',' | '-' | '−' | ' ' | '\u{a0}' | '\u{202f}')
+        });
+    if one {
+        return text.to_owned();
+    }
+    let mut out = String::from(if number { "" } else { "\\text{" });
+    for c in text.chars() {
+        match c {
+            // A comma within a number has no space after it.
+            ',' if number => out.push_str("{,}"),
+            ' ' | '\u{a0}' | '\u{202f}' if number => out.push_str("\\,"),
+            '\\' => out.push_str("\\textbackslash{}"),
+            '~' => out.push_str("\\textasciitilde{}"),
+            '{' | '}' | '$' | '&' | '#' | '%' | '_' => out.extend(['\\', c]),
+            _ => out.push(c),
+        }
+    }
+    if !number {
+        out.push('}');
+    }
+    out
+}
+
 /// Whether a text is one placeholder and nothing else.
 fn is_lone(s: &str) -> bool {
     s.trim()
@@ -1432,6 +1462,10 @@ impl<'a> Expander<'a> {
                 }
             };
         }
+        let in_formula = self
+            .path
+            .last()
+            .is_some_and(|p| p == "tex" || p == "equation");
         let mut out = String::with_capacity(s.len());
         let mut rest = s;
         while let Some(at) = rest.find("{{") {
@@ -1453,6 +1487,7 @@ impl<'a> Expander<'a> {
             };
             match self.evaluate(&after[..end]) {
                 Ok((value, _)) => match self.display(&value) {
+                    Ok(text) if in_formula => out.push_str(&as_tex(&text)),
                     Ok(text) => out.push_str(&text),
                     Err(fail) => self.report(fail),
                 },

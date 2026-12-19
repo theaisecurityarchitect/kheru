@@ -155,3 +155,56 @@ fn mistakes_are_told() {
             .contains("there twice")
     );
 }
+
+/// The highest shape of a slide that is not the title, in points.
+fn reach(slide: &str) -> f64 {
+    let mut lowest: f64 = 0.0;
+    for part in slide.split("<a:off ").skip(1) {
+        let n = |attr: &str| -> f64 {
+            let from = part.find(attr).unwrap() + attr.len();
+            part[from..].split('"').next().unwrap().parse().unwrap()
+        };
+        lowest = lowest.max((n("y=\"") + n("cy=\"")) / 12700.0);
+    }
+    lowest
+}
+
+#[test]
+fn what_the_author_sets_counts_when_room_is_measured() {
+    let ten = "a = 1\n".repeat(10);
+    let plain = make(&slide(json!({"text": ten, "size": 14}))).1;
+    let wide = make(&slide(json!({"text": ten, "size": 14, "leading": 1.5}))).1;
+    assert!(reach(&wide[0]) > reach(&plain[0]) + 40.0);
+
+    // Too much for the slide: smaller letters, or a warning.
+    let (out, slides) = make(&slide(
+        json!({"text": ten, "leading": 3, "marked_lines": [10]}),
+    ));
+    assert!(reach(&slides[0]) <= 540.0 || !out.warnings.is_empty());
+    assert!(!out.warnings.is_empty());
+
+    // Room between the letters breaks the line, so the box is higher.
+    let line = "W".repeat(70);
+    let plain = make(&slide(json!({"text": line, "size": 16}))).1;
+    let spread = make(&slide(json!({"text": line, "size": 16, "tracking": 10}))).1;
+    assert!(reach(&spread[0]) > reach(&plain[0]) + 10.0);
+}
+
+#[test]
+fn far_too_much_code_is_refused_quickly() {
+    let text = "let a = 1;\n".repeat(1800);
+    let blocks: Vec<Value> = (0..800)
+        .map(|_| json!({"type": "code", "text": text, "language": "rust"}))
+        .collect();
+    let start = std::time::Instant::now();
+    let doc = json!({"kheru": 1, "slides": [{"title": "T", "content": blocks}]});
+    assert!(
+        check(
+            doc.to_string().as_bytes(),
+            &Assets::new(),
+            &Limits::default()
+        )
+        .is_err()
+    );
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+}

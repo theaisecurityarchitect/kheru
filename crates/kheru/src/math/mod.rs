@@ -299,6 +299,36 @@ impl Formula {
         count
     }
 
+    /// Whether nothing of it would be seen.
+    pub fn is_blank(&self) -> bool {
+        // What cannot be said either, such as an empty frame, counts as well.
+        if self.words.trim().is_empty() {
+            return true;
+        }
+        let mut todo = vec![&self.body];
+        while let Some(m) = todo.pop() {
+            match m {
+                Math::Symbol(..)
+                | Math::Operator(..)
+                | Math::Sized(..)
+                | Math::Arrow { .. }
+                | Math::Line(..)
+                | Math::Boxed(_)
+                | Math::Root { .. }
+                | Math::Accent { .. }
+                | Math::Fraction { line: true, .. } => return false,
+                Math::Text(s, _) if !s.trim().is_empty() => return false,
+                Math::Fenced { open, close, .. } if open.is_some() || close.is_some() => {
+                    return false;
+                }
+                Math::Table(t) if t.open.is_some() || t.close.is_some() => return false,
+                Math::Phantom(..) => {}
+                m => inner(m, &mut todo),
+            }
+        }
+        true
+    }
+
     /// The colours it names itself.
     pub fn colors(&self) -> Vec<Color> {
         let mut out = Vec::new();
@@ -693,13 +723,15 @@ fn write_words(m: &Math, out: &mut String) {
             ..
         } => {
             apart(out);
-            if *brackets {
+            // "a/" before a fraction would read as if it went on.
+            let held = *brackets || out.ends_with(['/', '÷', '∕']);
+            if held {
                 out.push('(');
             }
             tight(above, out);
             out.push_str(if *line { "/" } else { " over " });
             tight(below, out);
-            out.push_str(if *brackets { ") " } else { " " });
+            out.push_str(if held { ") " } else { " " });
         }
         Math::Root { body, index } => {
             apart(out);

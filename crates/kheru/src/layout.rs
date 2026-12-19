@@ -89,6 +89,8 @@ pub struct Builder<'a> {
     /// On the slide being laid out: the names that stand for an element of
     /// several shapes, of which only the first carries the name.
     pub(crate) composed: Vec<String>,
+    /// How much code was measured.
+    pub(crate) code_bytes: usize,
     /// Problems that found no room in the lists.
     dropped: usize,
     /// Set when a limit over the whole presentation is reached: the work
@@ -326,6 +328,7 @@ impl<'a> Builder<'a> {
             diagram_nodes: 0,
             diagrams: BTreeMap::new(),
             composed: Vec::new(),
+            code_bytes: 0,
             dropped: 0,
             stopped: false,
             deadline: None,
@@ -375,6 +378,11 @@ impl<'a> Builder<'a> {
             );
         }
         !self.stopped
+    }
+
+    /// Whether the work has ended at a limit.
+    pub(crate) fn stopped(&self) -> bool {
+        self.stopped
     }
 
     /// Reports a reached limit and ends the work.
@@ -1555,6 +1563,16 @@ impl<'a> Builder<'a> {
         }
         let before = out.len();
         self.element_shapes(block, frame, ink, path, ph, out);
+        // The name stands for one shape of the element: the one that chose
+        // it, or the first.
+        if let Some(place) = block.place().filter(|p| p.name.is_some())
+            && !out[before..].iter().any(|s| s.named)
+            && let Some(first) = out.get_mut(before)
+        {
+            let turn = first.rotate;
+            Self::finish_place(first, place);
+            first.rotate = turn;
+        }
         let animate = match block {
             Block::Line(e) => Some(&e.animate),
             Block::Group(e) => Some(&e.animate),
@@ -1743,22 +1761,18 @@ impl<'a> Builder<'a> {
         let frame = self.placed(place, default, path);
         let before = out.len();
         self.element(block, frame, ink, path, None, out);
-        for (i, shape) in out[before..].iter_mut().enumerate() {
-            if place.rotate.is_some() || place.name.is_some() {
-                let named = shape.named;
-                Self::finish_place(shape, place);
-                // Only the first shape of an element carries the name as
-                // it is; a name stands for one shape.
-                shape.named = named || (i == 0 && shape.named);
+        if let Some(turn) = place.rotate.filter(|r| r.is_finite()) {
+            for shape in &mut out[before..] {
+                shape.rotate = turn;
             }
         }
         // A line to an icon goes to its background, which is what is meant.
         if place.name.is_some()
             && out.len() - before > 1
-            && out[before].named
+            && let Some(named) = out[before..].iter().find(|s| s.named)
             && !matches!(block, Block::Icon(_))
         {
-            let name = out[before].name.clone();
+            let name = named.name.clone();
             self.composed.push(name);
         }
     }
@@ -2801,14 +2815,12 @@ impl<'a> Builder<'a> {
                         &format!("{path}/content"),
                         &mut shapes,
                     );
-                    self.element(
-                        &main[0],
-                        cols[1],
-                        ink,
-                        &format!("{path}/{}", field_of(&main[0])),
-                        None,
-                        &mut shapes,
-                    );
+                    let at = format!("{path}/{}", field_of(&main[0]));
+                    if main[0].place().is_some_and(Place::is_explicit) {
+                        self.place_explicit(&main[0], ink, &at, &mut shapes);
+                    } else {
+                        self.element(&main[0], cols[1], ink, &at, None, &mut shapes);
+                    }
                 } else {
                     if main.is_empty() {
                         let content = Content(body.clone());
@@ -2821,7 +2833,9 @@ impl<'a> Builder<'a> {
                             &format!("{path}/content"),
                             &mut shapes,
                         );
-                    } else if body.is_empty() && matches!(main[..], [Block::Equation(_)]) {
+                    } else if body.is_empty()
+                        && matches!(&main[..], [Block::Equation(e)] if !e.0.place.is_explicit())
+                    {
                         // A formula by itself stands in the middle.
                         self.element(
                             &main[0],

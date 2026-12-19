@@ -214,3 +214,256 @@ fn many_parts_reach_the_limit() {
     let err = render(doc.as_bytes(), &Assets::new(), &limits).unwrap_err();
     assert!(err.problems[0].message.contains("500"), "{err}");
 }
+
+/// How a formula is put together: what an element works on in square
+/// brackets, indices and exponents in round ones, "0" for nothing.
+fn built(tex: &str) -> String {
+    let xml = formula(tex);
+    let mut out = String::new();
+    let mut rest = xml.as_str();
+    while let Some(at) = rest.find('<') {
+        for c in rest[..at].chars() {
+            out.push(match u32::from(c) {
+                n @ 0x1D44E..=0x1D467 => char::from(b'a' + (n - 0x1D44E) as u8),
+                n @ 0x1D434..=0x1D44D => char::from(b'A' + (n - 0x1D434) as u8),
+                0x200B => '0',
+                _ => c,
+            });
+        }
+        let end = rest.find('>').unwrap();
+        out.push_str(match &rest[at + 1..end] {
+            "m:sPre" => "pre",
+            "m:e" | "m:num" | "m:den" => "[",
+            "/m:e" | "/m:num" | "/m:den" => "]",
+            "m:sub" => "_(",
+            "m:sup" => "^(",
+            "/m:sub" | "/m:sup" => ")",
+            _ => "",
+        });
+        rest = &rest[end + 1..];
+    }
+    out.replace(['\u{2009}', ' '], "")
+}
+
+#[test]
+fn signs_work_on_what_they_are_meant_for() {
+    for (tex, expected) in [
+        (r"\sum_i |a+b| + c", "_(i)[|a+b|]+c"),
+        (r"\sum_i P(A|B) + c", "_(i)[P(A|B)]+c"),
+        (r"|\sum a| + |\sum b|", "|[a]|+|[b]|"),
+        (r"\sum \big( a + b \big)", "[(a+b)]"),
+        (r"\sin |a+b|", "sin[|a+b|]"),
+        (r"\sin(x) y", "sin[(x)]y"),
+        (r"\sin\left(x\right) y", "sin[[x]]y"),
+        (r"\log n \cdot m", "log[n]⋅m"),
+        (r"\int_0^1 \sin x \, dx", "_(0)^(1)[sin[x]dx]"),
+        (r"\int_0^1 \sin x dx", "_(0)^(1)[sin[x]dx]"),
+        (r"\int x + y \, dx + z", "[x+ydx]+z"),
+        (r"\iint f \, dx \, dy + z", "[fdxdy]+z"),
+        (r"\int a + b", "[a]+b"),
+    ] {
+        assert_eq!(built(tex), expected, "{tex}");
+    }
+}
+
+#[test]
+fn scripts_of_nothing_belong_before_only_where_nothing_stands() {
+    for (tex, expected) in [
+        (r"{}^{14}C", "pre_(0)^(14)[C]"),
+        (r"a + {}_b X", "a+pre_(b)^(0)[X]"),
+        (r"T^a{}_b + c", "[T]^(a)[0]_(b)+c"),
+        (r"R^a{}_b x", "[R]^(a)[0]_(b)x"),
+        (r"T{}_b", "T[0]_(b)"),
+        (r"{}_a {}^b X", "pre_(a)^(0)[pre_(0)^(b)[X]]"),
+        (r"{}_a = b", "[0]_(a)=b"),
+    ] {
+        assert_eq!(built(tex), expected, "{tex}");
+    }
+}
+
+#[test]
+fn nothing_is_left_empty_where_a_box_would_be_shown() {
+    for tex in [
+        r"x^{}",
+        r"1+\sqrt{}",
+        r"1+\hat{}",
+        r"1+\boxed{}",
+        r"\sum\limits_{}^{n} x",
+        r"\left( {} \right)",
+        r"\xrightarrow[]{f}",
+        r"a &= b \\ \\ &= c",
+        r"\begin{array}{ll} a & b \\ & \end{array}",
+    ] {
+        let xml = formula(tex);
+        for tag in ["e", "sub", "sup", "lim", "num", "den"] {
+            assert!(
+                !xml.contains(&format!("<m:{tag}></m:{tag}>")),
+                "{tex}: {xml}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_formula_that_shows_nothing_is_a_mistake() {
+    for tex in ["$$", "{}", r"\,", "&", r"\phantom{x}", r"\text{ }"] {
+        for slide in [
+            json!({"title": "T", "equation": tex}),
+            json!({"title": "T", "equation": {"tex": tex}}),
+            json!({"title": ["T", {"type": "math", "tex": tex}]}),
+        ] {
+            let found = problems(&json!({"kheru": 1, "slides": [slide]}));
+            assert!(
+                found.iter().any(|p| p.message.contains("shows nothing")),
+                "{tex}: {found:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn many_signs_in_a_row_give_a_file_that_can_be_read_again() {
+    for tex in [
+        format!("{}x", "∑".repeat(400)),
+        format!("{}x", r"\sin ".repeat(200)),
+        format!("{}x", "{}_a".repeat(300)),
+        format!(
+            "{}x{}",
+            r"\sum\begin{pmatrix}".repeat(29),
+            r"\end{pmatrix}".repeat(29)
+        ),
+    ] {
+        let (out, _) = make(&equation(&tex));
+        let mut assets = Assets::new();
+        assets.insert("a.pptx".into(), out.pptx);
+        let change = r#"{"kheru": 1, "edit": "a.pptx", "changes": [{"slide": 1, "title": "N"}]}"#;
+        render(change.as_bytes(), &assets, &Limits::default()).unwrap_or_else(|f| panic!("{f}"));
+    }
+}
+
+#[test]
+fn a_changed_slide_says_the_same_in_both_forms() {
+    let (out, _) = make(&json!({"kheru": 1, "slides": [{
+        "title": ["Why ", {"type": "math", "tex": "x^2"}, " now"], "equation": "a^2 = b"}]}));
+    let mut assets = Assets::new();
+    assets.insert("a.pptx".into(), out.pptx);
+    let edit = |change: Value| {
+        let doc = json!({"kheru": 1, "edit": "a.pptx", "changes": [change]});
+        let out = render(doc.to_string().as_bytes(), &assets, &Limits::default()).unwrap();
+        let slide = text(&sound(&out.pptx), "/ppt/slides/slide1.xml");
+        (slide, out.warnings)
+    };
+    let (slide, _) = edit(json!({"slide": 1, "title": "New title"}));
+    assert_eq!(slide.matches("New title").count(), 2);
+    assert!(!slide.contains("Why"));
+
+    let (slide, warnings) = edit(json!({"replace": {"now": "then", "a^2": "ZZ", "Why x": "How"}}));
+    assert_eq!(slide.matches(" then").count(), 2);
+    assert!(!slide.contains("ZZ") && !slide.contains("How"));
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(
+        warnings[0]
+            .to_string()
+            .contains("formulas are not searched")
+    );
+}
+
+#[test]
+fn a_formula_stands_where_it_is_put_and_keeps_its_name() {
+    let place = json!({"tex": "x", "x": 10, "y": 200, "width": 100, "height": 50, "name": "Eq"});
+    for slide in [
+        json!({"title": "T", "equation": place}),
+        json!({"title": "T", "bullets": ["a"], "equation": place}),
+    ] {
+        let (_, slide) = make(&json!({"kheru": 1, "slides": [slide]}));
+        assert!(
+            slide.contains(r#"<a:off x="127000" y="2540000"/><a:ext cx="1270000" cy="635000"/>"#)
+        );
+        assert!(slide.contains(r#"name="Eq""#));
+    }
+    let (_, slide) = make(&json!({"kheru": 1, "slides": [{"title": "T", "content": [
+        {"type": "equation", "tex": "x", "name": "Eq"},
+        {"type": "code", "text": "a\nb", "name": "Source"}]}]}));
+    assert!(slide.contains(r#"name="Eq""#) && slide.contains(r#"name="Source""#));
+}
+
+#[test]
+fn values_of_the_data_are_text_in_a_formula() {
+    let with = |tex: &str, v: Value| {
+        let doc =
+            json!({"kheru": 1, "data": {"v": v}, "slides": [{"title": "T", "equation": tex}]});
+        make(&doc).1
+    };
+    let slide = with("x = {{v}}", json!(r"\frac{a}{b}_1 & 50% ~ $"));
+    assert!(!slide.contains("<m:f>") && !slide.contains("<m:sSub>"));
+    assert!(slide.contains(r"\frac{a}{b}_1"), "{slide}");
+    let slide = with("x = {{v}}", json!(-4.5));
+    assert!(slide.contains("4.5") && !slide.contains("<m:nor/>"));
+    // A whole formula may come from the data.
+    assert!(with("{{v}}", json!(r"\frac{a}{b}")).contains("<m:f>"));
+}
+
+#[test]
+fn what_is_said_of_a_formula_is_right_and_not_too_long() {
+    let (_, slide) = make(&equation(r"a/\frac{b}{c}"));
+    assert!(slide.contains(r#"descr="a/(b/c)""#));
+    let (out, slide) = make(&json!({"kheru": 1, "slides": [{"title": "T",
+        "equation": {"tex": "x", "alt": "a".repeat(5000)}}]}));
+    let from = slide.find("descr=\"aaa").unwrap() + 7;
+    assert_eq!(slide[from..].find('"').unwrap(), 2000);
+    assert!(
+        out.warnings[0].message.contains("2000"),
+        "{:?}",
+        out.warnings
+    );
+}
+
+#[test]
+fn what_is_lost_is_told() {
+    for (tex, what) in [
+        (r"a \hspace{-1em} b", "less than nothing"),
+        (
+            r"\begin{aligned}[t] a &= b \\ &= c \end{aligned}",
+            "first or last",
+        ),
+        (
+            r"\begin{smallmatrix} a & b \end{smallmatrix}",
+            "small matrices",
+        ),
+    ] {
+        let (out, _) = make(&equation(tex));
+        assert!(
+            out.warnings.iter().any(|w| w.message.contains(what)),
+            "{tex}: {:?}",
+            out.warnings
+        );
+    }
+    assert!(make(&equation(r"a \! b")).0.warnings.is_empty());
+}
+
+#[test]
+fn a_size_asked_for_in_a_line_decides_about_limits_and_room() {
+    let row = |tex: &str| {
+        let (_, slide) = make(&json!({"kheru": 1, "slides": [{"title": "T", "content": [
+            {"type": "table", "rows": [["a"], [[{"type": "math", "tex": tex}]]]}]}]}));
+        let h: i64 = slide
+            .split("<a:tr h=\"")
+            .nth(2)
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        (h, slide)
+    };
+    let (plain, _) = row(r"\sum_{i=1}^{n} x");
+    let (large, slide) = row(r"\displaystyle\sum_{i=1}^{n} x");
+    assert!(large > plain);
+    assert!(slide.contains("undOvr"));
+    assert!(
+        row(r"\begin{dcases}\sum_{i=1}^{n} x\end{dcases}")
+            .1
+            .contains("undOvr")
+    );
+}

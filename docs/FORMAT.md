@@ -599,7 +599,8 @@ a formula becomes four. `&` aligns several lines at a sign.
 
 - An `equation` takes `tex`, `alt`, its place and the properties of text, such
   as `size`, `color` and `align`. Without a size it is as large as its room
-  allows, up to 40 points on a slide of its own and 28 among other content.
+  allows: up to 40 points where it has much room to itself, as the `equation`
+  of a slide, and 28 in `content`.
 - `alt` of an `equation` says in words what it means, for those who cannot see
   it. `alt` of a `math` is shown where only plain text is possible: in speaker
   notes and in programs that do not know formulas on slides. Without one a
@@ -612,12 +613,18 @@ a formula becomes four. `&` aligns several lines at a sign.
   `aligned`, and the usual signs and functions. A name that is not known is an
   error with a suggestion. There are no definitions of your own.
 - `{{` begins a [placeholder](#data), also in a formula; write `{ {` where two
-  braces are meant.
+  braces are meant, and a space after a brace of LaTeX that comes right before
+  a placeholder: `\frac{ {{a}} }{2}`. A value within a formula is a number or
+  text, its signs are not notation; a formula that is nothing but one
+  placeholder is taken whole from the data.
+- A formula that would show nothing is a mistake. Structures stand in each
+  other up to 30 deep.
 - PowerPoint draws the formula, so some things are its own choice: the size of
   indices, how far `\big` brackets reach (they grow with what they hold), and
   the size that `\displaystyle` and `\dfrac` ask for. Lines between the
-  columns of an `array` and more room below a row do not exist there; a warning
-  says so. Formulas have no numbers.
+  columns of an `array`, more room below a row, space of less than nothing,
+  small matrices and `[t]` or `[b]` of `aligned` do not exist there; a warning
+  says so. A `\&` is written as the wide sign `＆`, as a plain one aligns lines. Formulas have no numbers.
 
 `examples/technical.json` shows them.
 
@@ -703,7 +710,8 @@ A string that is nothing but one placeholder keeps the kind of the value:
 `"rows": "{{rows}}"` a list of lists for a table.
 
 Data gives values, never parts of a presentation. What the data contains
-is not read as a placeholder; in a text it is text, not markup; and an
+is not read as a placeholder; in a text it is text, not markup, and within
+a [formula](#formulas) as well; and an
 object of the data cannot be put into the document, so whoever supplies
 the data cannot add a picture or a shape where a text was meant. Name the
 part that is wanted (`{{item.name}}`), or hand the object to a component
@@ -829,11 +837,11 @@ changes use.
 | Field | Meaning |
 |---|---|
 | `slide` | The slide the change is for. |
-| `replace` | Texts to exchange, old to new, wherever they stand on the slide, also in tables. The format stays. Without `slide`, on every slide. Texts are found within one paragraph, with the same upper and lower case; one that is not found is reported. All texts of one change are exchanged side by side: `{"A": "B", "B": "C"}` swaps them through, it does not turn A into C. Where two start at the same place, the longer one is taken. The new text holds no line end. Speaker notes, the data of charts, diagrams and the master are not searched. |
+| `replace` | Texts to exchange, old to new, wherever they stand on the slide, also in tables. The format stays. Without `slide`, on every slide. Texts are found within one paragraph, with the same upper and lower case; one that is not found is reported. All texts of one change are exchanged side by side: `{"A": "B", "B": "C"}` swaps them through, it does not turn A into C. Where two start at the same place, the longer one is taken. The new text holds no line end. Speaker notes, formulas, the data of charts, diagrams and the master are not searched. |
 | `title`, `subtitle`, `body` | New text for the placeholders of the slide: a string, or a list of paragraphs. A paragraph is a string or `{"text": ..., "level": 1}`. The new text takes the format of what was there. |
 | `texts` | New text for any shape, by the name PowerPoint shows in its selection pane. A line end in a text starts a new line in the same paragraph. If several shapes have the name, all get the text, and that is reported. |
 | `pictures` | Another picture for a picture shape, by the name of the shape: a file name, or `{"src": ..., "alt": ...}` with a description for people who cannot see it. The description of the old picture does not stay. Place, size and frame of the shape stay; the picture is cut at the sides rather than distorted. |
-| `fill` | `true` fills the placeholders `{{ ... }}` that stand in the text of the slide, also in tables, with the [data](#data) of the request: paths, calculating and formats as in a new presentation. Without `slide`, on every slide. It is done first and once, on the slide as the file holds it: what the data or another change puts on the slide is never read as a placeholder. A placeholder is found within one paragraph, not across a line break or a field, also if PowerPoint has split it into pieces; the value takes the format of the piece the placeholder starts in, and a line end in a value becomes a space. `\\{{` in the file stands for two braces that are meant as text. A value the data does not hold is an error that names the slide, and so are more than 2000 different placeholders on one slide or one longer than 1000 bytes. `each` and `if` do not work inside the file: a slide of the file is not repeated. Speaker notes, the data of charts, diagrams and the master are not searched. |
+| `fill` | `true` fills the placeholders `{{ ... }}` that stand in the text of the slide, also in tables, with the [data](#data) of the request: paths, calculating and formats as in a new presentation. Without `slide`, on every slide. It is done first and once, on the slide as the file holds it: what the data or another change puts on the slide is never read as a placeholder. A placeholder is found within one paragraph, not across a line break or a field, also if PowerPoint has split it into pieces; the value takes the format of the piece the placeholder starts in, and a line end in a value becomes a space. `\\{{` in the file stands for two braces that are meant as text. A value the data does not hold is an error that names the slide, and so are more than 2000 different placeholders on one slide or one longer than 1000 bytes. `each` and `if` do not work inside the file: a slide of the file is not repeated. Speaker notes, formulas, the data of charts, diagrams and the master are not searched. |
 | `notes` | New speaker notes, in place of the old ones. |
 | `comments` | [Comments](#comments) to add to the slide; those it has stay, and so do their authors. No number of a comment is given twice, whatever the file says about the last one. A file that holds comments in the newer form PowerPoint writes since 2021, on any slide, cannot be added to yet: that is an error. |
 | `hidden` | Hides or shows the slide. |

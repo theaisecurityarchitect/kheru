@@ -18,6 +18,8 @@ use crate::text::{Marker, Para, Run, RunKind, Text, measure};
 const LARGEST: f64 = 28.0;
 /// The size it has at most where it has much room to itself.
 const ALONE: f64 = 40.0;
+/// What is said of a formula such as "{}".
+const BLANK: &str = "the formula shows nothing";
 /// The size it is made smaller to.
 const SMALLEST: f64 = 12.0;
 
@@ -67,6 +69,10 @@ fn formula(
         return None;
     }
     match math::parse(tex) {
+        Ok(f) if f.is_blank() => {
+            cx.key("tex", |cx| cx.error(BLANK, None));
+            None
+        }
         Ok(f) => Some(Arc::new(then(f))),
         Err((message, hint)) => {
             cx.key("tex", |cx| cx.error(message, hint));
@@ -112,8 +118,13 @@ impl Decode for EquationShort {
     fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
         match v {
             Value::String(tex) => match math::parse(tex) {
-                Ok(_) if tex.trim().is_empty() => {
-                    cx.error("there is no formula", None);
+                Ok(f) if f.is_blank() => {
+                    let said = if tex.trim().is_empty() {
+                        "there is no formula"
+                    } else {
+                        BLANK
+                    };
+                    cx.error(said, None);
                     None
                 }
                 Ok(f) => Some(Self(
@@ -149,7 +160,7 @@ impl Builder<'_> {
         for what in math::lost(f) {
             self.warn(
                 path,
-                format!("formulas of PowerPoint have no {what}; they are left out"),
+                format!("PowerPoint formulas do not have: {what}"),
                 Some("use a table, or shapes, if that matters"),
             );
         }
@@ -271,8 +282,10 @@ impl Builder<'_> {
                 effects: None,
             })),
         );
-        shape.alt = Some(said(e.0.alt.as_deref(), &e.1).to_owned());
+        let alt = said(e.0.alt.as_deref(), &e.1);
+        shape.alt = self.described(Some(alt), path);
         shape.path = path.to_owned();
+        Self::finish_place(&mut shape, &e.0.place);
         out.push(shape);
     }
 }

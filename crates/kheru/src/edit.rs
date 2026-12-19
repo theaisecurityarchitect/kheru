@@ -445,6 +445,31 @@ fn replace_all(
         return false;
     }
     let mut changed = false;
+    if e.is(ns::MC, "AlternateContent") {
+        // The older form holds the same text, with formulas in plain
+        // letters. Only what the newer one holds is replaced there too, so
+        // that both go on saying the same, and it is counted once.
+        let mut here = vec![0; found.len()];
+        for form in e.elements_mut().filter(|f| f.local() != "Fallback") {
+            changed |= replace_all(form, pairs, &mut here, budget, depth + 1);
+        }
+        let both: Vec<(&str, &str)> = pairs
+            .iter()
+            .zip(&here)
+            .filter(|(_, n)| **n > 0)
+            .map(|(p, _)| *p)
+            .collect();
+        for (all, n) in found.iter_mut().zip(&here) {
+            *all += n;
+        }
+        if !both.is_empty() {
+            let mut again = vec![0; both.len()];
+            for form in e.elements_mut().filter(|f| f.local() == "Fallback") {
+                changed |= replace_all(form, &both, &mut again, budget, depth + 1);
+            }
+        }
+        return changed;
+    }
     for child in e.elements_mut() {
         changed |= replace_all(child, pairs, found, budget, depth + 1);
     }
@@ -673,18 +698,24 @@ fn set_placeholder(
     budget: &mut Budget,
 ) -> Result<(), &'static str> {
     let bound = Bound::of(root);
-    let mut result = Err("there is none on the slide");
+    let mut result = None;
+    let mut name = None;
     if let Some(tree) = tree(root) {
-        each_shape(tree, false, &mut |shape, _| {
-            if shape.is(ns::P, "sp") && placeholder(shape).is_some_and(|t| kinds.contains(&t)) {
-                result = set_text(shape, &lines.0, lang, bound, budget);
-                true
-            } else {
-                false
+        each_shape(tree, false, &mut |shape, older| {
+            let fits =
+                shape.is(ns::P, "sp") && placeholder(shape).is_some_and(|t| kinds.contains(&t));
+            if fits && result.is_none() {
+                name = shape_name(shape).map(str::to_owned);
+                result = Some(set_text(shape, &lines.0, lang, bound, budget));
+            } else if fits && older && shape_name(shape) == name.as_deref() {
+                // The same shape for programs that do not know the newer
+                // form, as of a title with a formula.
+                let _ = set_text(shape, &lines.0, lang, bound, budget);
             }
+            false
         });
     }
-    result
+    result.unwrap_or(Err("there is none on the slide"))
 }
 
 /// The relationships of the picture that takes the place of another.
@@ -1570,7 +1601,7 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
                     b.warn(
                         at,
                         format!("\"{short}\" was not found {whereabouts}"),
-                        Some("texts are found within one paragraph, not across a line break, and with the same upper and lower case"),
+                        Some("texts are found within one paragraph, not across a line break, and with the same upper and lower case; formulas are not searched"),
                     );
                 }
             }

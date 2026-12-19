@@ -108,9 +108,8 @@ fn of(m: &Math, display: bool) -> Room {
         Math::Row(parts) => parts
             .iter()
             .fold(Room::default(), |r, p| r.beside(of(p, display))),
-        Math::Group(b) | Math::Color(b, _) | Math::Class(b, ..) | Math::Size(b, _) => {
-            of(b, display)
-        }
+        Math::Group(b) | Math::Color(b, _) | Math::Class(b, ..) => of(b, display),
+        Math::Size(b, size) => of(b, *size == super::Size::Display),
         Math::Symbol(c, class, v, _) => match class {
             Class::Large if display => Room {
                 w: 1.1,

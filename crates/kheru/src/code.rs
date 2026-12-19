@@ -112,6 +112,10 @@ fn readable(color: Rgb, backs: &[Rgb]) -> Rgb {
 }
 
 impl Builder<'_> {
+    fn code_leading(e: &CodeEl) -> f64 {
+        e.style.leading.map_or(1.0, |l| l.0.clamp(0.5, 3.0))
+    }
+
     /// The text of a piece of code in one size.
     fn code_text(&self, e: &CodeEl, lines: &[highlight::Line], ink: Color, size: f64) -> Text {
         let mut level = self.design.other.clone();
@@ -119,6 +123,22 @@ impl Builder<'_> {
         let mut chars = level.chars.clone();
         chars.font = FontRef::Named(self.design.code_font.clone());
         chars.color = ink;
+        // What decides how much room the text takes. All that the author
+        // set, with what is wrong about it, comes when it is drawn.
+        if let Some(f) = e.style.font.as_deref().map(str::trim)
+            && !f.is_empty()
+        {
+            chars.font = FontRef::from_name(f);
+        }
+        if let Some(w) = e.style.weight {
+            chars.bold = w.is_bold();
+        }
+        if let Some(t) = e.style.tracking {
+            chars.tracking = t.0.clamp(-20.0, 100.0);
+        }
+        if let Some(c) = e.style.case {
+            chars.upper = c == crate::model::Case::Upper;
+        }
         let digits = (u64::from(e.first_line) + lines.len() as u64).to_string();
         let hang = if e.line_numbers {
             (digits.len() as f64 + 1.5) * 0.6 * size
@@ -127,7 +147,7 @@ impl Builder<'_> {
         };
         let mut para = level.para.clone();
         para.align = Align::Left;
-        para.leading = LINE * size / line_height(size);
+        para.leading = LINE * size / line_height(size) * Self::code_leading(e);
         para.exact = true;
         para.before = 0.0;
         para.after = 0.0;
@@ -192,11 +212,17 @@ impl Builder<'_> {
             return s.0.clamp(1.0, 400.0);
         }
         let inset = self.code_inset(e);
-        let probe = self.code_text(e, lines, Color::scheme(SchemeColor::Tx1), 100.0);
-        let wide = crate::text::natural_width(&probe, &self.fonts).max(1.0) / 100.0;
-        let tall = lines.len().max(1) as f64 * LINE;
+        // The letters grow with the size, the space between them does not.
+        let width_at = |size: f64| {
+            let probe = self.code_text(e, lines, Color::scheme(SchemeColor::Tx1), size);
+            crate::text::natural_width(&probe, &self.fonts)
+        };
+        let (small, large) = (width_at(100.0), width_at(200.0));
+        let wide = (large - small).max(1.0) / 100.0;
+        let fixed = small - wide * 100.0;
+        let tall = lines.len().max(1) as f64 * LINE * Self::code_leading(e);
         let most = LARGEST * self.scale();
-        let by_width = (room.0 - inset * 2.0) / wide;
+        let by_width = (room.0 - inset * 2.0 - fixed) / wide;
         let by_height = room.1.map_or(most, |h| (h - inset * 2.0) / tall);
         let (breaking, least) = (BREAKING * self.scale(), SMALLEST * self.scale());
         let size = by_width.max(breaking).min(by_height).min(most);
@@ -227,6 +253,11 @@ impl Builder<'_> {
     /// The height code takes in a column: as it would like, and at least.
     pub(crate) fn code_height(&mut self, e: &CodeEl, width: f64) -> (f64, f64) {
         if e.text.len() > self.limits.max_text_bytes {
+            return (60.0, 60.0);
+        }
+        // More than may be drawn is not measured either; drawing it says so.
+        self.code_bytes = self.code_bytes.saturating_add(e.text.len());
+        if self.stopped() || self.code_bytes / 8 > self.limits.max_text_bytes.max(1 << 20) {
             return (60.0, 60.0);
         }
         let lines = self.code_lines(e);
@@ -414,9 +445,6 @@ impl Builder<'_> {
                     ..e.style.clone()
                 },
             );
-            if let Some(l) = e.style.leading {
-                para.style.leading *= l.0.clamp(0.5, 3.0);
-            }
         }
 
         let geometry = match e.radius {

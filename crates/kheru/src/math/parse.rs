@@ -13,7 +13,7 @@ use super::{
 /// The longest formula, in bytes.
 const MAX_LENGTH: usize = 4_000;
 /// How deep the parts of a formula may be nested.
-const MAX_DEPTH: usize = 40;
+const MAX_DEPTH: usize = 30;
 
 /// The most rows and columns of a matrix.
 const MAX_ROWS: usize = 100;
@@ -696,6 +696,7 @@ impl Parser {
                         "{" | "}" | "%" | "$" | "&" | "#" | "_" => text.push_str(&name),
                         " " | "," | ";" | ":" | "quad" => text.push(' '),
                         "textbackslash" | "backslash" => text.push('\\'),
+                        "textasciitilde" => text.push('~'),
                         "euro" => text.push('€'),
                         _ => {
                             return wrong_hint(

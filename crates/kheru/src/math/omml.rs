@@ -68,6 +68,10 @@ struct Writer {
     run: String,
     /// Whether this is an index, an exponent or the like.
     small: bool,
+    /// How many operands this stands in.
+    nested: usize,
+    /// Whether this is what an integral works on.
+    integral: bool,
 }
 
 /// What of a formula PowerPoint has no way to show.
@@ -75,7 +79,18 @@ pub fn lost(f: &Formula) -> BTreeSet<&'static str> {
     let mut out = BTreeSet::new();
     let mut todo = vec![&f.body];
     while let Some(m) = todo.pop() {
+        if let Math::Space(w, points) = m
+            && *w < if *points { -2.0 } else { -0.3 }
+        {
+            out.insert("space of less than nothing");
+        }
         if let Math::Table(t) = m {
+            if t.on_line.is_some() {
+                out.insert("lines that stand on the first or last one");
+            }
+            if t.size == Some(Size::Script) {
+                out.insert("small matrices; they are as large as others");
+            }
             if !t.vertical.is_empty() || !t.horizontal.is_empty() {
                 out.insert("lines between rows and columns");
             }
@@ -101,6 +116,8 @@ pub fn write(f: &Formula, props: RunProps, size: f64, alone: Option<&str>) -> St
         look: Look::default(),
         run: String::new(),
         small: false,
+        nested: 0,
+        integral: false,
     };
     o.open("a14:m");
     if let Some(align) = alone {
@@ -119,49 +136,241 @@ pub fn write(f: &Formula, props: RunProps, size: f64, alone: Option<&str>) -> St
     o.w.finish()
 }
 
-/// How many of these parts a sign before them works on: `\sum` on what is
-/// added up, `\sin` (a `name`) on what it is taken of.
-fn operand(parts: &[&Math], name: bool) -> usize {
+/// What stands before the parts an [`operand`] is looked for in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Before {
+    /// A sum, a product and the like.
+    Sum,
+    /// An integral, which reaches as far as its "dx".
+    Integral,
+    /// A named function; `true` within an integral, whose "dx" it leaves.
+    Function(bool),
+}
+
+/// Removes the index and the exponent of a part.
+fn core_of(m: &Math) -> &Math {
+    match m {
+        Math::Scripts { base, .. } => bare(base),
+        m => m,
+    }
+}
+
+/// The class of a part, also of brackets that were given a size and no role.
+fn role(m: &Math) -> Class {
+    match core_of(m) {
+        Math::Sized(c, _, Class::Normal) => super::class_of(*c),
+        _ => class_of_part(m),
+    }
+}
+
+fn is_letter(m: &Math) -> bool {
+    match core_of(m) {
+        Math::Symbol(c, Class::Normal, ..) => c.is_alphabetic(),
+        Math::Accent { .. } => true,
+        Math::Color(b, _) => is_letter(b),
+        _ => false,
+    }
+}
+
+/// How many parts from here on are a "dx", with the spaces within it.
+fn differential(parts: &[&Math]) -> Option<usize> {
+    let d = match parts.first()? {
+        Math::Scripts {
+            base, below: None, ..
+        } => bare(base),
+        m => bare(m),
+    };
+    if !matches!(d, Math::Symbol('d', Class::Normal, ..)) {
+        return None;
+    }
+    let next = parts[1..]
+        .iter()
+        .position(|m| !matches!(m, Math::Space(..)))?;
+    if !is_letter(parts[1 + next]) {
+        return None;
+    }
+    let end = next + 2;
+    // "dμ(x)"
     let mut depth = 0usize;
+    for (i, m) in parts[end..].iter().enumerate() {
+        match role(m) {
+            Class::Opening => depth += 1,
+            Class::Closing if depth > 0 => depth -= 1,
+            _ if depth == 0 => break,
+            _ => {}
+        }
+        if depth == 0 {
+            return Some(end + i + 1);
+        }
+    }
+    Some(end)
+}
+
+/// How many of these parts a sign before them works on: `\sum` on what is
+/// added up, `\sin` on what it is taken of. `in_bars` says that a bar was
+/// opened before the sign and waits for the one that closes it.
+fn operand(parts: &[&Math], before: Before, in_bars: bool) -> usize {
+    let name = matches!(before, Before::Function(_));
+    // What is open: brackets, and bars by their sign.
+    let mut open: Vec<Option<char>> = Vec::new();
     let mut end = 0;
     let begins = parts.iter().position(|m| !matches!(m, Math::Space(..)));
+    // Whether something stands before that a bar could close.
+    let mut full = false;
+    // Where an integral has its "dx", a plus does not end it.
+    let reach = if before == Before::Integral {
+        reach_of(parts)
+    } else {
+        None
+    };
     for (i, m) in parts.iter().enumerate() {
-        let core = match m {
-            Math::Scripts { base, .. } => base.as_ref(),
-            m => m,
-        };
-        match class_of_part(m) {
-            Class::Opening => depth += 1,
-            // "n!" goes on.
-            Class::Closing if !matches!(core, Math::Symbol('!' | '?', ..)) => {
-                if depth == 0 {
+        if reach.is_some_and(|r| i >= r) {
+            break;
+        }
+        let core = core_of(m);
+        let first = Some(i) == begins;
+        if let Math::Space(w, points) = m {
+            let wide = if *points { 0.0 } else { *w };
+            // A wide space divides; a thin one ends what a function is of.
+            let least = if name { 0.1 } else { 0.9 };
+            if wide >= least && open.is_empty() && end > 0 && reach.is_none() {
+                break;
+            }
+            continue;
+        }
+        if before == Before::Function(true)
+            && open.is_empty()
+            && end > 0
+            && differential(&parts[i..]).is_some()
+        {
+            break;
+        }
+        let mut closed = false;
+        match role(m) {
+            Class::Opening => open.push(None),
+            Class::Fence => {
+                let sign = match core {
+                    Math::Symbol(c, ..) | Math::Sized(c, ..) => *c,
+                    _ => '|',
+                };
+                if open.last() == Some(&Some(sign)) {
+                    open.pop();
+                    closed = true;
+                } else if open.is_empty() && full && in_bars {
+                    break;
+                } else if parts[i + 1..]
+                    .iter()
+                    .any(|m| matches!(core_of(m), Math::Symbol(c, ..) | Math::Sized(c, ..) if *c == sign))
+                {
+                    open.push(Some(sign));
+                } else if open.is_empty() {
                     break;
                 }
-                depth -= 1;
-                let first = begins.and_then(|b| parts.get(b));
-                if name && depth == 0 && first.is_some_and(|f| class_of_part(f) == Class::Opening) {
-                    return i + 1;
-                }
             }
-            Class::Relation | Class::Punctuation if depth == 0 => break,
+            // "n!" goes on.
+            Class::Closing if !matches!(core, Math::Symbol('!' | '?', ..)) => {
+                // Bars within the brackets that did not close are no pair.
+                while open.last().is_some_and(Option::is_some) {
+                    open.pop();
+                }
+                if open.pop().is_none() {
+                    break;
+                }
+                closed = true;
+            }
+            Class::Relation | Class::Punctuation if open.is_empty() => break,
             // A sign at the start belongs to what follows.
             Class::Binary
-                if depth == 0
+                if open.is_empty()
                     && end > 0
-                    && matches!(core, Math::Symbol('+' | '−' | '±' | '∓', ..)) =>
+                    && reach.is_none()
+                    && (name || matches!(core, Math::Symbol('+' | '−' | '±' | '∓', ..))) =>
             {
                 break;
             }
-            Class::Large if depth == 0 && name && end > 0 => break,
+            Class::Large if open.is_empty() && name && end > 0 => break,
             _ => {}
         }
-        match m {
-            Math::Space(w, false) if *w >= 0.9 && depth == 0 => break,
-            Math::Space(..) => {}
-            _ => end = i + 1,
+        full = !matches!(
+            role(m),
+            Class::Binary | Class::Relation | Class::Opening | Class::Punctuation | Class::Large
+        );
+        end = i + 1;
+        // A function ends with the brackets right after it.
+        if name && open.is_empty() {
+            let whole = match core {
+                Math::Fenced { .. } => first,
+                _ => {
+                    closed
+                        && begins.is_some_and(|b| {
+                            matches!(role(parts[b]), Class::Opening | Class::Fence)
+                        })
+                }
+            };
+            if whole {
+                break;
+            }
         }
     }
     end
+}
+
+/// Where the first "dx" of an integral ends, with all that follow it at
+/// once. `None` if there is none before the end of the statement.
+fn reach_of(parts: &[&Math]) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut i = 0;
+    let mut started = false;
+    while i < parts.len() {
+        let m = parts[i];
+        match role(m) {
+            Class::Opening => depth += 1,
+            Class::Closing if !matches!(core_of(m), Math::Symbol('!' | '?', ..)) => {
+                depth = depth.checked_sub(1)?;
+            }
+            Class::Relation | Class::Punctuation if depth == 0 => return None,
+            _ => {}
+        }
+        if depth == 0 && started {
+            let in_fraction = match core_of(m) {
+                Math::Fraction { above, .. } => {
+                    let above = items(bare(above));
+                    (0..above.len()).any(|i| differential(&above[i..]).is_some())
+                }
+                _ => false,
+            };
+            let mut end = if in_fraction {
+                i + 1
+            } else {
+                match differential(&parts[i..]) {
+                    Some(n) => i + n,
+                    None => 0,
+                }
+            };
+            if end > 0 {
+                // "dx dy"
+                loop {
+                    let gap = parts[end..]
+                        .iter()
+                        .take_while(|m| matches!(m, Math::Space(..)))
+                        .count();
+                    match differential(&parts[end + gap..]) {
+                        Some(n) => end += gap + n,
+                        None => return Some(end),
+                    }
+                }
+            }
+        }
+        // "\int dx f(x)" has it in front.
+        started |= !matches!(m, Math::Space(..))
+            && (started || differential(&parts[i..]).is_none() || {
+                // The letter after the d is not the start of a term.
+                i += differential(&parts[i..]).unwrap_or(1) - 1;
+                false
+            });
+        i += 1;
+    }
+    None
 }
 
 /// Removes braces and the like that only hold something together.
@@ -175,12 +384,43 @@ fn bare(m: &Math) -> &Math {
     }
 }
 
+/// How deep structures may stand in each other that the notation writes one
+/// after the other, such as a sum of a sum. Programs that read a file have
+/// a limit for that.
+const MAX_NESTED: usize = 8;
+
 fn is_nothing(m: &Math) -> bool {
     match m {
         Math::Row(parts) => parts.iter().all(is_nothing),
         Math::Group(b) => is_nothing(b),
         _ => false,
     }
+}
+
+/// Whether a bar was opened in these parts that is not closed.
+fn in_bars(parts: &[&Math]) -> bool {
+    let mut open = false;
+    for m in parts.iter().rev() {
+        match role(m) {
+            Class::Fence => open = !open,
+            Class::Opening | Class::Relation => break,
+            _ => {}
+        }
+    }
+    open
+}
+
+/// Scripts of nothing that go on with others belong to the first real part
+/// after them: how many parts that is.
+fn after_scripts(rest: &[&Math]) -> Option<usize> {
+    let at = rest
+        .iter()
+        .position(|m| !matches!(m, Math::Scripts { base, .. } if is_nothing(base)))?;
+    let m = rest[at];
+    let takes = !matches!(m, Math::Space(..))
+        && !is_nothing(m)
+        && matches!(role(m), Class::Normal | Class::Large);
+    takes.then_some(at + 1)
 }
 
 impl Writer {
@@ -321,13 +561,14 @@ impl Writer {
         let small = matches!(tag, "m:sub" | "m:sup" | "m:lim" | "m:deg");
         let outer = self.small;
         self.small |= small;
-        self.open(tag);
-        self.row(&items(bare(m)), display);
-        self.close();
+        self.parts(tag, &items(bare(m)), display);
         self.small = outer;
     }
 
     fn parts(&mut self, tag: &str, parts: &[&Math], display: bool) {
+        if parts.iter().all(|m| is_nothing(m)) {
+            return self.empty(tag);
+        }
         self.open(tag);
         self.row(parts, display);
         self.close();
@@ -345,6 +586,14 @@ impl Writer {
         while i < parts.len() {
             let m = parts[i];
             let rest = &parts[i + 1..];
+            let stands_before = i.checked_sub(1).is_some_and(|p| {
+                !matches!(parts[p], Math::Space(..))
+                    && matches!(
+                        role(parts[p]),
+                        Class::Normal | Class::Closing | Class::Fence
+                    )
+            });
+            let deeper = self.nested < MAX_NESTED;
             i += 1;
             let (core, below, above) = match m {
                 Math::Scripts { base, below, above } => {
@@ -354,18 +603,30 @@ impl Writer {
             };
             match core {
                 // A sum, an integral and the like with what it works on.
-                Math::Symbol(c, Class::Large, ..) => {
-                    let n = operand(rest, false);
+                Math::Symbol(c, Class::Large, ..) if deeper => {
+                    let integral = matches!(c, '∫'..='∳' | '⨋'..='⨜');
+                    let before = if integral {
+                        Before::Integral
+                    } else {
+                        Before::Sum
+                    };
+                    let n = operand(rest, before, in_bars(&parts[..i - 1]));
                     if n > 0 {
                         let around = takes_limits(core, display);
+                        let outer = std::mem::replace(&mut self.integral, integral);
+                        self.nested += 1;
                         self.nary(*c, around, below, above, &rest[..n], display);
+                        self.nested -= 1;
+                        self.integral = outer;
                         i += n;
                         continue;
                     }
                 }
-                Math::Operator(..) => {
-                    let n = operand(rest, true);
+                Math::Operator(..) if deeper => {
+                    let before = Before::Function(self.integral);
+                    let n = operand(rest, before, in_bars(&parts[..i - 1]));
                     if n > 0 {
+                        self.nested += 1;
                         self.open("m:func");
                         self.pr("m:funcPr", &[]);
                         self.open("m:fName");
@@ -373,6 +634,7 @@ impl Writer {
                         self.close();
                         self.parts("m:e", &rest[..n], display);
                         self.close();
+                        self.nested -= 1;
                         i += n;
                         continue;
                     }
@@ -416,8 +678,12 @@ impl Writer {
                 // Scripts of nothing stand before what follows.
                 _ if is_nothing(core)
                     && (below.is_some() || above.is_some())
-                    && rest.first().is_some_and(|m| !matches!(m, Math::Space(..))) =>
+                    && !stands_before
+                    && deeper
+                    && after_scripts(rest).is_some() =>
                 {
+                    let n = after_scripts(rest).unwrap_or(1);
+                    self.nested += 1;
                     self.open("m:sPre");
                     self.pr("m:sPrePr", &[]);
                     for (tag, part) in [("m:sub", below), ("m:sup", above)] {
@@ -426,9 +692,10 @@ impl Writer {
                             None => self.empty(tag),
                         }
                     }
-                    self.parts("m:e", &rest[..1], display);
+                    self.parts("m:e", &rest[..n], display);
                     self.close();
-                    i += 1;
+                    self.nested -= 1;
+                    i += n;
                     continue;
                 }
                 _ => {}
@@ -602,6 +869,10 @@ impl Writer {
             self.open("m:eqArr");
             self.pr("m:eqArrPr", &[]);
             for row in &t.rows {
+                if row.iter().all(is_nothing) {
+                    self.empty("m:e");
+                    continue;
+                }
                 self.open("m:e");
                 for (i, cell) in row.iter().enumerate() {
                     if i > 0 {
@@ -612,7 +883,7 @@ impl Writer {
                     if !right {
                         self.mark();
                     }
-                    self.row(&items(cell), display && t.size == Some(Size::Display));
+                    self.row(&items(cell), t.size == Some(Size::Display));
                     if right {
                         self.mark();
                     }
@@ -627,6 +898,10 @@ impl Writer {
             self.open("m:eqArr");
             self.pr("m:eqArrPr", &[]);
             for row in &t.rows {
+                if row.iter().all(is_nothing) {
+                    self.empty("m:e");
+                    continue;
+                }
                 self.open("m:e");
                 for (i, cell) in row.iter().enumerate() {
                     if i > 0 {
