@@ -14,8 +14,8 @@ brackets say how far an open item is.
 - [x] Help for models that write the JSON: the schema and an example of one part, messages that name what there is
 - [ ] Tried with a small model
       (done: nine tasks in plain words with checks of what the slides say, two ways to solve each and many ways to fail, `evals/`. Open: letting a model do them)
-- [ ] Files open without a repair message in PowerPoint, LibreOffice and Keynote
-      (done: the examples open in PowerPoint for Mac, checked by hand with `tools/powerpoint.sh`, and in LibreOffice 26.8, checked with `tools/libreoffice.sh`; what looks different there is listed in [FORMAT.md](FORMAT.md#in-libreoffice). Open: Keynote, which is not installed here; a check that runs by itself)
+- [x] Files open without a repair message in PowerPoint, LibreOffice and Keynote
+      (the examples and templates in PowerPoint for Mac, `tools/powerpoint.sh`, in LibreOffice 26.8, `tools/libreoffice.sh`, and in Keynote 15.4, `tools/keynote.sh`, each looked at as pictures; what looks different is listed in FORMAT.md for [LibreOffice](FORMAT.md#in-libreoffice) and [Keynote](FORMAT.md#in-keynote). These programs are started by hand, not by the tests. Not yet: how animations run in Keynote)
 - [x] Crate `kheru-ooxml`, shared with Hieratic: ZIP container, relationships, content types, themes, drawings, charts
 
 ## 2. Design

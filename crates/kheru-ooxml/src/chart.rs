@@ -476,7 +476,7 @@ const NS_C15: &str = "http://schemas.microsoft.com/office/drawing/2012/chart";
 
 fn write_labels(w: &mut XmlWriter, labels: &DataLabels, kind: PlotKind, style: &ChartStyle) {
     w.start("c:dLbls");
-    label_parts(w, labels, None, kind, style, false);
+    label_parts(w, labels, None, kind, style, (false, false));
     if kind.is_round() {
         w.val("c:showLeaderLines", 1);
     }
@@ -484,14 +484,16 @@ fn write_labels(w: &mut XmlWriter, labels: &DataLabels, kind: PlotKind, style: &
 }
 
 /// What all labels and the label of a single point have in common. With
-/// `cells` the text comes from the workbook.
+/// `cells` the text comes from the workbook. A single point still says that
+/// it shows its value where the text is that value: Keynote reads no texts
+/// from the workbook and writes the value then.
 fn label_parts(
     w: &mut XmlWriter,
     labels: &DataLabels,
     own: Option<&RunProps>,
     kind: PlotKind,
     style: &ChartStyle,
-    cells: bool,
+    (cells, point): (bool, bool),
 ) {
     if let Some(f) = &labels.number_format {
         w.start("c:numFmt")
@@ -512,7 +514,7 @@ fn label_parts(
         w.val("c:dLblPos", pos);
     }
     w.val("c:showLegendKey", 0);
-    w.val("c:showVal", u8::from(labels.value && !cells));
+    w.val("c:showVal", u8::from(labels.value && (!cells || point)));
     w.val("c:showCatName", u8::from(labels.category && !cells));
     w.val("c:showSerName", u8::from(labels.series_name && !cells));
     w.val("c:showPercent", u8::from(labels.percent && !cells));
@@ -592,13 +594,13 @@ fn write_point_labels(
             ..labels.clone()
         };
         let labels = if label.series_name { &named } else { &placed };
-        label_parts(w, labels, label.look.as_ref(), kind, style, cells);
+        label_parts(w, labels, label.look.as_ref(), kind, style, (cells, true));
         if cells {
             marked(w, true);
         }
         w.end();
     }
-    label_parts(w, labels, None, kind, style, cells);
+    label_parts(w, labels, None, kind, style, (cells, false));
     if kind.is_round() {
         w.val("c:showLeaderLines", 1);
     }

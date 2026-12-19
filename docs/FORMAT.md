@@ -1387,6 +1387,28 @@ differences, seen in version 26.8:
 - In a PDF it writes, the last letter of a small heading in spaced capitals,
   as above a quotation, can be cut off.
 
+### In Keynote
+
+The files open in Keynote without a message and look as in PowerPoint, with
+these differences, seen in version 15.4 in the PDFs it writes:
+
+- Lines that carry their names at their ends lose them, and with them what
+  tells the lines apart. Say `"legend": "bottom"` if a presentation will be
+  shown there.
+- A waterfall has no numbers, and its bars are lower. A funnel has the
+  numbers that stand on its bars, but not shares and not those beside a bar
+  that is too short for them.
+- Axes have fewer marks, at distances of Keynote's own choice, and these are
+  rounded: the mark between 0 and 15 may say 8 where 7.5 is meant.
+- Formulas in cells of a table are missing. All others are there.
+- The loudspeaker of a sound is not drawn.
+- Glows, soft edges, shadows on the inside and the colour behind marked text
+  are missing, and so are the reflection of text and of lines and the shadow
+  of a group.
+- A picture used as a mark of a list stands closer to the text.
+
+How transitions and animations run there was not looked at.
+
 ## Accessibility
 
 A presentation is also read aloud, by a program for people who cannot see

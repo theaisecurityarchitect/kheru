@@ -174,10 +174,17 @@ fn a_funnel_stands_in_the_middle() {
     let rest = chart.split("<c:ser>").last().unwrap();
     assert!(rest.contains("<a:t>20</a:t>") && rest.contains("<c:v>Rest</c:v>"));
     assert_eq!(chart.matches("<a:t>20</a:t>").count(), 1);
+    // Keynote reads no texts from the workbook: the numbers on the bars are
+    // also there as values, but not those of the filler beside them.
+    assert_eq!(chart.matches(r#"<c:showVal val="1"/>"#).count(), 2);
+    assert!(!rest.contains(r#"<c:showVal val="1"/>"#), "{rest}");
 
     let (pkg, _) = done(&funnel(json!({"percent": true})));
     assert_eq!(column(&pkg, "Share")[0], 1.0);
-    assert!(text(&pkg, "/ppt/charts/chart1.xml").contains("<a:t>43%</a:t>"));
+    let chart = text(&pkg, "/ppt/charts/chart1.xml");
+    assert!(chart.contains("<a:t>43%</a:t>"));
+    // The value of the bar would be another number than its share.
+    assert!(!chart.contains(r#"<c:showVal val="1"/>"#), "{chart}");
 
     let (pkg, _) = done(&funnel(json!(false)));
     assert!(!text(&pkg, "/ppt/charts/chart1.xml").contains("c:dLbls"));

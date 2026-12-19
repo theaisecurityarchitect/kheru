@@ -791,6 +791,9 @@ impl Builder<'_> {
             point_colors: spec.colors.iter().map(|p| p.map(|p| p.0)).collect(),
             labels: labelled.then(|| DataLabels {
                 position: Some("ctr"),
+                // For programs that read no texts from the workbook.
+                value: !percent,
+                number_format: (!percent).then(|| plain.clone()),
                 ..DataLabels::default()
             }),
             point_labels: if labelled { on_bar } else { Vec::new() },
