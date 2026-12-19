@@ -168,6 +168,7 @@ one paragraph made of pieces.
 | `text` | A box of text: `content`, `fill`, `stroke`, `radius`, `inset`, `shadow`, `valign`, `columns` (text flows through up to four), `fit`. |
 | `picture` | See [Pictures](#pictures). |
 | `table` | See [Tables](#tables). |
+| `diagram` | A diagram in the Mermaid notation, drawn with shapes: `source`, `alt`, see [Diagrams](#diagrams). |
 | `chart` | See [Charts](#charts). |
 | `shape` | A shape, optionally with text: `shape`, `content`, `fill`, `stroke`, `radius`, `shadow`, `alt`. Shapes: `rect`, `rounded`, `ellipse`, `triangle`, `diamond`, `arrow_right`, `arrow_left`, `arrow_up`, `arrow_down`, `chevron`, `pentagon`, `tag` (a pentagon that points to the right), `star`, `hexagon`, `cloud`, `callout`, `heart`, `plus`, `pill`, or a preset name of DrawingML such as `flowChartDecision`. |
 | `line` | A line or arrow: `from` and `to`, each a point `[x, y]` or the name of an element; `route`, `stroke`, `start` and `end` (`arrow`, `triangle`, `circle`, `diamond`), `alt`. See [Drawings](#drawings). |
@@ -484,6 +485,47 @@ data" in PowerPoint works.
 | `legend` | `auto`, `bottom`, `top`, `left`, `right`, `none`. |
 | `format` | A number format for values, such as `#,##0`, `0.0` or `0%`. |
 | `title`, `colors`, `smooth`, `markers`, `gap`, `hole`, `filled`, `alt` | A title inside the chart; colours of the series; curved lines; markers on points; the gap between groups of bars; the hole of a doughnut; a filled radar; a description. |
+
+## Diagrams
+
+```json
+{"title": "How an order runs",
+ "diagram": "flowchart LR\n  A([Order comes in]) --> B{In stock?}\n  B -- yes --> C[Pack]\n  B -- no --> D[Order from supplier] --> C"}
+```
+
+A diagram is written in the Mermaid notation and drawn by Iteru, the sister
+project for diagrams: flowcharts, sequence, class, state, entity
+relationship, requirement, block and C4 diagrams, Gantt, pie, XY, quadrant
+and radar charts, timelines, user journeys, mind maps, git graphs, kanban
+boards, packets, treemaps and sankey diagrams. As the `diagram` of a slide it
+fills the slide, beside the text if there is some; as an element,
+`{"type": "diagram", "source": ...}`, it goes wherever an element goes.
+`source` may also be an object in the JSON of Iteru.
+
+- The diagram becomes shapes in a group, not a picture: texts, colours and
+  places can be changed in PowerPoint. The text of a node is the text of its
+  shape.
+- A connection holds on to both of its nodes, and follows when one is moved,
+  where a connector of PowerPoint takes nearly the way Iteru found. Where it
+  would not, such as around other nodes, the line is an outline that stays
+  where it is. So are lines with ends PowerPoint does not have, as in entity
+  relationship and class diagrams.
+- Colours and font are those of the theme. Colours the diagram names itself
+  (`style`, `classDef`, `themeVariables`) win, and so does a `theme` it
+  names.
+- Text without a colour of its own is dark on light areas and light on dark
+  ones. A colour the diagram names is kept; a warning says if it reads badly.
+- A diagram is made as large as its room allows, with text no larger than 16
+  points. If the text comes out smaller than 10 points, a warning says so: let
+  the diagram run the other way (`LR` or `TB`) or split it.
+- `alt` describes it. Without it, `accTitle` and `accDescr` of the diagram are
+  used, or else its kind and its words.
+- Braces have a meaning of their own in this notation (`A{{Prepare}}`), so a
+  `source` written as text is not searched for placeholders, unless it is one
+  placeholder alone: `"{{my_diagram}}"`. In the object form placeholders work
+  everywhere.
+
+For figures, prefer a [chart](#charts): its data can be edited.
 
 ## Data
 

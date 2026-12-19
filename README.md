@@ -215,6 +215,17 @@ A `curve` takes a path as SVG writes it, or steps; a `polygon` corners or
 a number of equal sides; a `group` holds elements together. See [the
 format](docs/FORMAT.md#drawings) and `examples/drawings.json`.
 
+## Diagrams
+
+```json
+{"title": "How an order runs",
+ "diagram": "flowchart LR\n  A([Order]) --> B{In stock?}\n  B -- yes --> C[Pack]"}
+```
+
+Diagrams are written in the Mermaid notation, read and laid out by Iteru, the
+sister project, and become shapes and attached lines in the colours of the
+theme. See [the format](docs/FORMAT.md#diagrams) and `examples/diagrams.json`.
+
 ## Movement
 
 ```json

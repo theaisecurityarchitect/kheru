@@ -1,0 +1,32 @@
+{
+  "kheru": 1,
+  "lang": "en-US",
+  "info": {
+    "title": "Diagrams"
+  },
+  "footer": {
+    "number": true
+  },
+  "slides": [
+    {
+      "title": "How an order runs",
+      "diagram": "flowchart LR\n  A([Order comes in]) --> B{In stock?}\n  B -- yes --> C[Pack]\n  B -- no --> D[Order from supplier] --> C\n  C --> E[(Archive)]"
+    },
+    {
+      "title": "Who talks to whom",
+      "bullets": [
+        "The shop asks the bank before it packs",
+        "The customer hears from us at once"
+      ],
+      "diagram": "sequenceDiagram\n  participant C as Customer\n  participant S as Shop\n  participant B as Bank\n  C->>S: Order\n  S->>B: Charge card\n  B-->>S: Paid\n  S-->>C: Confirmation"
+    },
+    {
+      "title": "What the project touches",
+      "diagram": "mindmap\n  root((Project))\n    Customers\n      Web shop\n      Hotline\n    Factory\n      Packing\n      Stock\n    Partners"
+    },
+    {
+      "title": "The plan until spring",
+      "diagram": "gantt\n  dateFormat YYYY-MM-DD\n  axisFormat %d.%m.\n  section Design\n  Concept :done, a, 2027-01-04, 14d\n  Prototype :active, b, after a, 21d\n  section Build\n  Web shop :c, after b, 28d\n  Launch :milestone, after c, 0d"
+    }
+  ]
+}

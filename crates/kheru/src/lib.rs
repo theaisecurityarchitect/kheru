@@ -17,6 +17,7 @@ pub mod check;
 mod curve;
 pub mod decode;
 pub mod design;
+mod diagram;
 mod draw;
 pub mod edit;
 pub mod fill;

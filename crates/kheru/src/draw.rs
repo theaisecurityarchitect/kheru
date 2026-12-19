@@ -268,25 +268,25 @@ fn outline_of(shape: &Shape) -> Option<Geometry> {
 
 /// An end of a line, ready to be joined.
 #[derive(Debug, Clone, Copy)]
-struct Anchor {
-    at: Point,
+pub(crate) struct Anchor {
+    pub at: Point,
     /// The side of an element the line leaves from, if it is at one.
-    side: Option<Side>,
+    pub side: Option<Side>,
 }
 
 /// A line that found its way.
 #[derive(Debug, Clone, PartialEq)]
-struct Routed {
-    frame: Rect,
-    rotate: f64,
-    preset: &'static str,
-    flip_h: bool,
-    flip_v: bool,
+pub(crate) struct Routed {
+    pub frame: Rect,
+    pub rotate: f64,
+    pub preset: &'static str,
+    pub flip_h: bool,
+    pub flip_v: bool,
     /// Where the way turns, if not in the middle.
-    bend: Option<i64>,
+    pub bend: Option<i64>,
     /// Whether the line keeps clear of the elements it joins: it leaves
     /// and arrives from outside.
-    clear: bool,
+    pub clear: bool,
 }
 
 /// How far a line that has to turn back reaches beyond its ends, in points.
@@ -315,7 +315,7 @@ fn is_level(side: Side) -> bool {
 
 /// The frame, turn and mirroring that make a connector of PowerPoint run
 /// from `a` to `b`.
-fn route(a: Anchor, b: Anchor, way: Route, attached: bool) -> Routed {
+pub(crate) fn route(a: Anchor, b: Anchor, way: Route, attached: bool) -> Routed {
     let (dx, dy) = (b.at.x - a.at.x, b.at.y - a.at.y);
     let boxed = Rect::new(a.at.x.min(b.at.x), a.at.y.min(b.at.y), dx.abs(), dy.abs());
     // A side looks towards a way if it does not look back along it.
@@ -417,7 +417,7 @@ fn route(a: Anchor, b: Anchor, way: Route, attached: bool) -> Routed {
 }
 
 /// A point given as shares of a frame that may be turned.
-fn point_on(frame: Rect, rotate: f64, share: (f64, f64)) -> Point {
+pub(crate) fn point_on(frame: Rect, rotate: f64, share: (f64, f64)) -> Point {
     let (cx, cy) = (frame.x + frame.w / 2.0, frame.y + frame.h / 2.0);
     let (ox, oy) = ((share.0 - 0.5) * frame.w, (share.1 - 0.5) * frame.h);
     let (sin, cos) = rotate.to_radians().sin_cos();
@@ -484,24 +484,33 @@ struct Target {
     joins: bool,
 }
 
+/// The numbers of the connection points at the top, right, bottom and left
+/// of an outline, and where they lie, as shares of the frame.
+pub(crate) fn sites_of(geometry: &Geometry) -> ([Option<u32>; 4], [(f64, f64); 4]) {
+    let points = match geometry {
+        // Written in the order of a rectangle: top, left, bottom, right.
+        Geometry::Custom(_, s) => {
+            [s[0], s[3], s[2], s[1]].map(|(x, y)| (f64::from(x) / 1.0e5, f64::from(y) / 1.0e5))
+        }
+        _ => MIDDLES,
+    };
+    (sites(geometry), points)
+}
+
 fn targets(shapes: &[Shape], next: &mut usize, out: &mut Vec<Target>) {
     for shape in shapes {
         let order = *next;
         *next += 1;
         if shape.named {
-            let outline = outline_of(shape);
+            let (sites, points) = outline_of(shape)
+                .as_ref()
+                .map_or(([None; 4], MIDDLES), sites_of);
             out.push(Target {
                 name: shape.name.clone(),
                 frame: shape.frame,
                 rotate: shape.rotate,
-                sites: outline.as_ref().map_or([None; 4], sites),
-                points: match &outline {
-                    // Written in the order of a rectangle: top, left,
-                    // bottom, right.
-                    Some(Geometry::Custom(_, s)) => [s[0], s[3], s[2], s[1]]
-                        .map(|(x, y)| (f64::from(x) / 1.0e5, f64::from(y) / 1.0e5)),
-                    _ => MIDDLES,
-                },
+                sites,
+                points,
                 order,
                 joins: !matches!(shape.kind, ShapeKind::Line { .. } | ShapeKind::Group(_)),
             });
@@ -561,7 +570,7 @@ fn write_back(
 }
 
 /// The smallest frame around shapes, as they lie on the slide.
-fn around(shapes: &[Shape]) -> Option<Rect> {
+pub(crate) fn around(shapes: &[Shape]) -> Option<Rect> {
     let mut flat = Vec::new();
     crate::scene::flat(shapes, &mut flat);
     flat.iter()
@@ -578,7 +587,7 @@ fn around(shapes: &[Shape]) -> Option<Rect> {
         .map(|(l, t, r, b)| Rect::new(l, t, r - l, b - t))
 }
 
-fn set_part(shapes: &mut [Shape], part: usize) {
+pub(crate) fn set_part(shapes: &mut [Shape], part: usize) {
     for shape in shapes {
         shape.part_of = Some(part);
         if let ShapeKind::Group(inner) = &mut shape.kind {
@@ -588,7 +597,12 @@ fn set_part(shapes: &mut [Shape], part: usize) {
 }
 
 /// The outline as DrawingML wants it: whole numbers in the frame's size.
-fn geometry_of(items: &[PathItem], origin: Point, size: (f64, f64), frame: Rect) -> Geometry {
+pub(crate) fn geometry_of(
+    items: &[PathItem],
+    origin: Point,
+    size: (f64, f64),
+    frame: Rect,
+) -> Geometry {
     let (w, h) = (
         Emu::from_pt(frame.w.max(0.0)).0,
         Emu::from_pt(frame.h.max(0.0)).0,

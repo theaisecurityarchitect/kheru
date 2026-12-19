@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 
 use crate::curve::{CurvePath, RelPoint};
 use crate::decode::{Cx, Decode, Defs, Object, decode_map, object, object_body, suggest, words};
+use crate::diagram::{DiagramShort, DiagramSource};
 use crate::motion::{Animate, EffectSpec, Transition};
 use crate::values::{
     Dim, Factor, FillSpec, Finish, Length, OneOrMany, Paint, ShadowSpec, StrokeSpec, Weight,
@@ -1080,6 +1081,20 @@ object! {
     required(series)
 }
 
+object! {
+    /// A diagram, drawn with shapes that can be changed in PowerPoint.
+    pub struct DiagramEl {
+        /// The diagram in the Mermaid notation, or the same as an object in
+        /// the JSON of Iteru.
+        pub source: DiagramSource,
+        /// A description for people who cannot see the diagram. By default
+        /// what the diagram says about itself, or its kind and its words.
+        pub alt: Option<String>,
+    }
+    flatten(place: Place)
+    required(source)
+}
+
 words! {
     /// The direction of a change.
     pub enum Trending { None = "none", Up = "up", Down = "down", Flat = "flat" }
@@ -1275,6 +1290,7 @@ pub const ELEMENT_KINDS: &[&str] = &[
     "image",
     "table",
     "chart",
+    "diagram",
     "shape",
     "line",
     "curve",
@@ -1308,6 +1324,8 @@ pub enum Block {
     Table(Box<TableEl>),
     /// A chart.
     Chart(Box<ChartEl>),
+    /// A diagram.
+    Diagram(Box<DiagramEl>),
     /// A shape.
     Shape(Box<ShapeEl>),
     /// A line.
@@ -1363,6 +1381,7 @@ impl Block {
             Self::Picture(e) => &e.place,
             Self::Table(e) => &e.place,
             Self::Chart(e) => &e.place,
+            Self::Diagram(e) => &e.place,
             Self::Shape(e) => &e.place,
             Self::Curve(e) => &e.place,
             Self::Polygon(e) => &e.place,
@@ -1408,6 +1427,7 @@ impl Block {
                 "picture" | "image" => Self::Picture(Box::new(decode_map(m, cx, t))),
                 "table" => Self::Table(Box::new(decode_map(m, cx, t))),
                 "chart" => Self::Chart(Box::new(decode_map(m, cx, t))),
+                "diagram" => Self::Diagram(Box::new(decode_map(m, cx, t))),
                 "shape" => Self::Shape(Box::new(decode_map(m, cx, t))),
                 "line" => Self::Line(Box::new(decode_map(m, cx, t))),
                 "curve" => Self::Curve(Box::new(decode_map(m, cx, t))),
@@ -1522,6 +1542,7 @@ impl Decode for Content {
                 tagged_schema::<Picture>(defs, "picture", &[]),
                 tagged_schema::<TableEl>(defs, "table", &[]),
                 tagged_schema::<ChartEl>(defs, "chart", &[]),
+                tagged_schema::<DiagramEl>(defs, "diagram", &[]),
                 tagged_schema::<ShapeEl>(defs, "shape", &[]),
                 tagged_schema::<LineEl>(defs, "line", &[]),
                 tagged_schema::<CurveEl>(defs, "curve", &[]),
@@ -1617,6 +1638,9 @@ object! {
         pub picture: Option<Picture>,
         /// The chart of a chart slide.
         pub chart: Option<ChartEl>,
+        /// A diagram that fills the slide: its Mermaid text, or an object
+        /// with `source` and `alt`.
+        pub diagram: Option<DiagramShort>,
         /// The table of a table slide.
         pub table: Option<TableEl>,
         /// The figures of a numbers slide.

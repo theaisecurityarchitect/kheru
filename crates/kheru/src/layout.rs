@@ -80,6 +80,8 @@ pub struct Builder<'a> {
     pub(crate) chart_points: usize,
     /// The pieces of all outlines so far.
     pub(crate) outline_pieces: usize,
+    /// Diagrams that are drawn, by their source and the colour of text.
+    pub(crate) diagrams: BTreeMap<(String, [u8; 3]), std::sync::Arc<iteru::Scene>>,
     /// On the slide being laid out: the names that stand for an element of
     /// several shapes, of which only the first carries the name.
     pub(crate) composed: Vec<String>,
@@ -302,6 +304,7 @@ impl<'a> Builder<'a> {
             run_count: 0,
             chart_points: 0,
             outline_pieces: 0,
+            diagrams: BTreeMap::new(),
             composed: Vec::new(),
             dropped: 0,
             stopped: false,
@@ -1368,6 +1371,14 @@ impl<'a> Builder<'a> {
                     grows: false,
                 }
             }
+            Block::Diagram(e) => {
+                let h = self.diagram_height(e, width);
+                Want {
+                    min: h.min(120.0 * s),
+                    pref: h,
+                    grows: false,
+                }
+            }
             Block::Chart(_) => Want {
                 min: 120.0 * s,
                 pref: 260.0 * s,
@@ -1550,6 +1561,7 @@ impl<'a> Builder<'a> {
             Block::Picture(e) => self.picture(e, frame, path, ph, out),
             Block::Table(e) => self.table(e, frame, ink, path, ph, out),
             Block::Chart(e) => self.chart(e, frame, ink, path, ph, out),
+            Block::Diagram(e) => self.diagram(e, frame, ink, path, out),
             Block::Numbers(e) => {
                 self.numbers(&e.items, e.cards, frame, ink, &format!("{path}/items"), out)
             }
@@ -1909,6 +1921,8 @@ impl<'a> Builder<'a> {
             Layout::Quote
         } else if slide.chart.is_some() {
             Layout::Chart
+        } else if slide.diagram.is_some() {
+            Layout::Text
         } else if slide.table.is_some() {
             Layout::Table
         } else if !slide.numbers.is_empty() {
@@ -2227,6 +2241,41 @@ impl<'a> Builder<'a> {
             self,
         );
         unused("quote", slide.quote.is_some(), &[Layout::Quote], self);
+        unused("picture", slide.picture.is_some(), &[Layout::Picture], self);
+        const MAIN: [Layout; 8] = [
+            Layout::Text,
+            Layout::Chart,
+            Layout::Table,
+            Layout::Numbers,
+            Layout::Timeline,
+            Layout::Team,
+            Layout::TitleOnly,
+            Layout::Blank,
+        ];
+        for (name, present) in [
+            ("chart", slide.chart.is_some()),
+            ("diagram", slide.diagram.is_some()),
+            ("table", slide.table.is_some()),
+            ("numbers", !slide.numbers.is_empty()),
+            ("timeline", !slide.timeline.is_empty()),
+            ("team", !slide.team.is_empty()),
+        ] {
+            unused(name, present, &MAIN, self);
+        }
+        if kind == Layout::Quote {
+            for (name, present) in [
+                ("content", !slide.content.is_empty()),
+                ("bullets", !slide.bullets.is_empty()),
+            ] {
+                if present {
+                    self.warn(
+                        &format!("{path}/{name}"),
+                        format!("\"{name}\" is not shown by the layout \"quote\""),
+                        Some("put it on a slide of its own, or the quote into \"content\""),
+                    );
+                }
+            }
+        }
         if !slide.takeaway.is_empty()
             && matches!(
                 kind,
@@ -2281,6 +2330,9 @@ impl<'a> Builder<'a> {
         let mut main: Vec<Block> = Vec::new();
         if let Some(c) = &slide.chart {
             main.push(Block::Chart(Box::new(c.clone())));
+        }
+        if let Some(d) = &slide.diagram {
+            main.push(Block::Diagram(Box::new(d.0.clone())));
         }
         if let Some(t) = &slide.table {
             main.push(Block::Table(Box::new(t.clone())));
@@ -2636,7 +2688,7 @@ impl<'a> Builder<'a> {
                 let host = bodies.first().copied();
                 let has_text = body.iter().any(Block::is_text);
                 let wide = main.len() == 1
-                    && matches!(main[0], Block::Chart(_))
+                    && matches!(main[0], Block::Chart(_) | Block::Diagram(_))
                     && has_text
                     && body.iter().all(Block::is_text);
                 if wide {
@@ -2656,7 +2708,14 @@ impl<'a> Builder<'a> {
                         &main[0],
                         cols[1],
                         ink,
-                        &format!("{path}/chart"),
+                        &format!(
+                            "{path}/{}",
+                            if matches!(main[0], Block::Chart(_)) {
+                                "chart"
+                            } else {
+                                "diagram"
+                            }
+                        ),
                         None,
                         &mut shapes,
                     );
@@ -2665,6 +2724,7 @@ impl<'a> Builder<'a> {
                         .iter()
                         .map(|b| match b {
                             Block::Chart(_) => "chart",
+                            Block::Diagram(_) => "diagram",
                             Block::Table(_) => "table",
                             Block::Numbers(_) => "numbers",
                             Block::Timeline(_) => "timeline",
@@ -2833,6 +2893,7 @@ impl<'a> Builder<'a> {
         for (k, block) in main.iter().enumerate() {
             let name = match block {
                 Block::Chart(_) => "chart",
+                Block::Diagram(_) => "diagram",
                 Block::Table(_) => "table",
                 Block::Numbers(_) => "numbers",
                 Block::Timeline(_) => "timeline",

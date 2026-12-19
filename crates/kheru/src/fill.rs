@@ -41,6 +41,13 @@ impl Default for FillLimits {
     }
 }
 
+/// Whether a text is one placeholder and nothing else.
+fn is_lone(s: &str) -> bool {
+    s.strip_prefix("{{")
+        .and_then(|r| r.strip_suffix("}}"))
+        .is_some_and(|inner| !inner.contains("{{") && !inner.contains("}}"))
+}
+
 /// The longest expression, in bytes.
 const MAX_EXPR_BYTES: usize = 1000;
 /// How deep an expression may be nested.
@@ -1362,6 +1369,20 @@ impl<'a> Expander<'a> {
 
     // ---- filling in
 
+    /// Whether a text is a diagram in the Mermaid notation. There braces
+    /// have a meaning of their own, as in `A{{Prepare}}`, so it is taken as
+    /// it is.
+    fn is_notation(&self, map: &Map<String, Value>, key: &str) -> bool {
+        match key {
+            "diagram" => map.get("type").is_none(),
+            "source" => match map.get("type") {
+                Some(kind) => kind == "diagram",
+                None => self.path.last().is_some_and(|p| p == "diagram"),
+            },
+            _ => false,
+        }
+    }
+
     fn string(&mut self, s: &str) -> Value {
         if !s.contains("{{") {
             return Value::String(s.to_owned());
@@ -1485,7 +1506,14 @@ impl<'a> Expander<'a> {
                     if self.stopped {
                         break;
                     }
-                    let filled = self.at(key, |e| e.value(value));
+                    let filled = match value {
+                        Value::String(s) if self.is_notation(map, key) && !is_lone(s) => {
+                            let whole = Value::String(s.clone());
+                            self.count(&whole);
+                            whole
+                        }
+                        _ => self.at(key, |e| e.value(value)),
+                    };
                     out.insert(key.clone(), filled);
                 }
                 Value::Object(out)

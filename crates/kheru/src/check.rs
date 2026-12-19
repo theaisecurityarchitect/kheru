@@ -1,6 +1,8 @@
 //! Looks at the laid out slides the way a careful reader would: is anything
 //! off the slide, on top of something else, too small or too pale to read?
 
+use std::collections::BTreeMap;
+
 use kheru_ooxml::color::{Color, Rgb, contrast};
 use kheru_ooxml::drawing::Fill;
 
@@ -70,14 +72,13 @@ fn backdrop(
     };
     let mut rgb = design.rgb(&base);
     let (cx, cy) = (at.x + at.w / 2.0, at.y + at.h / 2.0);
-    let covers = |r: &Rect| cx >= r.x && cx <= r.right() && cy >= r.y && cy <= r.bottom();
     let decor = design
         .layouts
         .get(slide.layout)
         .map(|l| l.decor.as_slice())
         .unwrap_or_default();
     for shape in decor.iter().chain(below.iter().copied()) {
-        if !covers(&shape.frame) {
+        if !shape.covers(cx, cy) {
             continue;
         }
         match &shape.kind {
@@ -106,6 +107,8 @@ pub fn slide(design: &Design, slide: &SceneSlide, out: &mut Vec<Problem>) {
         .iter()
         .map(|s| has_content(s) && !s.decorative && !s.unseen)
         .collect();
+    // The smallest text of each element that has text too small to read.
+    let mut small: BTreeMap<&str, f64> = BTreeMap::new();
     for (i, shape) in shapes.iter().copied().enumerate() {
         // What is kept above the slide on purpose is not looked at.
         if shape.unseen {
@@ -162,18 +165,8 @@ pub fn slide(design: &Design, slide: &SceneSlide, out: &mut Vec<Problem>) {
             continue;
         }
         if let Some(size) = t.text.smallest().filter(|s| *s < MIN_READABLE_PT - 0.01) {
-            push(
-                out,
-                path,
-                format!(
-                    "text of {size:.1} points is hard to read; {MIN_READABLE_PT:.0} points is the least"
-                ),
-                if path == "/footer" {
-                    "the design sets this size; a template can be changed to use larger text"
-                } else {
-                    "shorten the text or split the slide"
-                },
-            );
+            let least = small.entry(path).or_insert(size);
+            *least = least.min(size);
         }
         let Some(back) = backdrop(design, slide, &shapes[..i], t.fill.as_ref(), f) else {
             continue;
@@ -209,5 +202,21 @@ pub fn slide(design: &Design, slide: &SceneSlide, out: &mut Vec<Problem>) {
                 "use a darker or lighter colour for the text",
             );
         }
+    }
+    for (path, size) in small {
+        push(
+            out,
+            path,
+            format!(
+                "text of {size:.1} points is hard to read; {MIN_READABLE_PT:.0} points is the least"
+            ),
+            if path == "/footer" {
+                "the design sets this size; a template can be changed to use larger text"
+            } else if path.ends_with("/source") {
+                "let the diagram run the other way (LR or TB), shorten its labels, or split it over several slides"
+            } else {
+                "shorten the text or split the slide"
+            },
+        );
     }
 }

@@ -1,0 +1,220 @@
+//! Diagrams from Iteru, as shapes that can be changed.
+
+mod common;
+use common::{sound, text};
+use kheru::{Assets, Limits, Output, Problem, check, render};
+use serde_json::{Value, json};
+
+fn make(doc: &Value) -> (Output, Vec<String>) {
+    let out = render(
+        doc.to_string().as_bytes(),
+        &Assets::new(),
+        &Limits::default(),
+    )
+    .unwrap_or_else(|f| panic!("{f}"));
+    let pkg = sound(&out.pptx);
+    let slides = (1..)
+        .map(|n| format!("/ppt/slides/slide{n}.xml"))
+        .take_while(|name| pkg.contains(name))
+        .map(|name| text(&pkg, &name))
+        .collect();
+    (out, slides)
+}
+
+fn problems(doc: &Value) -> Vec<Problem> {
+    check(
+        doc.to_string().as_bytes(),
+        &Assets::new(),
+        &Limits::default(),
+    )
+    .err()
+    .map(|f| f.problems)
+    .unwrap_or_default()
+}
+
+fn slide(source: &str) -> Value {
+    json!({"kheru": 1, "slides": [{"title": "T", "diagram": source}]})
+}
+
+const ORDER: &str = "flowchart LR
+    A([Order comes in]) --> B{In stock?}
+    B -- yes --> C[Pack]
+    B -- no --> D[Order from supplier]";
+
+#[test]
+fn nodes_hold_their_text_and_lines_hold_on_to_them() {
+    let (out, slides) = make(&slide(ORDER));
+    assert_eq!(out.warnings, Vec::new());
+    let xml = &slides[0];
+    // One group, with a description made from what it shows.
+    assert_eq!(xml.matches("<p:grpSp>").count(), 1);
+    assert!(
+        xml.contains("flowchart: ") && xml.contains("In stock?, "),
+        "{xml}"
+    );
+    // The text is inside the shape, not in a box on top of it.
+    let at = xml.find(r#"prst="diamond""#).expect("a diamond");
+    let rest = &xml[at..at + xml[at..].find("</p:sp>").unwrap()];
+    assert!(rest.contains("<a:t>In stock?</a:t>"), "{rest}");
+    // All three connections are attached at both ends, to shapes there are.
+    assert_eq!(xml.matches("<a:stCxn").count(), 3);
+    assert_eq!(xml.matches("<a:endCxn").count(), 3);
+    for part in xml.split("Cxn id=\"").skip(1) {
+        let id = &part[..part.find('"').unwrap()];
+        assert!(xml.contains(&format!("<p:cNvPr id=\"{id}\"")), "{id}");
+    }
+    assert_eq!(xml.matches(r#"<a:tailEnd type="triangle""#).count(), 3);
+    // Colours follow the theme.
+    assert!(!xml.contains("srgbClr"), "{xml}");
+}
+
+#[test]
+fn colours_and_links_of_the_diagram_are_kept() {
+    let (_, slides) = make(&slide(
+        "flowchart LR\n A[One] --> B[Two]\n style A fill:#ff8800,stroke:#222222\n click B href \"https://example.org/two\" \"More\"",
+    ));
+    assert!(
+        slides[0].contains(r#"<a:srgbClr val="FF8800"/>"#),
+        "{}",
+        slides[0]
+    );
+    assert!(slides[0].contains("hlinkClick"));
+    // A theme the diagram names wins over that of the slide.
+    let (_, slides) = make(&slide(
+        "%%{init: {\"theme\": \"forest\"}}%%\nflowchart LR\n A --> B",
+    ));
+    assert!(slides[0].contains("srgbClr"));
+}
+
+#[test]
+fn every_way_to_write_it_works() {
+    let element = json!({"type": "diagram", "source": ORDER, "alt": "How an order runs", "x": 60, "y": 140, "width": 500, "height": 300});
+    let object = json!({"kind": "flowchart", "nodes": [{"id": "a", "label": "Start"}, {"id": "b", "label": "End"}], "edges": [{"from": "a", "to": "b"}]});
+    let (_, slides) = make(&json!({"kheru": 1, "slides": [
+        {"title": "T", "elements": [element]},
+        {"title": "T", "diagram": {"source": object, "alt": "x"}},
+        {"title": "T", "bullets": ["Beside it"], "diagram": ORDER},
+        {"title": "T", "content": ["Above", {"type": "diagram", "source": ORDER}]},
+    ]}));
+    assert!(slides[0].contains(r#"descr="How an order runs""#));
+    assert!(slides[1].contains("<a:t>Start</a:t>"), "{}", slides[1]);
+    for s in &slides {
+        assert!(s.contains("<p:cxnSp>"), "{s}");
+    }
+}
+
+#[test]
+fn braces_of_the_notation_are_no_placeholders() {
+    let (_, slides) = make(&json!({"kheru": 1,
+    "data": {"d": "flowchart LR\n A[From the data]", "name": "Filled"},
+    "slides": [
+        {"title": "{{name}}", "diagram": "flowchart LR\n A{{Prepare}} --> B"},
+        {"title": "T", "diagram": "{{d}}"},
+        {"title": "T", "diagram": {"source": "flowchart LR\n A{{Again}}"}},
+        {"title": "T", "content": [{"type": "diagram", "source": "flowchart LR\n A{{Once more}}"}]},
+    ]}));
+    assert!(slides[0].contains("<a:t>Prepare</a:t>") && slides[0].contains("<a:t>Filled</a:t>"));
+    assert!(slides[1].contains("<a:t>From the data</a:t>"));
+    assert!(slides[2].contains("<a:t>Again</a:t>"));
+    assert!(slides[3].contains("<a:t>Once more</a:t>"));
+}
+
+#[test]
+fn mistakes_are_told_with_their_line() {
+    let found = problems(&slide("flowchrt LR\n A --> B"));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].path, "/slides/0/diagram/source");
+    assert!(found[0].message.starts_with("line 1, column 1: "));
+    assert!(found[0].hint.as_deref().unwrap().contains("flowchart"));
+    let found = problems(&json!({"kheru": 1, "slides": [{"title": "T",
+        "diagram": {"source": {"kind": "flowchart", "nodes": [{"id": "a", "lable": "x"}]}}}]}));
+    assert_eq!(found[0].path, "/slides/0/diagram/source/nodes/0/lable");
+    let found = problems(&json!({"kheru": 1, "slides": [{"title": "T", "diagram": 3}]}));
+    assert_eq!(found.len(), 1);
+}
+
+#[test]
+fn hostile_diagrams_end_in_an_error() {
+    let many: String = (0..5000)
+        .map(|i| format!(" n{i} --> n{}\n", i + 1))
+        .collect();
+    assert_eq!(problems(&slide(&format!("flowchart LR\n{many}"))).len(), 1);
+    let deep = format!("flowchart LR\n{}", " subgraph x\n".repeat(500));
+    assert!(!problems(&slide(&deep)).is_empty());
+    // A diagram counts towards the shapes of its slide.
+    let limits = Limits {
+        max_shapes_per_slide: 4,
+        ..Limits::default()
+    };
+    let doc = slide(ORDER).to_string();
+    assert!(check(doc.as_bytes(), &Assets::new(), &limits).is_err());
+}
+
+#[test]
+fn small_text_is_pointed_out_once() {
+    let long: String = (0..30)
+        .map(|i| format!(" n{i}[Step {i}] --> n{}[Step {}]\n", i + 1, i + 1))
+        .collect();
+    let (out, _) = make(&slide(&format!("flowchart LR\n{long}")));
+    assert_eq!(out.warnings.len(), 1, "{:?}", out.warnings);
+    assert!(
+        out.warnings[0]
+            .hint
+            .as_deref()
+            .unwrap()
+            .contains("the other way")
+    );
+}
+
+#[test]
+fn what_a_layout_does_not_show_is_pointed_out() {
+    for (layout, field) in [
+        ("title", "diagram"),
+        ("two_columns", "diagram"),
+        ("closing", "numbers"),
+        ("section", "table"),
+    ] {
+        let mut s = json!({"title": "T", "layout": layout, "left": "a", "right": "b"});
+        s[field] = match field {
+            "diagram" => json!(ORDER),
+            "numbers" => json!([{"value": "1", "label": "a"}]),
+            _ => json!({"rows": [["a", "b"]]}),
+        };
+        let (out, _) = make(&json!({"kheru": 1, "slides": [s]}));
+        assert!(
+            out.warnings
+                .iter()
+                .any(|w| w.path == format!("/slides/0/{field}") && w.message.contains("not shown")),
+            "{layout}: {:?}",
+            out.warnings
+        );
+    }
+}
+
+#[test]
+fn plain_text_takes_the_colour_that_reads_on_its_area() {
+    let low = |doc: &Value| {
+        let (out, slides) = make(doc);
+        let low = out
+            .warnings
+            .iter()
+            .filter(|w| w.message.contains("contrast"));
+        (low.count(), slides[0].clone())
+    };
+    let pie = "pie\n \"A\" : 50\n \"B\" : 25\n \"C\" : 15\n \"D\" : 10";
+    let flow = "sankey-beta\n\nIncome,Rent,9\nIncome,Food,3\nIncome,Fun,1";
+    for source in [pie, flow] {
+        for theme in ["default", "midnight"] {
+            let mut doc = slide(source);
+            if theme != "default" {
+                doc["theme"] = json!(theme);
+            }
+            assert_eq!(low(&doc).0, 0, "{theme}: {source}");
+        }
+    }
+    // A colour the diagram asks for stays, and is pointed out.
+    let own = slide("flowchart LR\n A[One]\n style A fill:#ffffff,color:#eeeeee");
+    let (count, xml) = low(&own);
+    assert_eq!(count, 1);
+    assert!(xml.contains("EEEEEE"), "{xml}");
+}

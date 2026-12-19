@@ -33,7 +33,8 @@ brackets say how far an open item is.
       (all 187 presets by name; curves from SVG paths or steps, polygons; lines attached to elements by name, straight, with corners or curved; groups, also nested. Looked at in PowerPoint with `examples/drawings.json`; that lines follow was tried by moving shapes in PowerPoint by script. Where PowerPoint attaches lines to each preset was measured in PowerPoint, not assumed. Not yet: the handles that change a preset, such as how far an arrow's head reaches; mirroring; a rule for what is inside an outline that crosses itself; turning or scaling a group as a whole)
 - [x] Tables with styles and merged cells
 - [x] Charts that can be edited, with their data embedded: all common kinds
-- [ ] Diagrams from Iteru as editable shapes
+- [x] Diagrams from Iteru as editable shapes
+      (every kind of diagram Iteru draws, in the colours and the font of the theme; text inside its shape, lines attached to both nodes where a connector takes nearly the same way. Looked at in PowerPoint with Iteru's own examples of all kinds. Not yet: attached lines for class and entity relationship diagrams, whose ends PowerPoint does not have; changing a diagram in a file by its source, which the file does not keep)
 - [ ] Formulas, icons, code with highlighting
 - [ ] Sound and video handed over by the caller
 
