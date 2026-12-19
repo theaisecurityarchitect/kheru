@@ -1,0 +1,11 @@
+{"kheru": 1, "edit": "report.pptx", "changes": [
+  {"replace": {"Plan": "Draft"}},
+  {"slide": 1, "title": "New", "body": ["One", "Two"], "notes": "New notes", "comments": ["Yes"]},
+  {"slide": 2, "charts": {"Sales": {"alt": "Sales", "categories": ["Q1", "Q2", "Q3"], "series": [{"values": [4, 5, 7]}, {"values": [1, 2, 3]}]}}},
+  {"slide": 4, "tables": {"Costs": {"rows": [["Rent", "12"], ["Travel", "3"]]}}},
+  {"slide": 5, "pictures": {"Logo": {"src": "plant.svg", "alt": "A plant"}}},
+  {"slide": 2, "copy": true, "after": 3, "title": "Again"},
+  {"slide": 6, "move_after": 1, "transition": "push", "hidden": true},
+  {"slide": 3, "remove": true},
+  {"after": 1, "add": {"title": "More", "bullets": ["One"]}}
+]}

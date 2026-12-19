@@ -8,8 +8,8 @@ brackets say how far an open item is.
 ## 1. Foundation
 - [x] JSON format with a version, a JSON Schema generated from the Rust types, and errors with the path, the reason and a suggestion
 - [x] Library API and command line program: `render`, `check`, `schema`
-- [ ] Limits for input size, depth, counts, pictures and time; hostile input tests and fuzzing
-      (done: limits for size, depth, counts, pictures, charts, the written file and time, each with a test that reaches it; tests that damage the examples and a template at random; two independent reviews, the second of reading and changing foreign files, whose findings are fixed and tested (`tests/foreign.rs`); a threat model with a test for each control (`THREAT-MODEL.md`, `tests/threats.rs`). Open: fuzzing with a fuzzer)
+- [x] Limits for input size, depth, counts, pictures and time; hostile input tests and fuzzing
+      (done: limits for size, depth, counts, pictures, charts, the written file and time, each with a test that reaches it; tests that damage the examples and a template at random; two independent reviews, the second of reading and changing foreign files, whose findings are fixed and tested (`tests/foreign.rs`); a threat model with a test for each control (`THREAT-MODEL.md`, `tests/threats.rs`); eight targets for a fuzzer with coverage feedback for all that is read, `fuzz/`, run for half an hour to an hour on files from elsewhere and shorter on the rest, with three findings fixed and tested. Not yet: fuzzing that runs by itself)
 - [x] The same input gives the same bytes
 - [x] Help for models that write the JSON: the schema and an example of one part, messages that name what there is
 - [ ] Tried with a small model

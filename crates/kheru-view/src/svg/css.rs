@@ -165,7 +165,7 @@ fn bare(mut text: &str) -> &str {
     let (mut at, mut end) = (0, 0);
     let mut quote = None;
     while let Some(b) = bytes.get(at) {
-        if quote.is_none() && text[at..].starts_with("/*") {
+        if quote.is_none() && bytes[at..].starts_with(b"/*") {
             at = text[at + 2..].find("*/").map_or(text.len(), |n| at + n + 4);
             continue;
         }
@@ -467,5 +467,23 @@ mod tests {
             s.add(sheet);
             assert_eq!(s.strange, strange, "{sheet}");
         }
+    }
+
+    /// Found by a fuzzer.
+    #[test]
+    fn letters_of_several_bytes_are_passed_whole() {
+        for (text, clean) in [
+            ("Ō", "Ō"),
+            (" /* ü */ \u{65e5}\u{672c} é /* ō */ ", "\u{65e5}\u{672c} é"),
+            ("\"/* Ō */\" ", "\"/* Ō */\""),
+        ] {
+            assert_eq!(bare(text), clean);
+        }
+        let mut s = Sheet::default();
+        s.add("rect{fill:Ō;stroke:é/*ü*/}");
+        s.sort();
+        let rect = Element::new("rect", "");
+        let all = s.properties(&rect, &|_| None);
+        assert_eq!(all[..], [("fill", "Ō"), ("stroke", "é")]);
     }
 }

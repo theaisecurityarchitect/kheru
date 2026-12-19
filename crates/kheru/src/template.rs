@@ -1356,6 +1356,12 @@ pub fn read(
         problem(format!("the template is damaged: {what}"))
             .hint("open the template in PowerPoint and save it again")
     };
+    // A second list, wherever it stands, would name slides that go.
+    let mut lists = 0;
+    pres.walk(&mut |e| lists += usize::from(e.is(ns::P, "sldIdLst")));
+    if lists > 1 {
+        return Err(damaged("it has more than one list of slides".into()));
+    }
     let mut slides: Vec<String> = Vec::new();
     let mut slide_set: std::collections::HashSet<String> = std::collections::HashSet::new();
     for entry in pres

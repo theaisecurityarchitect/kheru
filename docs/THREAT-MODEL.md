@@ -89,8 +89,8 @@ its command line, and from one directory what the JSON names.
 |---|---|---|---|---|
 | T13 | Using up memory or time by size, number, repetition or references to references | Limits on all of them, a budget for filling in, a clock for the whole | `tests/limits.rs`, `filling_cannot_run_away`, `replacing_cannot_blow_a_file_up`, `what_hostile_files_ask_for_ends_in_time`, `what_a_slide_says_of_its_size_costs_little`, `wrong_references_cost_little`, `codes_that_do_not_end_cost_little` | ✅ the clock is looked at between steps and is no promise to the second |
 | T14 | A small file that becomes a large one, or claims to be one | What unpacking gives is counted while it is unpacked, as a sum and as a ratio; sizes of pictures are checked before anything is set aside | `a_lying_size_does_not_inflate_past_it`, `growth_and_time_can_be_limited`, `small_files_that_claim_to_be_large_cost_nothing` | ✅ the ratio is limited only if the caller asks |
-| T15 | A crash: stack, overflow, a number that is none | Depth is bounded before anything recurses, so that 2 MiB of stack are enough even without optimisation; no `unsafe`; overflow ends the program in release builds too | `nesting_does_not_use_up_the_stack`, `nesting_in_files_does_not_use_up_the_stack`, `films_are_cleaned_in_time_and_without_much_stack`, `wild_numbers_do_no_harm`, `spoiled_files_neither_crash_nor_take_long`, `damaged_files_are_refused_or_changed_never_worse` | ◐ no fuzzer yet; a library takes the setting for overflow from the program it is built into |
-| T16 | A file changed by Kheru is damaged afterwards | What does not hold together is refused, what is not named stays byte for byte | `nothing_but_what_is_named_changes`, `damaged_files_are_refused_or_changed_never_worse` | ✅ |
+| T15 | A crash: stack, overflow, a number that is none | Depth is bounded before anything recurses, so that 2 MiB of stack are enough even without optimisation; no `unsafe`; overflow ends the program in release builds too | `nesting_does_not_use_up_the_stack`, `nesting_in_files_does_not_use_up_the_stack`, `films_are_cleaned_in_time_and_without_much_stack`, `wild_numbers_do_no_harm`, `spoiled_files_neither_crash_nor_take_long`, `damaged_files_are_refused_or_changed_never_worse`, `a_list_of_slides_that_is_not_one_is_refused`, the targets in `fuzz/` | ◐ a library takes the setting for overflow from the program it is built into |
+| T16 | A file changed by Kheru is damaged afterwards | What does not hold together is refused, what is not named stays byte for byte | `nothing_but_what_is_named_changes`, `damaged_files_are_refused_or_changed_never_worse`, `a_list_of_slides_that_is_not_one_is_refused`, the targets in `fuzz/` | ✅ |
 
 ### Whoever reads
 
@@ -123,6 +123,10 @@ its command line, and from one directory what the JSON names.
 ## Looking for more
 
 Tests damage files at random and go through [tests/threats.rs](../crates/kheru/tests/threats.rs)
-from the outside. A fuzzer is not set up yet. Each stage was looked through by
+from the outside. `fuzz/` holds eight targets for a fuzzer that follows which
+code a run reaches ([how](../CONTRIBUTING.md)); it runs by hand, as there is
+no server for it yet. Its first hours found a crash in the style sheets of an
+SVG, a file that came out broken and an arrow that could get into subtitles.
+Each stage was looked through by
 an independent reviewer; what was found got a test. Whoever adds a way in or
 out adds a line here.

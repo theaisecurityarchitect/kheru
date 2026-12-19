@@ -1,0 +1,13 @@
+{
+  "kheru": 1,
+  "info": {"title": "Report", "author": "Ann Example"},
+  "footer": {"text": "Report", "number": true},
+  "slides": [
+    {"title": "Plan 2025", "notes": "Plan of the year", "section": "A", "bullets": ["First", ["Second, ", {"type": "link", "to": "#2", "text": "more"}]], "build": "fade", "comments": ["Is this right?"]},
+    {"title": "Numbers", "transition": "fade", "chart": {"kind": "column", "name": "Sales", "alt": "Sales", "categories": ["Q1", "Q2"], "labels": true, "series": [{"name": "North", "values": [3, 4]}, {"name": "West", "values": [1, 2]}]}},
+    {"title": "Steps", "section": "B", "chart": {"kind": "waterfall", "alt": "Steps", "categories": ["a", "b", "c"], "totals": ["c"], "series": [{"values": [5, -2, null]}]}},
+    {"title": "Table", "table": {"name": "Costs", "header": [["A", "B"]], "rows": [["1", {"type": "math", "tex": "x^2"}], ["3", "4"]]}},
+    {"title": "Pictures", "left": {"type": "picture", "name": "Logo", "src": "logo.png", "alt": "The logo"}, "right": {"type": "picture", "src": "plant.svg", "alt": "A plant"}},
+    {"title": "Order", "diagram": {"source": "flowchart LR\n A[In] --> B{Good?}\n B --> C[Out]", "alt": "The way"}}
+  ]
+}

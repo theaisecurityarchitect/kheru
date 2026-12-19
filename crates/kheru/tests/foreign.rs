@@ -305,6 +305,17 @@ fn a_list_of_slides_that_is_not_one_is_refused() {
         &format!(r#"<p:sldId id="257" r:id="{master}"/>"#),
     );
     refused(&file, "not a slide");
+    // A presentation within the presentation. Found by a fuzzer.
+    let mut file = base();
+    let whole = text(&file, PRESENTATION);
+    let inner = &whole[whole.find("<p:presentation").unwrap()..];
+    patch(
+        &mut file,
+        PRESENTATION,
+        "</p:presentation>",
+        &format!("{inner}</p:presentation>"),
+    );
+    refused(&file, "more than one list");
 }
 
 #[test]

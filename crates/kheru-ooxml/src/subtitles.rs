@@ -211,11 +211,17 @@ fn cue_text(text: &str) -> String {
                     out.push('.');
                     out.push_str(class);
                 }
+                // First what is not seen goes: dashes could hide behind it.
+                let note: String = note
+                    .chars()
+                    .map(|c| if matches!(c, '\n' | '\t') { ' ' } else { c })
+                    .filter(|c| !c.is_control())
+                    .collect();
                 let note = note.trim_end_matches(|c: char| c == '-' || c.is_whitespace());
                 let note = note.trim_start();
                 if matches!(name, "v" | "lang") && !note.is_empty() {
                     out.push(' ');
-                    add_text(&mut out, &note.replace(['\n', '\t'], " "));
+                    add_text(&mut out, note);
                 }
                 out.push('>');
                 open.push(name);
@@ -390,6 +396,16 @@ mod tests {
 
     fn vtt(text: &str) -> String {
         Subtitles::read(text.as_bytes()).unwrap().to_vtt()
+    }
+
+    /// Found by a fuzzer.
+    #[test]
+    fn signs_that_are_not_seen_hide_no_arrow() {
+        for name in ["Ann--\u{6}-", "Ann --\u{6}", "\u{6} Ann\u{6} \u{6}-"] {
+            let got = vtt(&format!("WEBVTT\n\n00:01.000 --> 00:02.000\n<v {name}>Hi"));
+            assert!(got.ends_with("\n<v Ann>Hi</v>\n"), "{got:?}");
+            assert_eq!(vtt(&got), got);
+        }
     }
 
     #[test]
