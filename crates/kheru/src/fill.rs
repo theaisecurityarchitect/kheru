@@ -635,6 +635,29 @@ mod tests {
     }
 
     #[test]
+    fn texts_that_double_are_bounded() {
+        // Each step is twice as long as the one before it.
+        let chain = |steps: usize| {
+            let mut named = serde_json::Map::new();
+            named.insert("a0".into(), json!("s + s"));
+            for i in 1..steps {
+                named.insert(format!("a{i}"), json!(format!("a{0} + a{0}", i - 1)));
+            }
+            named
+        };
+        let doc = |named| json!({"data": {"s": "0123456789abcdef"}, "let": named, "content": []});
+        let problem = first_problem(doc(chain(100)));
+        assert!(problem.message.contains("longer than 1 MB"), "{problem:?}");
+        // Many texts that are each just short enough.
+        let mut named = chain(15);
+        for i in 0..80 {
+            named.insert(format!("c{i}"), json!(format!("a14 + '{i}'")));
+        }
+        let problem = first_problem(doc(named));
+        assert!(problem.message.contains("hold more than"), "{problem:?}");
+    }
+
+    #[test]
     fn work_is_bounded() {
         let list: Vec<u32> = (0..10_000).collect();
         let many: Vec<Value> = (0..2000).map(|_| json!("{{sum(l)}}")).collect();
