@@ -444,19 +444,32 @@ object, or a list of them that play one after the other.
 
 | Effect | What happens | Takes |
 |---|---|---|
-| `appear`, `fade`, `zoom`, `dissolve`, `wheel` | The element comes | |
+| `appear`, `fade`, `zoom`, `dissolve`, `wheel`, `wedge` | The element comes | |
 | `fly_in` | It flies in from an edge of the slide | `from` (`bottom` by default) |
 | `float_in` | It fades in while it rises or sinks a little | `from`: `bottom` or `top` |
 | `wipe` | It is uncovered from one side | `from` (`left` by default) |
 | `split` | It opens from its middle, or closes to it | `orientation`, `direction` |
+| `box`, `circle`, `diamond`, `plus` | It is uncovered in this shape | `direction`: `in` (the default) or `out` |
+| `blinds`, `checkerboard`, `random_bars` | It is uncovered in strips, squares or lines | `orientation` (`horizontal` by default) |
+| `strips` | It is uncovered in steps from a corner | `from`: `right` or `left` |
+| `peek` | It slides out from behind its own edge | `from` (`bottom` by default) |
+| `rise`, `bounce` | It rises from below; it falls in and bounces | |
+| `grow_turn`, `spinner`, `swivel` | It comes with a turn | |
+| `stretch`, `expand`, `compress` | It comes as it changes its width | |
 | `grow` | It becomes larger or smaller | `amount`: the factor, 1.5 by default |
 | `spin` | It turns | `amount`: degrees, 360 by default; less than zero turns the other way |
 | `pulse`, `teeter` | It flashes softly; it rocks | |
 | `transparency` | It becomes see-through and stays so | `amount`: 0 to 1, 0.5 by default |
+| `fill_color`, `text_color`, `line_color` | It takes another colour and keeps it | `color` (`accent2` by default) |
+| `color_pulse` | It takes another colour for a moment | `color` (`background` by default) |
+| `darken`, `lighten`, `desaturate`, `complementary` | Its colours change and stay so | |
+| `bold`, `underline` | Its text becomes bold; its text is underlined letter by letter | |
+| `wave` | A wave runs through it | |
 | `move` | It moves along a way | `path`: an outline as a [curve](#drawings) has it, where `[0, 0]` is the place of the element: `"M 0 0 L 200 0"` moves it 200 points to the right |
 | `disappear`, `fade_out`, `zoom_out`, `dissolve_out` | The element leaves | |
 | `fly_out`, `float_out` | It leaves to a side | `to` |
 | `wipe_out`, `split_out` | It is covered | `from`; `orientation`, `direction` |
+| every other effect that lets an element come, with `_out` | It leaves the same way | the same, but `peek_out` takes `to` |
 
 Every effect takes:
 
@@ -467,7 +480,25 @@ Every effect takes:
 - `by`: `whole` (the default); `paragraph` lets text come one paragraph
   after the other, and what lies below a list item comes with it; `item`
   lets cards, figures, the steps of a timeline, the rows of a status and
-  people come one after the other.
+  people come one after the other. A chart also comes by `series`, by
+  `category`, or point by point: `series_point` goes through one series
+  after the other, `category_point` through one category after the other.
+  Its axes, legend and title are a step of their own before that; with
+  `axes: false` they are there from the start.
+- `text`: `word` or `letter` lets text come in pieces, also together with
+  `by: "paragraph"`. `gap` is the time from one piece to the next in
+  seconds; a tenth of the duration when left out, 0.05 for an effect that
+  takes no time.
+- `afterwards`: what becomes of the element with the next click: `hide`, or
+  a colour it takes, such as `muted` for points that are dealt with. A
+  see-through colour is worked out against the background of the theme,
+  since PowerPoint shows it in full here.
+- `on`: the `name` of an element. The effect starts with a click on that
+  element instead of a click on the slide. What has the same `on` is a
+  sequence of its own: `click` waits for the next click on the element,
+  `with` and `after` mean the effect before it in that sequence. The element
+  is a single one that lies on the slide itself, or a group; a film or a
+  sound plays when it is clicked on and starts nothing else.
 - `order`: effects play in the order of the elements on the slide; a
   lower `order` plays earlier (0 when left out). `with` and `after` mean
   the effect that plays before, once the order is settled; where that is
@@ -493,8 +524,7 @@ with an `animate` of its own keeps it and plays it when its turn comes.
 
 Every effect is written the way PowerPoint writes it when it is chosen
 there, so the animation pane shows it under its own name and it can be
-changed afterwards. Not yet: sounds that belong to an effect, effects started by a click on a
-shape, a chart that comes series by series, text by word or letter, and
+changed afterwards. Not yet: sounds that belong to an effect, and
 changing the movement of a file that is edited.
 
 ## Colours, fills and lines

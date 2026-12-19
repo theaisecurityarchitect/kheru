@@ -3414,6 +3414,7 @@ impl<'a> Builder<'a> {
         }
         // Lines that name elements find them now.
         self.attach(&mut shapes, &composed);
+        self.find_triggers(&mut shapes, &composed);
 
         // Shortcuts of the slide are laid out as if they stood in "content".
         // Problems and shapes are told by the name the author used.

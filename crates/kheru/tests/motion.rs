@@ -227,6 +227,50 @@ fn every_effect_has_its_preset() {
         (r#""split_out""#, "16", "exit", "37"),
         (r#""zoom_out""#, "53", "exit", "32"),
         (r#""dissolve_out""#, "9", "exit", "0"),
+        (r#""blinds""#, "3", "entr", "10"),
+        (
+            r#"{"effect": "blinds", "orientation": "vertical"}"#,
+            "3",
+            "entr",
+            "5",
+        ),
+        (r#""checkerboard""#, "5", "entr", "10"),
+        (r#""random_bars""#, "14", "entr", "10"),
+        (r#""box""#, "4", "entr", "16"),
+        (
+            r#"{"effect": "box_out", "direction": "out"}"#,
+            "4",
+            "exit",
+            "32",
+        ),
+        (r#""circle""#, "6", "entr", "16"),
+        (r#""diamond""#, "8", "entr", "16"),
+        (r#""plus""#, "13", "entr", "16"),
+        (r#""wedge_out""#, "20", "exit", "0"),
+        (r#""strips""#, "18", "entr", "12"),
+        (r#"{"effect": "strips", "from": "left"}"#, "18", "entr", "6"),
+        (r#""peek""#, "12", "entr", "4"),
+        (r#"{"effect": "peek_out", "to": "top"}"#, "12", "exit", "1"),
+        (r#""stretch""#, "17", "entr", "10"),
+        (r#""swivel_out""#, "45", "exit", "0"),
+        (r#""grow_turn""#, "31", "entr", "0"),
+        (r#""rise""#, "37", "entr", "0"),
+        (r#""rise_out""#, "37", "exit", "0"),
+        (r#""bounce""#, "26", "entr", "0"),
+        (r#""bounce_out""#, "26", "exit", "0"),
+        (r#""spinner""#, "49", "entr", "0"),
+        (r#""expand""#, "55", "entr", "0"),
+        (r#""compress_out""#, "50", "exit", "0"),
+        (r#""fill_color""#, "1", "emph", "2"),
+        (r#""text_color""#, "3", "emph", "2"),
+        (r#""color_pulse""#, "27", "emph", "0"),
+        (r#""darken""#, "24", "emph", "0"),
+        (r#""lighten""#, "30", "emph", "0"),
+        (r#""desaturate""#, "25", "emph", "0"),
+        (r#""complementary""#, "23", "emph", "0"),
+        (r#""bold""#, "15", "emph", "0"),
+        (r#""underline""#, "18", "emph", "0"),
+        (r#""wave""#, "34", "emph", "0"),
     ];
     for (animate, preset, class, subtype) in cases {
         let (slides, warnings) = make(&slide(&boxed("A", animate)));
@@ -450,8 +494,12 @@ fn groups_lines_tables_charts_and_pictures_move_too() {
         );
     }
     assert_eq!(all(t, "presetID").len(), 4);
-    // Only shapes with text of their own are in the build list.
-    assert!(!t.contains("p:bldLst") && !t.contains("grpId"));
+    // Of these only the chart is in the build list.
+    let c = id_of(&slides[0], "C");
+    assert!(t.contains(&format!(
+        r#"<p:bldLst><p:bldGraphic spid="{c}" grpId="0"><p:bldAsOne/></p:bldGraphic></p:bldLst>"#
+    )));
+    assert_eq!(all(t, "grpId").len(), 2);
 }
 
 #[test]
@@ -882,4 +930,247 @@ fn the_limits_of_effects_hold_at_their_edge() {
         &format!(r#"{{"effect": "move", "path": "{path}"}}"#),
     ));
     assert!(check(deck.as_bytes(), &Assets::new(), &limits(5, 100)).is_err());
+}
+
+/// A chart of two series and three categories.
+fn chart(animate: &str) -> String {
+    slide(&format!(
+        r#"{{"type": "chart", "name": "C", "kind": "column", "x": 60, "y": 160, "width": 400, "height": 260,
+            "categories": ["a", "b", "c"], "alt": "Columns", "animate": {animate},
+            "series": [{{"name": "s", "values": [1, 2, 3]}}, {{"name": "t", "values": [3, 2, 1]}}]}}"#
+    ))
+}
+
+#[test]
+fn a_chart_comes_step_by_step() {
+    for (by, build, steps, first) in [
+        ("series", "series", 3, ("0", "-3", "series")),
+        ("category", "category", 4, ("-3", "0", "category")),
+        ("series_point", "seriesEl", 7, ("0", "0", "ptInSeries")),
+        (
+            "category_point",
+            "categoryEl",
+            7,
+            ("0", "0", "ptInCategory"),
+        ),
+    ] {
+        let (slides, warnings) = make(&chart(&format!(r#"{{"effect": "wipe", "by": "{by}"}}"#)));
+        assert!(warnings.is_empty(), "{by}: {warnings:?}");
+        let t = timing(&slides[0]);
+        assert_eq!(all(t, "presetID").len(), steps, "{by}");
+        // Every step waits for a click of its own.
+        assert_eq!(t.matches("clickEffect").count(), steps, "{by}");
+        assert!(
+            t.contains(&format!(r#"<a:bldChart bld="{build}"/>"#)),
+            "{by}"
+        );
+        assert!(t.contains(
+            r#"<p:graphicEl><a:chart seriesIdx="-3" categoryIdx="-3" bldStep="gridLegend"/></p:graphicEl>"#
+        ));
+        let (s, c, step) = first;
+        assert!(
+            t.contains(&format!(
+                r#"<a:chart seriesIdx="{s}" categoryIdx="{c}" bldStep="{step}"/>"#
+            )),
+            "{by}"
+        );
+    }
+    // The second point is the next of the series, or the other series.
+    let order = |by: &str| {
+        let (slides, _) = make(&chart(&format!(r#"{{"effect": "fade", "by": "{by}"}}"#)));
+        let t = timing(&slides[0]);
+        let mut seen: Vec<(String, String)> = all(t, "seriesIdx")
+            .into_iter()
+            .zip(all(t, "categoryIdx"))
+            .map(|(a, b)| (a.to_owned(), b.to_owned()))
+            .collect();
+        seen.dedup();
+        seen[2].clone()
+    };
+    assert_eq!(order("series_point"), ("0".into(), "1".into()));
+    assert_eq!(order("category_point"), ("1".into(), "0".into()));
+
+    // The axes may be there from the start.
+    let (slides, _) = make(&chart(
+        r#"{"effect": "wipe", "by": "series", "axes": false}"#,
+    ));
+    let t = timing(&slides[0]);
+    assert!(!t.contains("gridLegend"));
+    assert!(t.contains(r#"<a:bldChart bld="series" animBg="0"/>"#));
+    assert_eq!(all(t, "presetID").len(), 2);
+
+    // With a whole slide that is built up it does the same.
+    let (slides, warnings) = make(
+        r#"{"kheru": 1, "slides": [{"title": "T", "build": {"effect": "wipe", "by": "series"},
+            "chart": {"kind": "column", "categories": ["a", "b"], "alt": "Columns",
+                "series": [{"name": "s", "values": [1, 2]}, {"name": "t", "values": [2, 1]}]}}]}"#,
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(timing(&slides[0]).contains(r#"bldStep="series""#));
+}
+
+#[test]
+fn text_comes_word_by_word_or_letter_by_letter() {
+    let text = |animate: &str| {
+        let (slides, warnings) = make(&slide(&format!(
+            r#"{{"type": "text", "name": "A", "x": 60, "y": 160, "width": 400, "height": 80,
+                "content": ["One two", "three"], "animate": [{animate}, {{"effect": "spin", "start": "after"}}]}}"#
+        )));
+        assert!(warnings.is_empty(), "{animate}: {warnings:?}");
+        timing(&slides[0]).to_owned()
+    };
+    // Three words: two tenths of half a second more than one.
+    let t = text(r#"{"effect": "fade", "text": "word"}"#);
+    assert!(t.contains(
+        r#"</p:stCondLst><p:iterate type="wd"><p:tmPct val="10000"/></p:iterate><p:childTnLst>"#
+    ));
+    assert!(t.contains(r#"<p:cond delay="600"/>"#), "{t}");
+    // Eleven letters; spaces do not count.
+    let t = text(r#"{"effect": "appear", "text": "letter", "gap": 0.1}"#);
+    assert!(t.contains(r#"<p:iterate type="lt"><p:tmAbs val="100"/></p:iterate>"#));
+    assert!(t.contains(r#"<p:cond delay="1000"/>"#), "{t}");
+    // Without a gap an effect that takes no time has one of its own.
+    let t = text(r#"{"effect": "appear", "text": "letter"}"#);
+    assert!(t.contains(r#"<p:tmAbs val="50"/>"#));
+    // Paragraph by paragraph, each letter by letter.
+    let t = text(r#"{"effect": "fade", "by": "paragraph", "text": "letter"}"#);
+    assert_eq!(t.matches("<p:iterate ").count(), 2);
+    assert_eq!(t.matches("<p:pRg ").count(), 2 * 2);
+}
+
+#[test]
+fn what_is_over_is_hidden_or_dimmed() {
+    let (slides, warnings) = make(&slide(&format!(
+        "{},{},{}",
+        boxed("A", r#"{"effect": "fade", "afterwards": "hide"}"#),
+        boxed("B", r#"{"effect": "fade", "afterwards": "accent3"}"#),
+        boxed("C", r#"{"effect": "fade", "afterwards": "subtle"}"#),
+    )));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let t = timing(&slides[0]);
+    assert_eq!(t.matches("<p:subTnLst>").count(), 3);
+    assert_eq!(t.matches(r#"masterRel="nextClick""#).count(), 3);
+    assert!(t.contains(r#"<p:to><p:strVal val="hidden"/></p:to></p:set></p:subTnLst>"#));
+    assert!(t.contains(r#"<p:to><a:schemeClr val="accent3"/></p:to></p:animClr></p:subTnLst>"#));
+    // PowerPoint knows no see-through colour here: it is worked out.
+    assert!(!t.contains("a:alpha"));
+    assert!(t.contains("<a:srgbClr "));
+}
+
+#[test]
+fn a_click_on_an_element_starts_effects() {
+    let shape = |name: &str, x: u32, more: &str| {
+        format!(
+            r#"{{"type": "shape", "name": "{name}", "content": "x", "x": {x}, "y": 200, "width": 100, "height": 60{more}}}"#
+        )
+    };
+    let json = slide(&format!(
+        "{},{},{}",
+        shape("button", 60, ""),
+        shape(
+            "A",
+            200,
+            r#", "animate": [{"effect": "fade", "on": "button"}, {"effect": "spin", "on": "button", "start": "after"},
+                {"effect": "fade_out", "on": "button"}]"#
+        ),
+        shape("B", 340, r#", "animate": "zoom""#),
+    ));
+    let (slides, warnings) = make(&json);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let t = timing(&slides[0]);
+    let (main, own) = t.split_once("interactiveSeq").expect("a sequence");
+    // The slide itself plays only the zoom.
+    assert_eq!(all(main, "presetID"), ["53"]);
+    assert_eq!(all(own, "presetID"), ["10", "8", "10"]);
+    assert_eq!(own.matches("clickEffect").count(), 2);
+    let button = id_of(&slides[0], "button");
+    let on = format!(
+        r#"<p:cond evt="onClick" delay="0"><p:tgtEl><p:spTgt spid="{button}"/></p:tgtEl></p:cond>"#
+    );
+    assert_eq!(own.matches(&on).count(), 2);
+    let ids: Vec<u32> = all(t, "id").iter().map(|i| i.parse().unwrap()).collect();
+    assert_eq!(ids, (1..=ids.len() as u32).collect::<Vec<_>>());
+
+    // A slide on which only clicks on elements play something.
+    let (slides, _) = make(&slide(&format!(
+        "{},{}",
+        shape("button", 60, ""),
+        shape(
+            "A",
+            200,
+            r#", "animate": {"effect": "fade", "on": "button"}"#
+        )
+    )));
+    assert!(!timing(&slides[0]).contains("mainSeq"));
+
+    // What cannot be clicked on is said.
+    let wrong = |elements: String| problems(&slide(&elements))[0].clone();
+    let p = wrong(format!(
+        "{},{}",
+        shape("button", 60, ""),
+        shape(
+            "A",
+            200,
+            r#", "animate": {"effect": "fade", "on": "buton"}"#
+        )
+    ));
+    assert_eq!(p.path, "/slides/0/elements/1/animate/on");
+    assert_eq!(p.hint.as_deref(), Some("did you mean \"button\"?"));
+    let p = wrong(format!(
+        r#"{{"type": "cards", "name": "cs", "x": 400, "y": 160, "width": 400, "height": 200,
+            "items": [{{"title": "a"}}, {{"title": "b"}}]}},{}"#,
+        shape("A", 60, r#", "animate": {"effect": "fade", "on": "cs"}"#)
+    ));
+    assert!(p.message.contains("several shapes"), "{}", p.message);
+    let p = problems(
+        r#"{"kheru": 1, "slides": [{"title": "T", "bullets": ["a"], "build": {"effect": "fade", "on": "x"}}]}"#,
+    );
+    assert_eq!(p[0].path, "/slides/0/build/on");
+}
+
+#[test]
+fn what_an_effect_cannot_do_is_said() {
+    for (animate, path, words) in [
+        (
+            r#"{"effect": "fade", "color": "accent1"}"#,
+            "/color",
+            "not used",
+        ),
+        (
+            r#"{"effect": "fade", "direction": "in"}"#,
+            "/direction",
+            "not used",
+        ),
+        (
+            r#"{"effect": "fade_out", "afterwards": "hide"}"#,
+            "/afterwards",
+            "not used",
+        ),
+        (r#"{"effect": "fade", "gap": 0.1}"#, "/gap", "as a whole"),
+        (
+            r#"{"effect": "fade", "by": "series"}"#,
+            "/by",
+            "only a chart",
+        ),
+        (
+            r#"{"effect": "fade", "axes": false}"#,
+            "/axes",
+            "step by step",
+        ),
+        (r#""line_color""#, "", "nothing"),
+    ] {
+        let (_, warnings) = make(&slide(&boxed("A", animate)));
+        let at = format!("/slides/0/elements/0/animate{path}");
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.path == at && w.message.contains(words)),
+            "{animate}: {warnings:?}"
+        );
+    }
+    let long = problems(&slide(&boxed(
+        "A",
+        r#"{"effect": "fade", "text": "letter", "gap": 4000}"#,
+    )));
+    assert_eq!(long.len(), 1);
 }

@@ -1408,7 +1408,7 @@ impl Writer<'_> {
             targets.push((next, shape));
             number(std::slice::from_ref(shape), &mut next, &mut Vec::new());
         }
-        crate::motion::write_timing(&mut w, &targets);
+        crate::timeline::write_timing(&mut w, &targets);
         self.pkg.put_xml(&part, CT_SLIDE, w.finish())?;
 
         if let Some(notes) = slide.notes.as_ref().filter(|_| has_notes_master) {

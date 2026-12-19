@@ -7,6 +7,7 @@
 //! that the animation pane shows it under its own name and it can be
 //! changed afterwards.
 
+use kheru_ooxml::color::{Color, SchemeColor};
 use kheru_ooxml::drawing::{Fill, Line};
 use kheru_ooxml::xml::XmlWriter;
 use serde_json::{Value, json};
@@ -14,9 +15,8 @@ use serde_json::{Value, json};
 use crate::curve::{CurvePath, PathItem};
 use crate::decode::{Cx, Decode, Defs, object, words};
 use crate::layout::Builder;
-use crate::media::Play;
 use crate::scene::{PhKind, Shape, ShapeKind};
-use crate::values::OneOrMany;
+use crate::values::{OneOrMany, Paint};
 
 /// The most effects one element has.
 pub const MAX_LIST: usize = 20;
@@ -211,6 +211,42 @@ words! {
         Dissolve = "dissolve",
         /// It is uncovered like by the hand of a clock.
         Wheel = "wheel",
+        /// It is uncovered in strips like those of a blind.
+        Blinds = "blinds",
+        /// It is uncovered in the squares of a chessboard.
+        Checkerboard = "checkerboard",
+        /// It is uncovered in lines here and there.
+        RandomBars = "random_bars",
+        /// It is uncovered in a rectangle.
+        Box = "box",
+        /// It is uncovered in a circle.
+        Circle = "circle",
+        /// It is uncovered in a diamond.
+        Diamond = "diamond",
+        /// It is uncovered in a cross.
+        Plus = "plus",
+        /// It is uncovered like a fan that opens to both sides.
+        Wedge = "wedge",
+        /// It is uncovered in steps from a corner.
+        Strips = "strips",
+        /// It slides out from behind its own edge.
+        Peek = "peek",
+        /// It is drawn out from its middle to its full width.
+        Stretch = "stretch",
+        /// It turns about its standing axis while it fades in.
+        Swivel = "swivel",
+        /// It grows and turns into its place.
+        GrowTurn = "grow_turn",
+        /// It rises from below the slide and settles.
+        Rise = "rise",
+        /// It falls in and bounces.
+        Bounce = "bounce",
+        /// It grows while it turns once around.
+        Spinner = "spinner",
+        /// It becomes wider while it fades in.
+        Expand = "expand",
+        /// It becomes narrower while it fades in.
+        Compress = "compress",
         /// It becomes larger or smaller.
         Grow = "grow",
         /// It turns.
@@ -221,6 +257,28 @@ words! {
         Teeter = "teeter",
         /// It becomes see-through.
         Transparency = "transparency",
+        /// It takes another colour.
+        FillColor = "fill_color",
+        /// Its text takes another colour.
+        TextColor = "text_color",
+        /// Its line takes another colour.
+        LineColor = "line_color",
+        /// It takes another colour for a moment.
+        ColorPulse = "color_pulse",
+        /// Its colours become darker.
+        Darken = "darken",
+        /// Its colours become lighter.
+        Lighten = "lighten",
+        /// Its colours become greyer.
+        Desaturate = "desaturate",
+        /// Its colours change to those across the colour wheel.
+        Complementary = "complementary",
+        /// Its text becomes bold.
+        Bold = "bold",
+        /// Its text is underlined.
+        Underline = "underline",
+        /// A wave runs through it.
+        Wave = "wave",
         /// It moves along a path.
         Move = "move",
         /// It is gone at once.
@@ -239,12 +297,85 @@ words! {
         ZoomOut = "zoom_out",
         /// It leaves in small squares.
         DissolveOut = "dissolve_out",
+        /// It is covered like by the hand of a clock.
+        WheelOut = "wheel_out",
+        /// It is covered in strips like those of a blind.
+        BlindsOut = "blinds_out",
+        /// It is covered in the squares of a chessboard.
+        CheckerboardOut = "checkerboard_out",
+        /// It is covered in lines here and there.
+        RandomBarsOut = "random_bars_out",
+        /// It is covered in a rectangle.
+        BoxOut = "box_out",
+        /// It is covered in a circle.
+        CircleOut = "circle_out",
+        /// It is covered in a diamond.
+        DiamondOut = "diamond_out",
+        /// It is covered in a cross.
+        PlusOut = "plus_out",
+        /// It is covered like by a fan.
+        WedgeOut = "wedge_out",
+        /// It is covered in steps from a corner.
+        StripsOut = "strips_out",
+        /// It slides away behind its own edge.
+        PeekOut = "peek_out",
+        /// It is pressed together to its middle.
+        StretchOut = "stretch_out",
+        /// It turns about its standing axis while it fades out.
+        SwivelOut = "swivel_out",
+        /// It shrinks and turns until it is gone.
+        GrowTurnOut = "grow_turn_out",
+        /// It rises a little and sinks below the slide.
+        RiseOut = "rise_out",
+        /// It bounces and falls away.
+        BounceOut = "bounce_out",
+        /// It shrinks while it turns once around.
+        SpinnerOut = "spinner_out",
+        /// It becomes narrower while it fades out.
+        ExpandOut = "expand_out",
+        /// It becomes wider while it fades out.
+        CompressOut = "compress_out",
     }
 }
 
 impl EffectKind {
+    /// The effect that lets the element come in the way this one lets it
+    /// leave. Every other effect is its own.
+    pub(crate) fn coming(self) -> Self {
+        match self {
+            Self::Disappear => Self::Appear,
+            Self::FadeOut => Self::Fade,
+            Self::FlyOut => Self::FlyIn,
+            Self::FloatOut => Self::FloatIn,
+            Self::WipeOut => Self::Wipe,
+            Self::SplitOut => Self::Split,
+            Self::ZoomOut => Self::Zoom,
+            Self::DissolveOut => Self::Dissolve,
+            Self::WheelOut => Self::Wheel,
+            Self::BlindsOut => Self::Blinds,
+            Self::CheckerboardOut => Self::Checkerboard,
+            Self::RandomBarsOut => Self::RandomBars,
+            Self::BoxOut => Self::Box,
+            Self::CircleOut => Self::Circle,
+            Self::DiamondOut => Self::Diamond,
+            Self::PlusOut => Self::Plus,
+            Self::WedgeOut => Self::Wedge,
+            Self::StripsOut => Self::Strips,
+            Self::PeekOut => Self::Peek,
+            Self::StretchOut => Self::Stretch,
+            Self::SwivelOut => Self::Swivel,
+            Self::GrowTurnOut => Self::GrowTurn,
+            Self::RiseOut => Self::Rise,
+            Self::BounceOut => Self::Bounce,
+            Self::SpinnerOut => Self::Spinner,
+            Self::ExpandOut => Self::Expand,
+            Self::CompressOut => Self::Compress,
+            other => other,
+        }
+    }
+
     /// Whether the element is not seen before the effect.
-    fn enters(self) -> bool {
+    pub(crate) fn enters(self) -> bool {
         matches!(
             self,
             Self::Appear
@@ -256,32 +387,92 @@ impl EffectKind {
                 | Self::Zoom
                 | Self::Dissolve
                 | Self::Wheel
+                | Self::Blinds
+                | Self::Checkerboard
+                | Self::RandomBars
+                | Self::Box
+                | Self::Circle
+                | Self::Diamond
+                | Self::Plus
+                | Self::Wedge
+                | Self::Strips
+                | Self::Peek
+                | Self::Stretch
+                | Self::Swivel
+                | Self::GrowTurn
+                | Self::Rise
+                | Self::Bounce
+                | Self::Spinner
+                | Self::Expand
+                | Self::Compress
         )
     }
 
     /// Whether the element is not seen after the effect.
-    fn leaves(self) -> bool {
-        matches!(
-            self,
-            Self::Disappear
-                | Self::FadeOut
-                | Self::FlyOut
-                | Self::FloatOut
-                | Self::WipeOut
-                | Self::SplitOut
-                | Self::ZoomOut
-                | Self::DissolveOut
-        )
+    pub(crate) fn leaves(self) -> bool {
+        self.coming() != self
     }
 
     /// How long the effect takes when nothing is said, in thousandths of
     /// a second.
     fn usual(self) -> u32 {
-        match self {
-            Self::Appear | Self::Disappear | Self::Transparency => 0,
-            Self::FloatIn | Self::FloatOut | Self::Teeter => 1000,
-            Self::Wheel | Self::Grow | Self::Spin | Self::Move => 2000,
+        match self.coming() {
+            Self::Appear | Self::Transparency | Self::Bold => 0,
+            Self::FloatIn
+            | Self::Teeter
+            | Self::GrowTurn
+            | Self::Rise
+            | Self::Expand
+            | Self::Compress => 1000,
+            Self::Wheel
+            | Self::Wedge
+            | Self::Box
+            | Self::Circle
+            | Self::Diamond
+            | Self::Plus
+            | Self::Swivel
+            | Self::Bounce
+            | Self::Grow
+            | Self::Spin
+            | Self::FillColor
+            | Self::TextColor
+            | Self::LineColor
+            | Self::Move => 2000,
             _ => 500,
+        }
+    }
+
+    /// The colour the effect leads to when nothing is said; `None` for an
+    /// effect that takes none.
+    fn usual_color(self) -> Option<Color> {
+        match self {
+            Self::FillColor | Self::TextColor | Self::LineColor => {
+                Some(Color::scheme(SchemeColor::Accent(2)))
+            }
+            Self::ColorPulse => Some(Color::scheme(SchemeColor::Bg1)),
+            _ => None,
+        }
+    }
+
+    /// Whether the effect does something to this shape.
+    fn suits(self, shape: &Shape) -> bool {
+        let words = shape
+            .text()
+            .is_some_and(|t| t.paras.iter().any(|p| !blank(p)));
+        match self {
+            Self::TextColor | Self::Bold | Self::Underline => words,
+            Self::FillColor => has_back(shape),
+            Self::LineColor => {
+                is_line(shape)
+                    || matches!(&shape.kind, ShapeKind::Text(t)
+                        if t.line.as_ref().is_some_and(|l| *l != Line::none()))
+            }
+            Self::ColorPulse
+            | Self::Darken
+            | Self::Lighten
+            | Self::Desaturate
+            | Self::Complementary => words || has_back(shape) || is_line(shape),
+            _ => true,
         }
     }
 }
@@ -308,6 +499,59 @@ words! {
         Paragraph = "paragraph",
         /// One card, figure, step or person after the other.
         Item = "item",
+        /// A chart one series after the other.
+        Series = "series",
+        /// A chart one category after the other.
+        Category = "category",
+        /// A chart one point after the other, series by series.
+        SeriesPoint = "series_point",
+        /// A chart one point after the other, category by category.
+        CategoryPoint = "category_point",
+    }
+}
+
+impl By {
+    /// Whether this is a way for a chart to come.
+    fn charts(self) -> bool {
+        matches!(
+            self,
+            Self::Series | Self::Category | Self::SeriesPoint | Self::CategoryPoint
+        )
+    }
+}
+
+words! {
+    /// In which pieces text is animated.
+    pub enum Unit {
+        /// All of it at once.
+        Whole = "whole",
+        /// One word after the other.
+        Word = "word",
+        /// One letter after the other.
+        Letter = "letter",
+    }
+}
+
+/// What becomes of an element once its effect is over and the next click
+/// comes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Afterwards {
+    /// It is gone.
+    Hide,
+    /// It takes another colour.
+    Color(Color),
+}
+
+impl Decode for Afterwards {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        if v.as_str().is_some_and(|s| s.trim() == "hide") {
+            return Some(Self::Hide);
+        }
+        Paint::decode(v, cx).map(|p| Self::Color(p.0))
+    }
+    fn schema(defs: &mut Defs) -> Value {
+        let paint = Paint::schema(defs);
+        json!({ "anyOf": [{ "const": "hide" }, paint] })
     }
 }
 
@@ -315,19 +559,21 @@ object! {
     /// One effect, in detail.
     pub struct EffectParts {
         /// What happens. To come: "appear", "fade", "fly_in", "float_in",
-        /// "wipe", "split", "zoom", "dissolve", "wheel". To stand out:
-        /// "grow", "spin", "pulse", "teeter", "transparency". To move:
-        /// "move". To leave: "disappear", "fade_out", "fly_out",
-        /// "float_out", "wipe_out", "split_out", "zoom_out", "dissolve_out".
+        /// "wipe", "split", "zoom", "dissolve", "wheel" and more. To stand
+        /// out: "grow", "spin", "pulse", "teeter", "transparency",
+        /// "text_color" and more. To move: "move". To leave: "disappear",
+        /// "fade_out", "fly_out" and the others that end in "_out".
         pub effect: EffectKind,
-        /// The side the element comes from ("fly_in", "float_in"), or the
-        /// side a "wipe" or "wipe_out" starts at.
+        /// The side the element comes from ("fly_in", "float_in", "peek"),
+        /// or the side a "wipe" or "strips" starts at.
         pub from: Option<Edge>,
-        /// The side the element leaves to ("fly_out", "float_out").
+        /// The side the element leaves to ("fly_out", "float_out", "peek_out").
         pub to: Option<Edge>,
-        /// Whether a "split" lies or stands.
+        /// Whether a "split", "blinds", a "checkerboard" or "random_bars"
+        /// lie or stand.
         pub orientation: Option<Orientation>,
-        /// Whether a "split" runs from the middle ("out") or to it ("in").
+        /// Whether a "split", "box", "circle", "diamond" or "plus" runs from
+        /// the middle ("out") or to it ("in").
         pub direction: Option<InOut>,
         /// How much: the factor of "grow" (1.5 by default), the degrees of
         /// "spin" (360 by default, less than zero turns the other way), or
@@ -336,9 +582,16 @@ object! {
         /// The way of a "move": an outline as a curve has it, in points,
         /// where [0, 0] is the place of the element.
         pub path: Option<CurvePath>,
+        /// The colour a "fill_color", "text_color", "line_color" or
+        /// "color_pulse" leads to.
+        pub color: Option<Paint>,
         /// When the effect starts: with a "click", "with" the effect before
         /// it, or "after" it.
         pub start: Start,
+        /// The name of an element of the slide: the effect starts with a
+        /// click on that element. Effects with the same "on" play one after
+        /// the other, apart from the others of the slide.
+        pub on: Option<String>,
         /// How long the effect waits before it starts, in seconds.
         pub delay: Seconds,
         /// How long the effect takes, in seconds.
@@ -347,8 +600,21 @@ object! {
         pub repeat: Times = Times(1),
         /// Whether the effect runs back to where it began each time.
         pub reverse: bool,
-        /// In how many steps: "whole", "paragraph" or "item".
+        /// In how many steps: "whole", "paragraph" or "item"; a chart also
+        /// by "series", "category", "series_point" or "category_point".
         pub by: Option<By>,
+        /// Whether the axes and the legend of a chart that comes step by
+        /// step come first, with a step of their own. With false they are
+        /// there from the start.
+        pub axes: Option<bool>,
+        /// The pieces text comes in: "whole", "word" or "letter".
+        pub text: Option<Unit>,
+        /// The time between two words or letters, in seconds. By default a
+        /// tenth of the duration.
+        pub gap: Option<Seconds>,
+        /// What becomes of the element with the click after the effect:
+        /// "hide", or the colour it takes.
+        pub afterwards: Option<Afterwards>,
         /// A number that sets the order on the slide: lower plays earlier.
         /// Effects with the same number play in the order of the elements.
         pub order: i32,
@@ -449,6 +715,8 @@ pub struct Effect {
     pub inward: bool,
     /// How much; what that means depends on the kind.
     pub amount: f64,
+    /// The colour it leads to, for an effect that takes one.
+    pub color: Option<Color>,
     /// The way of a move, in the notation of the file.
     pub path: String,
     /// When it starts.
@@ -463,6 +731,20 @@ pub struct Effect {
     pub reverse: bool,
     /// Whether the paragraphs of the shape come one after the other.
     pub paragraphs: bool,
+    /// How a chart comes step by step, and whether its axes are a step.
+    pub chart: Option<(By, bool)>,
+    /// The pieces text comes in.
+    pub unit: Unit,
+    /// The time between two pieces in thousandths of a second; `None` for
+    /// a tenth of the duration.
+    pub gap: Option<u32>,
+    /// What becomes of the shape with the next click.
+    pub afterwards: Option<Afterwards>,
+    /// The name of the element a click on which starts the effect, and the
+    /// place it was written at.
+    pub on: Option<Box<(String, String)>>,
+    /// The mark of that element, once it is found.
+    pub trigger: Option<u32>,
     /// The order the author gave.
     pub order: i32,
     /// The order in which the effects were asked for.
@@ -479,6 +761,7 @@ impl Effect {
             vertical: false,
             inward: false,
             amount: 0.0,
+            color: None,
             path: String::new(),
             start: Start::Click,
             delay: 0,
@@ -486,15 +769,28 @@ impl Effect {
             repeat: 1,
             reverse: false,
             paragraphs: false,
+            chart: None,
+            unit: Unit::Whole,
+            gap: None,
+            afterwards: None,
+            on: None,
+            trigger: None,
             order: 0,
             seq: 0,
         }
     }
 
-    /// How long the effect keeps the slide busy.
-    fn length(&self) -> u64 {
+    /// The time between two words or letters, in thousandths of a second.
+    fn pause(&self) -> u64 {
+        u64::from(self.gap.unwrap_or(self.duration / 10))
+    }
+
+    /// How long the effect keeps the slide busy when it plays on this part
+    /// of the shape.
+    pub(crate) fn length(&self, shape: &Shape, part: Part) -> u64 {
         let once = u64::from(self.duration) * if self.reverse { 2 } else { 1 };
-        u64::from(self.delay) + once * u64::from(self.repeat)
+        let pieces = pieces(shape, part, self.unit).saturating_sub(1) as u64;
+        u64::from(self.delay) + once * u64::from(self.repeat) + pieces * self.pause()
     }
 }
 
@@ -503,7 +799,7 @@ fn millis(seconds: f64) -> u32 {
 }
 
 /// A number of the path of a move: a share of the slide.
-fn share(n: f64) -> String {
+pub(crate) fn share(n: f64) -> String {
     let s = format!("{n:.5}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
     match s {
@@ -683,10 +979,11 @@ impl Builder<'_> {
 
         // The side.
         let (key, other, sides, usual): (&str, &str, &[Edge], Edge) = match kind {
-            K::FlyIn => ("from", "to", &Edge::ALL, Edge::Bottom),
+            K::FlyIn | K::Peek => ("from", "to", &Edge::ALL, Edge::Bottom),
             K::FloatIn => ("from", "to", &[Edge::Top, Edge::Bottom], Edge::Bottom),
             K::Wipe | K::WipeOut => ("from", "to", &Edge::ALL, Edge::Left),
-            K::FlyOut => ("to", "from", &Edge::ALL, Edge::Bottom),
+            K::FlyOut | K::PeekOut => ("to", "from", &Edge::ALL, Edge::Bottom),
+            K::Strips | K::StripsOut => ("from", "to", &[Edge::Left, Edge::Right], Edge::Right),
             K::FloatOut => ("to", "from", &[Edge::Top, Edge::Bottom], Edge::Bottom),
             _ => ("", "", &[], Edge::Left),
         };
@@ -721,17 +1018,25 @@ impl Builder<'_> {
         {
             self.error(
                 &format!("{path}/{key}"),
-                format!("\"{word}\" knows only \"top\" and \"bottom\""),
+                format!(
+                    "\"{word}\" knows only \"{}\" and \"{}\"",
+                    sides[0].as_str(),
+                    sides[1].as_str()
+                ),
                 None,
             );
             sound = false;
         }
-        let split = matches!(kind, K::Split | K::SplitOut);
-        for (name, given) in [
-            ("orientation", e.orientation.is_some()),
-            ("direction", e.direction.is_some()),
+        let split = kind.coming() == K::Split;
+        let lies = matches!(kind.coming(), K::Blinds | K::Checkerboard | K::RandomBars);
+        let opens = matches!(kind.coming(), K::Box | K::Circle | K::Diamond | K::Plus);
+        for (name, given, used) in [
+            ("orientation", e.orientation.is_some(), split || lies),
+            ("direction", e.direction.is_some(), split || opens),
+            ("color", e.color.is_some(), kind.usual_color().is_some()),
+            ("afterwards", e.afterwards.is_some(), !kind.leaves()),
         ] {
-            if given && !split {
+            if given && !used {
                 self.warn(
                     &format!("{path}/{name}"),
                     format!("\"{name}\" is not used by \"{word}\""),
@@ -811,6 +1116,34 @@ impl Builder<'_> {
             ),
             (_, None) => {}
         }
+        // Text in pieces.
+        let unit = e.text.unwrap_or(match kind {
+            K::Wave | K::Underline => Unit::Letter,
+            _ => Unit::Whole,
+        });
+        let mut gap = None;
+        if e.gap.is_some() {
+            match self.seconds(e.gap, 0.0, &format!("{path}/gap")) {
+                Some(_) if unit == Unit::Whole => self.warn(
+                    &format!("{path}/gap"),
+                    "\"gap\" is the time between words or letters; the text comes as a whole",
+                    Some("add \"text\": \"word\" or \"letter\""),
+                ),
+                Some(g) => gap = Some(g),
+                None => sound = false,
+            }
+        }
+        // Without a duration there is no tenth of it.
+        if unit != Unit::Whole && gap.is_none() && duration == 0 {
+            gap = Some(50);
+        }
+        if e.axes.is_some() && !e.by.is_some_and(By::charts) {
+            self.warn(
+                &format!("{path}/axes"),
+                "\"axes\" is only used by a chart that comes step by step",
+                Some("add \"by\": \"series\" or \"category\""),
+            );
+        }
         let once = u64::from(duration) * if reverse { 2 } else { 1 };
         if sound && u64::from(delay) + once * u64::from(repeat) > millis(MAX_SECONDS).into() {
             self.error(
@@ -828,8 +1161,11 @@ impl Builder<'_> {
                 play: false,
                 kind,
                 edge: given.unwrap_or(usual),
-                vertical: e.orientation != Some(Orientation::Horizontal),
-                inward: e.direction == Some(InOut::In),
+                vertical: e.orientation.map_or(split, |o| o == Orientation::Vertical),
+                inward: e.direction.map_or(opens, |d| d == InOut::In),
+                color: kind
+                    .usual_color()
+                    .map(|usual| self.full(e.color.map_or(usual, |p| p.0))),
                 amount,
                 path: way,
                 start: e.start,
@@ -838,11 +1174,33 @@ impl Builder<'_> {
                 repeat,
                 reverse,
                 paragraphs: false,
+                chart: None,
+                unit,
+                gap,
+                afterwards: e.afterwards.filter(|_| !kind.leaves()).map(|a| match a {
+                    Afterwards::Color(c) => Afterwards::Color(self.full(c)),
+                    Afterwards::Hide => Afterwards::Hide,
+                }),
+                on: e
+                    .on
+                    .as_ref()
+                    .map(|n| Box::new((n.trim().to_owned(), format!("{path}/on")))),
+                trigger: None,
                 order: e.order,
                 seq: 0,
             },
             e.by,
         ))
+    }
+
+    /// An effect knows no see-through colours: PowerPoint shows them in
+    /// full. They become what they look like on the background.
+    fn full(&self, color: Color) -> Color {
+        if color.alpha.is_some_and(|a| a < 100_000) {
+            self.over_background(color)
+        } else {
+            color
+        }
     }
 
     /// The way of a move in the notation of the file: shares of the slide,
@@ -927,6 +1285,50 @@ impl Builder<'_> {
             };
             let by = by.unwrap_or_default();
             self.effect_seq += 1;
+            let axes = spec.0.axes.unwrap_or(true);
+            if !which.is_empty() {
+                let some = |f: &dyn Fn(&Shape) -> bool| which.iter().any(|&k| f(&shapes[k]));
+                let word = effect.kind.as_str();
+                let said = if !some(&|s| effect.kind.suits(s)) {
+                    Some((
+                        "effect",
+                        format!("the element has nothing \"{word}\" could change"),
+                    ))
+                } else if effect.unit != Unit::Whole && !some(&|s| has_words(s)) {
+                    spec.0.text.map(|_| {
+                        (
+                            "text",
+                            "the element has no text of its own that could come in pieces"
+                                .to_owned(),
+                        )
+                    })
+                } else if by.charts() && !some(&|s| chart_steps(s, by, false).len() > 1) {
+                    Some((
+                        "by",
+                        if some(&|s| matches!(s.kind, ShapeKind::Chart(..))) {
+                            format!(
+                                "the chart has only one step by \"{}\"; it comes as a whole",
+                                by.as_str()
+                            )
+                        } else {
+                            format!("only a chart comes by \"{}\"", by.as_str())
+                        },
+                    ))
+                } else {
+                    None
+                };
+                if let Some((key, message)) = said {
+                    let at = match spec.0
+                        == (EffectParts {
+                            effect: spec.0.effect,
+                            ..Default::default()
+                        }) {
+                        true => at.clone(),
+                        false => format!("{at}/{key}"),
+                    };
+                    self.warn(&at, message, None);
+                }
+            }
             let steps = steps(shapes, which, by);
             if by == By::Item && steps.len() < 2 && !which.is_empty() {
                 self.warn(
@@ -942,6 +1344,7 @@ impl Builder<'_> {
                     e.seq = self.effect_seq;
                     e.start = follow(effect.start, j == 0, n == 0);
                     e.paragraphs = by == By::Paragraph && has_paragraphs(&shapes[k]);
+                    e.chart = stepwise(&shapes[k], by, axes);
                     split |= e.paragraphs;
                     shapes[k].effects.push(e);
                 }
@@ -980,7 +1383,16 @@ impl Builder<'_> {
         let Some((effect, by)) = self.effect(spec, path) else {
             return;
         };
+        if let Some(on) = &effect.on {
+            self.error(
+                &on.1,
+                "a slide is built up by clicks on the slide, not on an element",
+                Some("give \"animate\" with \"on\" to the elements themselves"),
+            );
+            return;
+        }
         let by = by.unwrap_or(By::Paragraph);
+        let axes = spec.0.axes.unwrap_or(true);
 
         // The order things come in: that of the slide, but a line that
         // means nothing by itself comes with the later of the elements it
@@ -1034,7 +1446,8 @@ impl Builder<'_> {
             self.effect_seq += 1;
             e.seq = self.effect_seq;
             e.start = follow(effect.start, first, !joins);
-            e.paragraphs = by == By::Paragraph && has_paragraphs(&shapes[i]);
+            e.paragraphs = !matches!(by, By::Whole | By::Item) && has_paragraphs(&shapes[i]);
+            e.chart = stepwise(&shapes[i], by, axes);
             // What the slide plays by itself plays once it is there.
             for own in &mut shapes[i].effects {
                 self.effect_seq += 1;
@@ -1084,9 +1497,28 @@ impl Builder<'_> {
         }
         self.look_at_order(shapes);
         self.look_at_clips(shapes);
+        // The words that come one after the other take their time.
+        for shape in shapes.iter() {
+            for e in shape.effects.iter().filter(|e| e.unit != Unit::Whole) {
+                let long = parts(shape, e)
+                    .iter()
+                    .any(|(part, _)| e.length(shape, *part) > millis(MAX_SECONDS).into());
+                if long {
+                    self.error(
+                        &shape.path,
+                        "an effect takes at most an hour, with the time between words or letters",
+                        Some("make \"gap\" shorter"),
+                    );
+                }
+            }
+        }
         // Something that leaves before it came, or comes when it is
         // already there, is most often a slip.
         for shape in shapes.iter() {
+            // What clicks on elements do has no order.
+            if shape.effects.iter().any(|e| e.on.is_some()) {
+                continue;
+            }
             let mut seen = true;
             let mut first = true;
             let mut order: Vec<&Effect> = shape.effects.iter().filter(|e| !e.play).collect();
@@ -1113,11 +1545,91 @@ impl Builder<'_> {
         }
     }
 
+    /// Finds the elements a click on which starts an effect. `composed` are
+    /// the names of elements made of several shapes.
+    pub(crate) fn find_triggers(&mut self, shapes: &mut [Shape], composed: &[String]) {
+        let mut wanted: Vec<(usize, usize)> = Vec::new();
+        for (i, s) in shapes.iter().enumerate() {
+            wanted.extend((0..s.effects.len()).filter_map(|k| {
+                s.effects[k].on.as_ref()?;
+                Some((i, k))
+            }));
+        }
+        if wanted.is_empty() {
+            return;
+        }
+        // The first one of a name counts, as for lines.
+        let mut names: std::collections::BTreeMap<String, usize> = Default::default();
+        for (i, s) in shapes.iter().enumerate() {
+            if s.named && !s.unseen {
+                names.entry(s.name.clone()).or_insert(i);
+            }
+        }
+        // One effect may lie on many shapes; what is wrong is said once.
+        let mut told: std::collections::BTreeSet<String> = Default::default();
+        for (i, k) in wanted {
+            let Some((name, at)) = shapes[i].effects[k].on.as_deref().cloned() else {
+                continue;
+            };
+            let wrong: Option<(String, Option<String>)> = match names.get(&name) {
+                None => {
+                    let near = crate::decode::closest(
+                        &name,
+                        names
+                            .keys()
+                            .map(String::as_str)
+                            .filter(|n| n.len() <= 60)
+                            .take(200),
+                    )
+                    .filter(|_| name.len() <= 60);
+                    Some((
+                        format!("no element that lies on the slide itself is named \"{name}\""),
+                        Some(near.map_or_else(
+                            || "give the element a \"name\" and use it here".to_owned(),
+                            |n| format!("did you mean \"{n}\"?"),
+                        )),
+                    ))
+                }
+                Some(_) if composed.contains(&name) => Some((
+                    format!(
+                        "\"{name}\" is made of several shapes; a click starts an effect only on a single one"
+                    ),
+                    Some("put it into a group, and give the group the name".to_owned()),
+                )),
+                Some(&n) if shapes[n].play().is_some() => Some((
+                    format!("a click on \"{name}\" plays it, and starts no effect"),
+                    None,
+                )),
+                Some(&n) => {
+                    if shapes[n].link.is_some() && told.insert(at.clone()) {
+                        self.warn(
+                            &at,
+                            format!("\"{name}\" is a link; a click follows it"),
+                            Some("start the effect from an element without a link"),
+                        );
+                    }
+                    let mark = *shapes[n].mark.get_or_insert_with(|| {
+                        self.last_mark += 1;
+                        self.last_mark
+                    });
+                    shapes[i].effects[k].trigger = Some(mark);
+                    None
+                }
+            };
+            if let Some((message, hint)) = wrong
+                && told.insert(at.clone())
+            {
+                self.error(&at, message, hint.as_deref());
+            }
+        }
+    }
+
     /// Nothing waits for a clip whose end is not known.
     fn look_at_clips(&mut self, shapes: &[Shape]) {
         let mut played: Vec<(&Effect, &Shape)> = shapes
             .iter()
             .flat_map(|s| s.effects.iter().map(move |e| (e, s)))
+            .filter(|(e, _)| e.on.is_none())
             .collect();
         played.sort_by_key(|(e, _)| (e.order, e.seq));
         let mut endless: Option<&Shape> = None;
@@ -1147,7 +1659,7 @@ impl Builder<'_> {
         let mut written: Vec<(&Effect, &Shape)> = shapes
             .iter()
             .flat_map(|s| s.effects.iter().map(move |e| (e, s)))
-            .filter(|(e, _)| !e.play)
+            .filter(|(e, _)| !e.play && e.on.is_none())
             .collect();
         if written.iter().all(|(e, _)| e.order == 0) {
             return;
@@ -1230,7 +1742,7 @@ fn steps(shapes: &[Shape], which: &[usize], by: By) -> Vec<Vec<usize>> {
 
 /// When a part starts: the first one as the author says, the first of every
 /// further step like it, and the rest of a step together with its first.
-fn follow(start: Start, first_step: bool, first_of_step: bool) -> Start {
+pub(crate) fn follow(start: Start, first_step: bool, first_of_step: bool) -> Start {
     match (first_of_step, first_step, start) {
         (false, ..) => Start::With,
         (true, true, s) => s,
@@ -1259,9 +1771,105 @@ fn has_back(s: &Shape) -> bool {
     }
 }
 
+/// Whether the shape has text of its own that can come in pieces.
+fn has_words(s: &Shape) -> bool {
+    s.text().is_some_and(|t| t.paras.iter().any(|p| !blank(p)))
+}
+
+/// The part of a shape an effect acts on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Part {
+    /// The whole shape.
+    All,
+    /// The shape without its text.
+    Back,
+    /// One paragraph.
+    Para(u32),
+    /// The axes, the legend and the title of a chart.
+    Axes,
+    /// One series of a chart.
+    Series(u32),
+    /// One category of a chart.
+    Category(u32),
+    /// One point of a chart: its series and its category.
+    Point(u32, u32),
+}
+
+/// How many words or letters lie in this part of the shape. Spaces do not
+/// count, as PowerPoint has it.
+pub(crate) fn pieces(shape: &Shape, part: Part, unit: Unit) -> usize {
+    use crate::text::RunKind;
+    let Some(text) = shape.text().filter(|_| unit != Unit::Whole) else {
+        return 1;
+    };
+    let count = |p: &crate::text::Para| {
+        let mut whole = String::new();
+        for r in &p.runs {
+            match r.kind {
+                RunKind::Text => whole.push_str(&r.text),
+                RunKind::Break => whole.push(' '),
+                RunKind::SlideNumber | RunKind::Math(_) => whole.push('0'),
+            }
+        }
+        match unit {
+            Unit::Letter => whole.chars().filter(|c| !c.is_whitespace()).count(),
+            _ => whole.split_whitespace().count(),
+        }
+    };
+    match part {
+        Part::All => text.paras.iter().map(count).sum(),
+        Part::Para(i) => text.paras.get(i as usize).map_or(1, count),
+        _ => 1,
+    }
+}
+
+/// How the shape comes when it is a chart and is to come step by step.
+fn stepwise(shape: &Shape, by: By, axes: bool) -> Option<(By, bool)> {
+    (by.charts() && chart_steps(shape, by, false).len() > 1).then_some((by, axes))
+}
+
+/// The steps a chart comes in.
+fn chart_steps(shape: &Shape, by: By, axes: bool) -> Vec<Part> {
+    let ShapeKind::Chart(chart, _) = &shape.kind else {
+        return Vec::new();
+    };
+    let count: usize = chart.plots.iter().map(|p| p.series.len()).sum();
+    let points = chart
+        .plots
+        .iter()
+        .flat_map(|p| &p.series)
+        .map(|s| s.values.len())
+        .chain([chart.categories.len()])
+        .max()
+        .unwrap_or(0);
+    let (series, points) = (0..count as u32, 0..points as u32);
+    let mut out = Vec::new();
+    if axes {
+        out.push(Part::Axes);
+    }
+    match by {
+        By::Series => out.extend(series.map(Part::Series)),
+        By::Category => out.extend(points.map(Part::Category)),
+        By::SeriesPoint => {
+            out.extend(series.flat_map(|s| points.clone().map(move |p| Part::Point(s, p))));
+        }
+        By::CategoryPoint => {
+            out.extend(points.flat_map(|p| series.clone().map(move |s| Part::Point(s, p))));
+        }
+        By::Whole | By::Paragraph | By::Item => {}
+    }
+    out
+}
+
 /// What an effect acts on one after the other, each with how deep it lies
 /// below the first paragraph of its list item.
-fn parts(shape: &Shape, effect: &Effect) -> Vec<(Part, u8)> {
+pub(crate) fn parts(shape: &Shape, effect: &Effect) -> Vec<(Part, u8)> {
+    if let Some((by, axes)) = effect.chart {
+        return chart_steps(shape, by, axes)
+            .into_iter()
+            .map(|p| (p, 0))
+            .collect();
+    }
     let Some(text) = shape.text().filter(|_| effect.paragraphs) else {
         return vec![(Part::All, 0)];
     };
@@ -1425,877 +2033,4 @@ pub fn write_transition(w: &mut XmlWriter, t: &Shift) {
     w.end();
     w.end();
     w.end();
-}
-
-/// What an effect acts on: a shape, or one paragraph of it.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Target {
-    shape: u32,
-    part: Part,
-}
-
-/// The part of a shape an effect acts on.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Part {
-    /// The whole shape.
-    All,
-    /// The shape without its text.
-    Back,
-    /// One paragraph.
-    Para(u32),
-}
-
-/// One entry of the timeline.
-struct Item<'a> {
-    target: Target,
-    effect: &'a Effect,
-    start: Start,
-    /// The number that ties the entry to the build list, for shapes that
-    /// have one.
-    group: Option<u32>,
-}
-
-/// A start or end value of a property.
-enum Val<'a> {
-    Text(&'a str),
-    Number(f64),
-}
-
-/// Writes the pieces of the timeline and numbers its nodes.
-struct Timeline<'w> {
-    w: &'w mut XmlWriter,
-    next: u32,
-}
-
-impl Timeline<'_> {
-    fn id(&mut self) -> u32 {
-        self.next += 1;
-        self.next
-    }
-
-    fn target(&mut self, t: Target) {
-        self.w.start("p:tgtEl");
-        self.w.start("p:spTgt").attr("spid", t.shape);
-        match t.part {
-            Part::All => {}
-            Part::Back => {
-                self.w.start("p:bg").end();
-            }
-            Part::Para(p) => {
-                self.w.start("p:txEl");
-                self.w.start("p:pRg").attr("st", p).attr("end", p).end();
-                self.w.end();
-            }
-        }
-        self.w.end();
-        self.w.end();
-    }
-
-    fn attr_names(&mut self, names: &[&str]) {
-        self.w.start("p:attrNameLst");
-        for n in names {
-            self.w.text_elem("p:attrName", n);
-        }
-        self.w.end();
-    }
-
-    fn delay(&mut self, ms: u32) {
-        self.w.start("p:stCondLst");
-        self.w.start("p:cond").attr("delay", ms).end();
-        self.w.end();
-    }
-
-    /// Tells a sound or a film what to do.
-    fn call(&mut self, shape: u32, what: &str, millis: u32) {
-        let id = self.id();
-        self.w.start("p:cmd").attr("type", "call").attr("cmd", what);
-        self.w.start("p:cBhvr");
-        self.w
-            .start("p:cTn")
-            .attr("id", id)
-            .attr("dur", millis.max(1))
-            .attr("fill", "hold")
-            .end();
-        self.target(Target {
-            shape,
-            part: Part::All,
-        });
-        self.w.end();
-        self.w.end();
-    }
-
-    /// A moment at which a click on a shape counts.
-    fn on_click(&mut self, list: &str, shape: u32) {
-        self.w.start(list);
-        self.w
-            .start("p:cond")
-            .attr("evt", "onClick")
-            .attr("delay", 0);
-        self.target(Target {
-            shape,
-            part: Part::All,
-        });
-        self.w.end();
-        self.w.end();
-    }
-
-    /// What a click on a sound or a film does: it plays, or it pauses.
-    fn pressed(&mut self, shape: u32, play: &Play) {
-        let id = self.id();
-        self.w
-            .start("p:seq")
-            .attr("concurrent", 1)
-            .attr("nextAc", "seek");
-        self.w
-            .start("p:cTn")
-            .attr("id", id)
-            .attr("restart", "whenNotActive")
-            .attr("fill", "hold")
-            .attr("evtFilter", "cancelBubble")
-            .attr("nodeType", "interactiveSeq");
-        self.on_click("p:stCondLst", shape);
-        self.w
-            .start("p:endSync")
-            .attr("evt", "end")
-            .attr("delay", 0);
-        self.w.start("p:rtn").attr("val", "all").end();
-        self.w.end();
-        for _ in 0..2 {
-            self.w.start("p:childTnLst");
-            let id = self.id();
-            self.w.start("p:par");
-            self.w.start("p:cTn").attr("id", id).attr("fill", "hold");
-            self.delay(0);
-        }
-        self.w.start("p:childTnLst");
-        let id = self.id();
-        self.w.start("p:par");
-        self.w
-            .start("p:cTn")
-            .attr("id", id)
-            .attr("presetID", if play.video { 2 } else { 1 })
-            .attr("presetClass", "mediacall")
-            .attr("presetSubtype", 0)
-            .attr("fill", "hold")
-            .attr("nodeType", "clickEffect");
-        self.delay(0);
-        self.w.start("p:childTnLst");
-        if play.video {
-            self.call(shape, "togglePause", 1);
-        } else {
-            self.call(shape, "playFrom(0.0)", play.millis.unwrap_or(1));
-        }
-        self.w.end();
-        for _ in 0..3 {
-            // The time node, what holds it, and the list it is in.
-            self.w.end();
-            self.w.end();
-            self.w.end();
-        }
-        self.w.end();
-        self.on_click("p:nextCondLst", shape);
-        self.w.end();
-    }
-
-    /// The player of a sound or a film.
-    fn player(&mut self, shape: u32, play: &Play) {
-        self.w.start(if play.video { "p:video" } else { "p:audio" });
-        if play.full_screen {
-            self.w.attr("fullScrn", 1);
-        }
-        self.w.start("p:cMediaNode").attr("vol", play.volume);
-        if play.muted {
-            self.w.attr("mute", 1);
-        }
-        if play.slides > 1 {
-            self.w.attr("numSld", play.slides);
-        }
-        if play.hidden {
-            self.w.attr("showWhenStopped", 0);
-        }
-        let id = self.id();
-        self.w.start("p:cTn").attr("id", id);
-        if play.looped {
-            self.w.attr("repeatCount", "indefinite");
-        }
-        self.w
-            .attr("fill", if play.rewind { "remove" } else { "hold" })
-            .attr("display", 0);
-        self.w.start("p:stCondLst");
-        self.w.start("p:cond").attr("delay", "indefinite").end();
-        self.w.end();
-        if !play.video {
-            self.w.start("p:endCondLst");
-            self.w
-                .start("p:cond")
-                .attr("evt", "onStopAudio")
-                .attr("delay", 0);
-            self.w.start("p:tgtEl");
-            self.w.start("p:sldTgt").end();
-            self.w.end();
-            self.w.end();
-            self.w.end();
-        }
-        self.w.end();
-        self.target(Target {
-            shape,
-            part: Part::All,
-        });
-        self.w.end();
-        self.w.end();
-    }
-
-    /// Sets a property at a moment.
-    fn set(&mut self, t: Target, name: &str, value: &str, at: u32) {
-        let id = self.id();
-        self.w.start("p:set");
-        self.w.start("p:cBhvr");
-        self.w
-            .start("p:cTn")
-            .attr("id", id)
-            .attr("dur", 1)
-            .attr("fill", "hold");
-        self.delay(at);
-        self.w.end();
-        self.target(t);
-        self.attr_names(&[name]);
-        self.w.end();
-        self.w.start("p:to");
-        self.w.start("p:strVal").attr("val", value).end();
-        self.w.end();
-        self.w.end();
-    }
-
-    /// Lets the shape come or go through a filter such as a fade.
-    fn filter(&mut self, t: Target, coming: bool, filter: &str, dur: u32) {
-        let id = self.id();
-        self.w
-            .start("p:animEffect")
-            .attr("transition", if coming { "in" } else { "out" })
-            .attr("filter", filter);
-        self.w.start("p:cBhvr");
-        self.w.start("p:cTn").attr("id", id).attr("dur", dur).end();
-        self.target(t);
-        self.w.end();
-        self.w.end();
-    }
-
-    /// Runs a property from one value to another.
-    #[allow(clippy::too_many_arguments)]
-    fn run(
-        &mut self,
-        t: Target,
-        name: &str,
-        additive: bool,
-        hold: bool,
-        dur: u32,
-        from: Val,
-        to: Val,
-    ) {
-        let id = self.id();
-        self.w
-            .start("p:anim")
-            .attr("calcmode", "lin")
-            .attr("valueType", "num");
-        self.w.start("p:cBhvr");
-        if additive {
-            self.w.attr("additive", "base");
-        }
-        self.w.start("p:cTn").attr("id", id).attr("dur", dur);
-        if hold {
-            self.w.attr("fill", "hold");
-        }
-        self.w.end();
-        self.target(t);
-        self.attr_names(&[name]);
-        self.w.end();
-        self.w.start("p:tavLst");
-        for (tm, v) in [(0, from), (100_000, to)] {
-            self.w.start("p:tav").attr("tm", tm);
-            self.w.start("p:val");
-            match v {
-                Val::Text(s) => self.w.start("p:strVal").attr("val", s).end(),
-                Val::Number(n) => self.w.start("p:fltVal").attr("val", n).end(),
-            };
-            self.w.end();
-            self.w.end();
-        }
-        self.w.end();
-        self.w.end();
-    }
-
-    /// Turns the shape by sixty-thousandths of a degree.
-    fn turn(&mut self, t: Target, by: i64, dur: u32, at: Option<u32>) {
-        let id = self.id();
-        self.w.start("p:animRot").attr("by", by);
-        self.w.start("p:cBhvr");
-        self.w
-            .start("p:cTn")
-            .attr("id", id)
-            .attr("dur", dur)
-            .attr("fill", "hold");
-        if let Some(at) = at {
-            self.delay(at);
-        }
-        self.w.end();
-        self.target(t);
-        self.attr_names(&["r"]);
-        self.w.end();
-        self.w.end();
-    }
-
-    /// Makes the shape larger or smaller by thousandths of a percent.
-    fn scale(&mut self, t: Target, by: u32, dur: u32, back: bool) {
-        let id = self.id();
-        self.w.start("p:animScale");
-        self.w.start("p:cBhvr");
-        self.w.start("p:cTn").attr("id", id).attr("dur", dur);
-        if back {
-            self.w.attr("autoRev", "1");
-        }
-        self.w.attr("fill", "hold").end();
-        self.target(t);
-        self.w.end();
-        self.w.start("p:by").attr("x", by).attr("y", by).end();
-        self.w.end();
-    }
-
-    /// What the effect does, as PowerPoint writes it.
-    fn behaviours(&mut self, t: Target, e: &Effect) {
-        use EffectKind as K;
-        if e.play {
-            return self.call(t.shape, "playFrom(0.0)", e.duration);
-        }
-        let d = e.duration.max(2);
-        let last = d - 1;
-        match e.kind {
-            K::Appear => self.set(t, "style.visibility", "visible", 0),
-            K::Fade => {
-                self.set(t, "style.visibility", "visible", 0);
-                self.filter(t, true, "fade", d);
-            }
-            K::FlyIn => {
-                self.set(t, "style.visibility", "visible", 0);
-                let x = match e.edge {
-                    Edge::Left => "0-#ppt_w/2",
-                    Edge::Right => "1+#ppt_w/2",
-                    _ => "#ppt_x",
-                };
-                let y = match e.edge {
-                    Edge::Top => "0-#ppt_h/2",
-                    Edge::Bottom => "1+#ppt_h/2",
-                    _ => "#ppt_y",
-                };
-                self.run(t, "ppt_x", true, true, d, Val::Text(x), Val::Text("#ppt_x"));
-                self.run(t, "ppt_y", true, true, d, Val::Text(y), Val::Text("#ppt_y"));
-            }
-            K::FloatIn => {
-                self.set(t, "style.visibility", "visible", 0);
-                self.filter(t, true, "fade", d);
-                let y = if e.edge == Edge::Top {
-                    "#ppt_y-.1"
-                } else {
-                    "#ppt_y+.1"
-                };
-                self.run(
-                    t,
-                    "ppt_x",
-                    false,
-                    true,
-                    d,
-                    Val::Text("#ppt_x"),
-                    Val::Text("#ppt_x"),
-                );
-                self.run(
-                    t,
-                    "ppt_y",
-                    false,
-                    true,
-                    d,
-                    Val::Text(y),
-                    Val::Text("#ppt_y"),
-                );
-            }
-            K::Wipe => {
-                self.set(t, "style.visibility", "visible", 0);
-                self.filter(t, true, wipe(e.edge), d);
-            }
-            K::Split => {
-                self.set(t, "style.visibility", "visible", 0);
-                self.filter(t, true, barn(e), d);
-            }
-            K::Zoom => {
-                self.set(t, "style.visibility", "visible", 0);
-                self.run(
-                    t,
-                    "ppt_w",
-                    false,
-                    true,
-                    d,
-                    Val::Number(0.0),
-                    Val::Text("#ppt_w"),
-                );
-                self.run(
-                    t,
-                    "ppt_h",
-                    false,
-                    true,
-                    d,
-                    Val::Number(0.0),
-                    Val::Text("#ppt_h"),
-                );
-                self.filter(t, true, "fade", d);
-            }
-            K::Dissolve => {
-                self.set(t, "style.visibility", "visible", 0);
-                self.filter(t, true, "dissolve", d);
-            }
-            K::Wheel => {
-                self.set(t, "style.visibility", "visible", 0);
-                self.filter(t, true, "wheel(1)", d);
-            }
-            K::Grow => {
-                let by = (e.amount * 100_000.0).round() as u32;
-                self.scale(t, by, d, false);
-            }
-            K::Spin => {
-                let by = (e.amount * 60_000.0).round() as i64;
-                self.turn(t, by, d, None);
-            }
-            K::Pulse => {
-                let id = self.id();
-                self.w
-                    .start("p:animEffect")
-                    .attr("transition", "out")
-                    .attr("filter", "fade");
-                self.w.start("p:cBhvr");
-                self.w
-                    .start("p:cTn")
-                    .attr("id", id)
-                    .attr("dur", d)
-                    .attr("tmFilter", "0, 0; .2, .5; .8, .5; 1, 0")
-                    .end();
-                self.target(t);
-                self.w.end();
-                self.w.end();
-                self.scale(t, 105_000, (d / 2).max(1), true);
-            }
-            K::Teeter => {
-                let u = (d / 10).max(1);
-                self.turn(t, 120_000, u, Some(0));
-                self.turn(t, -240_000, 2 * u, Some(2 * u));
-                self.turn(t, 240_000, 2 * u, Some(4 * u));
-                self.turn(t, -240_000, 2 * u, Some(6 * u));
-                self.turn(t, 120_000, 2 * u, Some(8 * u));
-            }
-            K::Transparency => {
-                let opacity = share(1.0 - e.amount);
-                let id = self.id();
-                self.w.start("p:set");
-                self.w.start("p:cBhvr");
-                self.w
-                    .start("p:cTn")
-                    .attr("id", id)
-                    .attr("dur", "indefinite")
-                    .end();
-                self.target(t);
-                self.attr_names(&["style.opacity"]);
-                self.w.end();
-                self.w.start("p:to");
-                self.w.start("p:strVal").attr("val", &opacity).end();
-                self.w.end();
-                self.w.end();
-                let id = self.id();
-                self.w
-                    .start("p:animEffect")
-                    .attr("filter", "image")
-                    .attr("prLst", format!("opacity: {opacity}"));
-                self.w.start("p:cBhvr").attr("rctx", "IE");
-                self.w
-                    .start("p:cTn")
-                    .attr("id", id)
-                    .attr("dur", "indefinite")
-                    .end();
-                self.target(t);
-                self.w.end();
-                self.w.end();
-            }
-            K::Move => {
-                let id = self.id();
-                self.w
-                    .start("p:animMotion")
-                    .attr("origin", "layout")
-                    .attr("path", &e.path)
-                    .attr("pathEditMode", "relative")
-                    .attr("ptsTypes", "");
-                self.w.start("p:cBhvr");
-                self.w
-                    .start("p:cTn")
-                    .attr("id", id)
-                    .attr("dur", d)
-                    .attr("fill", "hold")
-                    .end();
-                self.target(t);
-                self.attr_names(&["ppt_x", "ppt_y"]);
-                self.w.end();
-                self.w.end();
-            }
-            K::Disappear => self.set(t, "style.visibility", "hidden", 0),
-            K::FadeOut => {
-                self.filter(t, false, "fade", d);
-                self.set(t, "style.visibility", "hidden", last);
-            }
-            K::FlyOut => {
-                let x = match e.edge {
-                    Edge::Left => "0-ppt_w/2",
-                    Edge::Right => "1+ppt_w/2",
-                    _ => "ppt_x",
-                };
-                let y = match e.edge {
-                    Edge::Top => "0-ppt_h/2",
-                    Edge::Bottom => "1+ppt_h/2",
-                    _ => "ppt_y",
-                };
-                self.run(t, "ppt_x", true, false, d, Val::Text("ppt_x"), Val::Text(x));
-                self.run(t, "ppt_y", true, false, d, Val::Text("ppt_y"), Val::Text(y));
-                self.set(t, "style.visibility", "hidden", last);
-            }
-            K::FloatOut => {
-                self.filter(t, false, "fade", d);
-                let y = if e.edge == Edge::Top {
-                    "ppt_y-.1"
-                } else {
-                    "ppt_y+.1"
-                };
-                self.run(
-                    t,
-                    "ppt_x",
-                    false,
-                    false,
-                    d,
-                    Val::Text("ppt_x"),
-                    Val::Text("ppt_x"),
-                );
-                self.run(
-                    t,
-                    "ppt_y",
-                    false,
-                    false,
-                    d,
-                    Val::Text("ppt_y"),
-                    Val::Text(y),
-                );
-                self.set(t, "style.visibility", "hidden", last);
-            }
-            K::WipeOut => {
-                self.filter(t, false, wipe(e.edge), d);
-                self.set(t, "style.visibility", "hidden", last);
-            }
-            K::SplitOut => {
-                self.filter(t, false, barn(e), d);
-                self.set(t, "style.visibility", "hidden", last);
-            }
-            K::ZoomOut => {
-                self.run(
-                    t,
-                    "ppt_w",
-                    false,
-                    false,
-                    d,
-                    Val::Text("ppt_w"),
-                    Val::Number(0.0),
-                );
-                self.run(
-                    t,
-                    "ppt_h",
-                    false,
-                    false,
-                    d,
-                    Val::Text("ppt_h"),
-                    Val::Number(0.0),
-                );
-                self.filter(t, false, "fade", d);
-                self.set(t, "style.visibility", "hidden", last);
-            }
-            K::DissolveOut => {
-                self.filter(t, false, "dissolve", d);
-                self.set(t, "style.visibility", "hidden", last);
-            }
-        }
-    }
-}
-
-fn wipe(edge: Edge) -> &'static str {
-    match edge {
-        Edge::Left => "wipe(left)",
-        Edge::Right => "wipe(right)",
-        Edge::Top => "wipe(up)",
-        Edge::Bottom => "wipe(down)",
-    }
-}
-
-fn barn(e: &Effect) -> &'static str {
-    match (e.inward, e.vertical) {
-        (true, true) => "barn(inVertical)",
-        (true, false) => "barn(inHorizontal)",
-        (false, true) => "barn(outVertical)",
-        (false, false) => "barn(outHorizontal)",
-    }
-}
-
-/// The numbers PowerPoint knows the effect by: its preset, its class and
-/// the variant.
-fn preset(e: &Effect) -> (u32, &'static str, u32) {
-    use EffectKind as K;
-    let side = match e.edge {
-        Edge::Top => 1,
-        Edge::Right => 2,
-        Edge::Bottom => 4,
-        Edge::Left => 8,
-    };
-    let split = match (e.inward, e.vertical) {
-        (true, true) => 21,
-        (true, false) => 26,
-        (false, true) => 37,
-        (false, false) => 42,
-    };
-    let float = if e.edge == Edge::Top { 47 } else { 42 };
-    if e.play {
-        return (1, "mediacall", 0);
-    }
-    match e.kind {
-        K::Appear => (1, "entr", 0),
-        K::Fade => (10, "entr", 0),
-        K::FlyIn => (2, "entr", side),
-        K::FloatIn => (float, "entr", 0),
-        K::Wipe => (22, "entr", side),
-        K::Split => (16, "entr", split),
-        K::Zoom => (53, "entr", 16),
-        K::Dissolve => (9, "entr", 0),
-        K::Wheel => (21, "entr", 1),
-        K::Grow => (6, "emph", 0),
-        K::Spin => (8, "emph", 0),
-        K::Pulse => (26, "emph", 0),
-        K::Teeter => (32, "emph", 0),
-        K::Transparency => (9, "emph", 0),
-        K::Move => (0, "path", 0),
-        K::Disappear => (1, "exit", 0),
-        K::FadeOut => (10, "exit", 0),
-        K::FlyOut => (2, "exit", side),
-        K::FloatOut => (float, "exit", 0),
-        K::WipeOut => (22, "exit", side),
-        K::SplitOut => (16, "exit", split),
-        K::ZoomOut => (53, "exit", 32),
-        K::DissolveOut => (9, "exit", 0),
-    }
-}
-
-/// Writes the timeline of a slide. `shapes` are the shapes that lie
-/// directly on the slide, each with the number it has in the file.
-pub fn write_timing(w: &mut XmlWriter, shapes: &[(u32, &Shape)]) {
-    // What plays, in the order it plays.
-    let mut items: Vec<Item> = Vec::new();
-    // The build list: shape, group, whether by paragraph, and whether the
-    // box takes part.
-    let mut builds: Vec<(u32, u32, bool, bool)> = Vec::new();
-    for &(id, shape) in shapes {
-        let own = matches!(shape.kind, ShapeKind::Text(_));
-        for (g, effect) in shape.effects.iter().enumerate() {
-            let group = own.then_some(g as u32);
-            let parts = parts(shape, effect);
-            let top = parts
-                .iter()
-                .filter(|p| matches!(p.0, Part::Para(_)))
-                .map(|p| p.1)
-                .min()
-                .unwrap_or(0);
-            // The box comes together with its first paragraph.
-            let first_text = usize::from(parts[0].0 == Part::Back);
-            for (n, (part, depth)) in parts.iter().enumerate() {
-                let start = follow(
-                    effect.start,
-                    n == 0,
-                    n == 0 || (n > first_text && *depth <= top),
-                );
-                items.push(Item {
-                    target: Target {
-                        shape: id,
-                        part: *part,
-                    },
-                    effect,
-                    start,
-                    group,
-                });
-            }
-            if let Some(g) = group {
-                builds.push((
-                    id,
-                    g,
-                    effect.paragraphs,
-                    !effect.paragraphs || first_text == 1,
-                ));
-            }
-        }
-    }
-    let players: Vec<(u32, &Play)> = shapes
-        .iter()
-        .filter_map(|(id, s)| s.play().map(|p| (*id, p)))
-        .collect();
-    if items.is_empty() && players.is_empty() {
-        return;
-    }
-    items.sort_by_key(|i| (i.effect.order, i.effect.seq));
-
-    // Clicks, and within a click the moments at which things start.
-    let mut clicks: Vec<Vec<Vec<&Item>>> = Vec::new();
-    for item in &items {
-        match item.start {
-            Start::Click => clicks.push(vec![vec![item]]),
-            Start::After => match clicks.last_mut() {
-                Some(click) => click.push(vec![item]),
-                None => clicks.push(vec![vec![item]]),
-            },
-            Start::With => match clicks.last_mut().and_then(|c| c.last_mut()) {
-                Some(moment) => moment.push(item),
-                None => clicks.push(vec![vec![item]]),
-            },
-        }
-    }
-    let by_itself = items.first().is_some_and(|i| i.start != Start::Click);
-
-    let mut t = Timeline { w, next: 2 };
-    t.w.start("p:timing");
-    t.w.start("p:tnLst");
-    t.w.start("p:par");
-    t.w.start("p:cTn")
-        .attr("id", 1)
-        .attr("dur", "indefinite")
-        .attr("restart", "never")
-        .attr("nodeType", "tmRoot");
-    t.w.start("p:childTnLst");
-    if clicks.is_empty() {
-        // Only what is clicked on plays.
-        t.next = 1;
-    } else {
-        t.w.start("p:seq")
-            .attr("concurrent", 1)
-            .attr("nextAc", "seek");
-        t.w.start("p:cTn")
-            .attr("id", 2)
-            .attr("dur", "indefinite")
-            .attr("nodeType", "mainSeq");
-        t.w.start("p:childTnLst");
-        for (c, click) in clicks.iter().enumerate() {
-            let id = t.id();
-            t.w.start("p:par");
-            t.w.start("p:cTn").attr("id", id).attr("fill", "hold");
-            t.w.start("p:stCondLst");
-            t.w.start("p:cond").attr("delay", "indefinite").end();
-            if c == 0 && by_itself {
-                t.w.start("p:cond").attr("evt", "onBegin").attr("delay", 0);
-                t.w.start("p:tn").attr("val", 2).end();
-                t.w.end();
-            }
-            t.w.end();
-            t.w.start("p:childTnLst");
-            let mut at: u64 = 0;
-            for moment in click {
-                let id = t.id();
-                t.w.start("p:par");
-                t.w.start("p:cTn").attr("id", id).attr("fill", "hold");
-                t.w.start("p:stCondLst");
-                // A thousand effects of an hour each still fit the file's
-                // 32 bits of thousandths of a second.
-                t.w.start("p:cond")
-                    .attr("delay", at.min(u64::from(u32::MAX)))
-                    .end();
-                t.w.end();
-                t.w.start("p:childTnLst");
-                for (n, item) in moment.iter().enumerate() {
-                    let e = item.effect;
-                    let (preset_id, class, subtype) = preset(e);
-                    let id = t.id();
-                    t.w.start("p:par");
-                    t.w.start("p:cTn")
-                        .attr("id", id)
-                        .attr("presetID", preset_id)
-                        .attr("presetClass", class)
-                        .attr("presetSubtype", subtype);
-                    if e.repeat > 1 {
-                        t.w.attr("repeatCount", u64::from(e.repeat) * 1000);
-                    }
-                    if e.kind == EffectKind::Move {
-                        t.w.attr("accel", 50_000).attr("decel", 50_000);
-                    }
-                    if e.reverse {
-                        t.w.attr("autoRev", "1");
-                    }
-                    if e.kind != EffectKind::Transparency {
-                        t.w.attr("fill", "hold");
-                    }
-                    if let Some(g) = item.group {
-                        t.w.attr("grpId", g);
-                    }
-                    t.w.attr(
-                        "nodeType",
-                        match (n, item.start) {
-                            (0, Start::Click) => "clickEffect",
-                            (0, Start::After) => "afterEffect",
-                            _ => "withEffect",
-                        },
-                    );
-                    t.delay(e.delay);
-                    t.w.start("p:childTnLst");
-                    t.behaviours(item.target, e);
-                    t.w.end();
-                    t.w.end();
-                    t.w.end();
-                }
-                t.w.end();
-                t.w.end();
-                t.w.end();
-                at += moment.iter().map(|i| i.effect.length()).max().unwrap_or(0);
-            }
-            t.w.end();
-            t.w.end();
-            t.w.end();
-        }
-        t.w.end(); // p:childTnLst
-        t.w.end(); // p:cTn
-        for (list, evt) in [("p:prevCondLst", "onPrev"), ("p:nextCondLst", "onNext")] {
-            t.w.start(list);
-            t.w.start("p:cond").attr("evt", evt).attr("delay", 0);
-            t.w.start("p:tgtEl");
-            t.w.start("p:sldTgt").end();
-            t.w.end();
-            t.w.end();
-            t.w.end();
-        }
-        t.w.end(); // p:seq
-    }
-    for (shape, play) in players {
-        if play.video || !play.started {
-            t.pressed(shape, play);
-        }
-        t.player(shape, play);
-    }
-    t.w.end(); // p:childTnLst
-    t.w.end(); // p:cTn
-    t.w.end(); // p:par
-    t.w.end(); // p:tnLst
-    if !builds.is_empty() {
-        t.w.start("p:bldLst");
-        for (shape, group, by_paragraph, back) in builds {
-            t.w.start("p:bldP").attr("spid", shape).attr("grpId", group);
-            if by_paragraph {
-                t.w.attr("build", "p");
-            }
-            if back {
-                t.w.attr("animBg", "1");
-            }
-            t.w.end();
-        }
-        t.w.end();
-    }
-    t.w.end();
 }

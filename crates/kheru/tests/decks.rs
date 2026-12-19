@@ -23,7 +23,7 @@ const EXAMPLES: &[(&str, &str, usize)] = &[
         include_str!("../../../examples/drawings.json"),
         4,
     ),
-    ("motion", include_str!("../../../examples/motion.json"), 5),
+    ("motion", include_str!("../../../examples/motion.json"), 9),
     (
         "diagrams",
         include_str!("../../../examples/diagrams.json"),

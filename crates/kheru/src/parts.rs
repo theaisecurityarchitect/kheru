@@ -1953,7 +1953,7 @@ impl Builder<'_> {
     }
 
     /// A see-through colour as it looks on the background of the slides.
-    fn over_background(&self, color: Color) -> Color {
+    pub(crate) fn over_background(&self, color: Color) -> Color {
         let back = self.design.rgb(&Color::scheme(SchemeColor::Bg1));
         let [r, g, b] = self.design.rgb_over(&color, back);
         Color::rgb(r, g, b)

@@ -445,6 +445,503 @@
           }
         }
       ]
+    },
+    {
+      "title": "A chart that comes series by series",
+      "chart": {
+        "kind": "column",
+        "alt": "Sales of two years by quarter: the second year is higher in every quarter",
+        "categories": [
+          "Q1",
+          "Q2",
+          "Q3",
+          "Q4"
+        ],
+        "series": [
+          {
+            "name": "Last year",
+            "values": [
+              12,
+              14,
+              13,
+              17
+            ]
+          },
+          {
+            "name": "This year",
+            "values": [
+              15,
+              18,
+              19,
+              24
+            ]
+          }
+        ],
+        "animate": {
+          "effect": "wipe",
+          "from": "bottom",
+          "by": "series"
+        }
+      }
+    },
+    {
+      "title": "Words, letters, and what comes after",
+      "content": [
+        {
+          "type": "text",
+          "content": [
+            "This sentence comes word by word."
+          ],
+          "animate": {
+            "effect": "fade",
+            "text": "word"
+          }
+        },
+        {
+          "type": "text",
+          "content": [
+            "This one is typed letter by letter."
+          ],
+          "animate": {
+            "effect": "appear",
+            "text": "letter",
+            "gap": 0.06,
+            "start": "after"
+          }
+        },
+        {
+          "type": "text",
+          "content": [
+            {
+              "type": "list",
+              "items": [
+                "Each of these points",
+                "grows pale",
+                "when the next one comes"
+              ]
+            }
+          ],
+          "animate": {
+            "effect": "fade",
+            "by": "paragraph",
+            "afterwards": "muted"
+          }
+        }
+      ]
+    },
+    {
+      "layout": "title_only",
+      "title": "Click on a question",
+      "elements": [
+        {
+          "type": "shape",
+          "name": "question 1",
+          "content": "How long does it take?",
+          "x": 60,
+          "y": 150,
+          "width": 360,
+          "height": 66
+        },
+        {
+          "type": "shape",
+          "content": "Six weeks",
+          "x": 460,
+          "y": 150,
+          "width": 440,
+          "height": 66,
+          "fill": "surface",
+          "animate": {
+            "effect": "peek",
+            "from": "left",
+            "on": "question 1"
+          }
+        },
+        {
+          "type": "shape",
+          "name": "question 2",
+          "content": "What does it cost?",
+          "x": 60,
+          "y": 240,
+          "width": 360,
+          "height": 66
+        },
+        {
+          "type": "shape",
+          "content": "Less than last year",
+          "x": 460,
+          "y": 240,
+          "width": 440,
+          "height": 66,
+          "fill": "surface",
+          "animate": {
+            "effect": "peek",
+            "from": "left",
+            "on": "question 2"
+          }
+        },
+        {
+          "type": "shape",
+          "name": "question 3",
+          "content": "Who does it?",
+          "x": 60,
+          "y": 330,
+          "width": 360,
+          "height": 66
+        },
+        {
+          "type": "shape",
+          "content": "The team you know",
+          "x": 460,
+          "y": 330,
+          "width": 440,
+          "height": 66,
+          "fill": "surface",
+          "animate": {
+            "effect": "peek",
+            "from": "left",
+            "on": "question 3"
+          }
+        }
+      ]
+    },
+    {
+      "layout": "title_only",
+      "title": "More effects, each once",
+      "elements": [
+        {
+          "type": "shape",
+          "content": "blinds",
+          "x": 60,
+          "y": 140,
+          "width": 130,
+          "height": 54,
+          "animate": "blinds"
+        },
+        {
+          "type": "shape",
+          "content": "checkerboard",
+          "x": 200,
+          "y": 140,
+          "width": 130,
+          "height": 54,
+          "animate": {
+            "effect": "checkerboard",
+            "start": "after"
+          }
+        },
+        {
+          "type": "shape",
+          "content": "random bars",
+          "x": 340,
+          "y": 140,
+          "width": 130,
+          "height": 54,
+          "animate": {
+            "effect": "random_bars",
+            "start": "after"
+          }
+        },
+        {
+          "type": "shape",
+          "content": "box",
+          "x": 480,
+          "y": 140,
+          "width": 130,
+          "height": 54,
+          "animate": {
+            "effect": "box",
+            "start": "after"
+          }
+        },
+        {
+          "type": "shape",
+          "content": "circle",
+          "x": 620,
+          "y": 140,
+          "width": 130,
+          "height": 54,
+          "animate": {
+            "effect": "circle",
+            "start": "after"
+          }
+        },
+        {
+          "type": "shape",
+          "content": "diamond",
+          "x": 760,
+          "y": 140,
+          "width": 130,
+          "height": 54,
+          "animate": {
+            "effect": "diamond",
+            "start": "after"
+          }
+        },
+        {
+          "type": "shape",
+          "content": "plus",
+          "x": 60,
+          "y": 208,
+          "width": 130,
+          "height": 54,
+          "animate": {
+            "effect": "plus",
+            "start": "after"
+          }
+        },
+        {
+          "type": "shape",
+          "content": "wedge",
+          "x": 200,
+          "y": 208,
+          "width": 130,
+          "height": 54,
+          "animate": {
+            "effect": "wedge",
+            "start": "after"
+          }
+        },
+        {
+          "type": "shape",
+          "content": "strips",
+          "x": 340,
+          "y": 208,
+          "width": 130,
+          "height": 54,
+          "animate": {
+            "effect": "strips",
+            "start": "after"
+          }
+        },
+        {
+          "type": "shape",
+          "content": "peek",
+          "x": 480,
+          "y": 208,
+          "width": 130,
+          "height": 54,
+          "animate": {
+            "effect": "peek",
+            "start": "after"
+          }
+        },
+        {
+          "type": "shape",
+          "content": "stretch",
+          "x": 620,
+          "y": 208,
+          "width": 130,
+          "height": 54,
+          "animate": {
+            "effect": "stretch",
+            "start": "after"
+          }
+        },
+        {
+          "type": "shape",
+          "content": "swivel",
+          "x": 760,
+          "y": 208,
+          "width": 130,
+          "height": 54,
+          "animate": {
+            "effect": "swivel",
+            "start": "after"
+          }
+        },
+        {
+          "type": "shape",
+          "content": "grow turn",
+          "x": 60,
+          "y": 276,
+          "width": 130,
+          "height": 54,
+          "animate": {
+            "effect": "grow_turn",
+            "start": "after"
+          }
+        },
+        {
+          "type": "shape",
+          "content": "rise",
+          "x": 200,
+          "y": 276,
+          "width": 130,
+          "height": 54,
+          "animate": {
+            "effect": "rise",
+            "start": "after"
+          }
+        },
+        {
+          "type": "shape",
+          "content": "bounce",
+          "x": 340,
+          "y": 276,
+          "width": 130,
+          "height": 54,
+          "animate": {
+            "effect": "bounce",
+            "start": "after"
+          }
+        },
+        {
+          "type": "shape",
+          "content": "spinner",
+          "x": 480,
+          "y": 276,
+          "width": 130,
+          "height": 54,
+          "animate": {
+            "effect": "spinner",
+            "start": "after"
+          }
+        },
+        {
+          "type": "shape",
+          "content": "expand",
+          "x": 620,
+          "y": 276,
+          "width": 130,
+          "height": 54,
+          "animate": {
+            "effect": "expand",
+            "start": "after"
+          }
+        },
+        {
+          "type": "shape",
+          "content": "compress",
+          "x": 760,
+          "y": 276,
+          "width": 130,
+          "height": 54,
+          "animate": {
+            "effect": "compress",
+            "start": "after"
+          }
+        },
+        {
+          "type": "shape",
+          "content": "fill color",
+          "x": 60,
+          "y": 344,
+          "width": 130,
+          "height": 54,
+          "animate": {
+            "effect": "fill_color",
+            "start": "after"
+          }
+        },
+        {
+          "type": "shape",
+          "content": "text color",
+          "x": 200,
+          "y": 344,
+          "width": 130,
+          "height": 54,
+          "animate": {
+            "effect": "text_color",
+            "start": "after"
+          }
+        },
+        {
+          "type": "shape",
+          "content": "color pulse",
+          "x": 340,
+          "y": 344,
+          "width": 130,
+          "height": 54,
+          "animate": {
+            "effect": "color_pulse",
+            "start": "after"
+          }
+        },
+        {
+          "type": "shape",
+          "content": "darken",
+          "x": 480,
+          "y": 344,
+          "width": 130,
+          "height": 54,
+          "animate": {
+            "effect": "darken",
+            "start": "after"
+          }
+        },
+        {
+          "type": "shape",
+          "content": "lighten",
+          "x": 620,
+          "y": 344,
+          "width": 130,
+          "height": 54,
+          "animate": {
+            "effect": "lighten",
+            "start": "after"
+          }
+        },
+        {
+          "type": "shape",
+          "content": "desaturate",
+          "x": 760,
+          "y": 344,
+          "width": 130,
+          "height": 54,
+          "animate": {
+            "effect": "desaturate",
+            "start": "after"
+          }
+        },
+        {
+          "type": "shape",
+          "content": "complementary",
+          "x": 60,
+          "y": 412,
+          "width": 130,
+          "height": 54,
+          "animate": {
+            "effect": "complementary",
+            "start": "after"
+          }
+        },
+        {
+          "type": "shape",
+          "content": "bold",
+          "x": 200,
+          "y": 412,
+          "width": 130,
+          "height": 54,
+          "animate": {
+            "effect": "bold",
+            "start": "after"
+          }
+        },
+        {
+          "type": "shape",
+          "content": "underline",
+          "x": 340,
+          "y": 412,
+          "width": 130,
+          "height": 54,
+          "animate": {
+            "effect": "underline",
+            "start": "after"
+          }
+        },
+        {
+          "type": "shape",
+          "content": "wave",
+          "x": 480,
+          "y": 412,
+          "width": 130,
+          "height": 54,
+          "animate": {
+            "effect": "wave",
+            "start": "after"
+          }
+        }
+      ]
     }
   ],
   "info": {
