@@ -839,10 +839,11 @@ stands after `\\` or has a space behind it. `&` aligns several lines at a sign.
   braces are meant, and a space after a brace of LaTeX that comes right before
   a placeholder: `\frac{ {{a}} }{2}`. A value brings braces of its own, so
   `x^{{n}}` and `\frac{{a}}{{b}}` work as well. It is a number or text, its
-  signs are not notation; within `\text{...}` it is part of that text. A formula that is nothing but one
-  placeholder is taken whole from the data. Hand values over to a component,
-  not a formula with values in it: where signs of the data would become
-  notation that way, it is an error.
+  signs are not notation; within `\text{...}` it is part of that text.
+- A formula that is nothing but one placeholder is taken whole from the data.
+  Hand values over to a component, not a formula with values in it: where
+  signs of the data would become notation that way, also in capital or small
+  letters or through a list or an object, it is an error.
 - A formula that would show nothing is a mistake. Structures stand in each
   other up to 30 deep.
 - PowerPoint draws the formula, so some things are its own choice: the size of

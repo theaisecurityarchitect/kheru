@@ -9,7 +9,7 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use medu_template::{Filler, Insertion, Place, Rules};
 use serde_json::Value;
@@ -274,59 +274,197 @@ impl Reading {
 /// The signs that steer a formula.
 const NOTATION: [char; 10] = ['\\', '{', '}', '^', '_', '&', '%', '$', '#', '~'];
 
-/// How much text is compared at most to find data in formulas, in bytes.
+/// How much text is looked through at most to tell where formulas come from,
+/// in bytes.
 const MAX_COMPARED: usize = 200_000_000;
 
-/// The texts of the data, to tell a formula that comes from the data as a
-/// whole from one that was put together with data before it got here.
-struct Known<'d> {
-    /// Every text with a sign that steers.
-    all: HashSet<&'d str>,
-    /// Those among them that the document does not write itself.
-    foreign: Vec<&'d str>,
+/// What is said about a formula that holds signs of the data.
+const MIXED: &str = "this formula was put together with data before it was handed over, and signs of the data would be read as notation; write the formula where it stands and hand over only the values";
+
+/// The names in an expression, and the words in its texts with them: one too
+/// many does no harm here.
+fn names(expression: &str) -> impl Iterator<Item = &str> {
+    expression
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|w| !w.is_empty())
+}
+
+/// The texts between the placeholders of a text, and the names in these.
+/// Where it is not certain what is a placeholder, there are no texts between.
+fn pieces(text: &str) -> (Vec<String>, Vec<&str>) {
+    let mut between = Vec::new();
+    let mut within = Vec::new();
+    for (i, part) in text.split("{{").enumerate() {
+        match part.split_once("}}") {
+            Some((inner, after)) if i > 0 => {
+                within.extend(names(inner));
+                between.push(after.to_lowercase());
+            }
+            _ if i > 0 => within.extend(names(part)),
+            _ => between.push(part.to_lowercase()),
+        }
+    }
+    let certain = !text.contains("\\{{")
+        && text.matches("{{").count() == text.matches("}}").count()
+        && between.len() == text.matches("{{").count() + 1;
+    if !certain {
+        between.clear();
+    }
+    (between, within)
+}
+
+/// A text the document hands to its components, or calculates.
+struct Handed<'d> {
+    /// The names it takes its values from.
+    from: Vec<&'d str>,
+    /// What the author wrote around the values, in small letters. `None` if
+    /// the text is nothing but one value.
+    around: Option<Vec<String>>,
+}
+
+/// Where formulas come from that a component gets as a whole: straight from
+/// the data, or put together from words of the document and values.
+struct Origins<'d> {
+    doc: &'d Value,
+    /// The texts of the data that have signs that steer, as they are and in
+    /// small letters.
+    data: HashSet<Cow<'d, str>>,
+    handed: Vec<Handed<'d>>,
+    /// Under which names these are handed over.
+    by_name: HashMap<&'d str, Vec<usize>>,
+    /// The names in formulas that are nothing but one placeholder.
+    formulas: Vec<&'d str>,
+    /// Those and all they take their values from, once it is asked for.
+    reached: Option<HashSet<&'d str>>,
     left: usize,
 }
 
-impl<'d> Known<'d> {
+/// What is to be done with a formula.
+#[derive(Debug, PartialEq, Eq)]
+enum Verdict {
+    /// It is notation, and was meant to be.
+    Formula,
+    /// It is a value like any other, such as `19 %`.
+    Value,
+    /// Signs of the data would be read as notation.
+    Mixed,
+    /// There is too much to look through.
+    TooMuch,
+}
+
+impl<'d> Origins<'d> {
     fn of(doc: &'d Value, data: Option<&'d Value>) -> Self {
-        let mut all = HashSet::new();
+        let mut texts = HashSet::new();
         for data in doc.get("data").into_iter().chain(data) {
             each_text(data, &mut |t| {
                 if t.contains(NOTATION) {
-                    all.insert(t);
+                    texts.insert(Cow::Borrowed(t));
+                    let small = t.to_lowercase();
+                    if small != t {
+                        texts.insert(Cow::Owned(small));
+                    }
                 }
             });
         }
-        let mut known = Self {
-            foreign: Vec::new(),
-            all,
+        let mut origins = Self {
+            doc,
+            data: texts,
+            handed: Vec::new(),
+            by_name: HashMap::new(),
+            formulas: Vec::new(),
+            reached: None,
             left: MAX_COMPARED,
         };
-        if known.all.is_empty() {
-            return known;
-        }
-        // Signs the author writes as well mean the same in both.
-        let mut own = String::new();
+        // Not by recursion, as below. With each value: the property it belongs
+        // to, whether it is handed over, and whether it is an expression.
+        let mut walk: Vec<(&Value, &str, bool, bool)> = Vec::new();
         for (key, part) in doc.as_object().into_iter().flatten() {
             if key != "data" {
-                each_text(part, &mut |t| {
-                    if t.contains("{{") && t.contains(NOTATION) {
-                        for (i, piece) in t.split("{{").enumerate() {
-                            let words = match i {
-                                0 => piece,
-                                _ => piece.split_once("}}").map_or("", |(_, after)| after),
-                            };
-                            own.push_str(words);
-                            own.push('\n');
-                        }
-                    }
-                });
+                let calculated = key == "let";
+                walk.push((part, key, calculated, calculated));
             }
         }
-        let mut foreign: Vec<&str> = known.all.iter().copied().collect();
-        foreign.retain(|t| !known.spend(own.len()) || !own.contains(*t));
-        known.foreign = foreign;
-        known
+        while let Some((value, name, given, calculated)) = walk.pop() {
+            match value {
+                Value::String(text) => {
+                    if given {
+                        origins.hand(name, text, calculated);
+                    }
+                    if matches!(name, "tex" | "equation") && text.trim_start().starts_with("{{") {
+                        origins.formulas.extend(pieces(text).1);
+                    }
+                }
+                Value::Array(items) => {
+                    walk.extend(items.iter().map(|v| (v, name, given, calculated)));
+                }
+                Value::Object(map) => {
+                    // The name of what is gone through one by one.
+                    if let Some(Value::String(list)) = map.get("in") {
+                        let name = map.get("as").and_then(Value::as_str).unwrap_or("item");
+                        origins.hand(name, list, true);
+                    }
+                    for (key, v) in map {
+                        let calculated = calculated || key == "let";
+                        let given =
+                            given || calculated || matches!(key.as_str(), "with" | "params");
+                        walk.push((v, key, given, calculated));
+                    }
+                }
+                _ => {}
+            }
+        }
+        origins
+    }
+
+    /// Remembers a text under the name it has.
+    fn hand(&mut self, name: &'d str, text: &'d str, calculated: bool) {
+        let handed = if calculated {
+            Handed {
+                from: names(text).collect(),
+                around: None,
+            }
+        } else if text.contains("{{") {
+            let (around, from) = pieces(text);
+            let alone = around.len() == 2 && around.iter().all(String::is_empty);
+            Handed {
+                from,
+                around: (!alone).then_some(around),
+            }
+        } else {
+            return;
+        };
+        // Whoever takes a text out of an object or a list names the property
+        // it belongs to, however deep that lies.
+        self.by_name
+            .entry(name)
+            .or_default()
+            .push(self.handed.len());
+        self.handed.push(handed);
+    }
+
+    /// The names that a formula which is nothing but one placeholder may take
+    /// its text from.
+    fn reached(&mut self) -> &HashSet<&'d str> {
+        if self.reached.is_none() {
+            let mut names = HashSet::new();
+            let mut to_do = self.formulas.clone();
+            while let Some(name) = to_do.pop() {
+                if names.insert(name) {
+                    for i in self.by_name.get(name).into_iter().flatten() {
+                        to_do.extend(&self.handed[*i].from);
+                    }
+                }
+            }
+            self.reached = Some(names);
+        }
+        self.reached.get_or_insert_default()
+    }
+
+    /// Whether a text that is put together from words and values within an
+    /// object ends up as a formula: nobody asks again when it gets there.
+    fn becomes_formula(&mut self, path: &[String]) -> bool {
+        let name = path.iter().rfind(|p| !is_control(p));
+        name.is_some_and(|n| self.reached().contains(n.as_str()))
     }
 
     fn spend(&mut self, bytes: usize) -> bool {
@@ -335,14 +473,107 @@ impl<'d> Known<'d> {
         enough
     }
 
-    /// Whether a formula was put together with signs from the data.
-    fn mixes(&mut self, formula: &str) -> bool {
-        if !formula.contains(NOTATION) || self.all.contains(formula) || self.foreign.is_empty() {
-            return false;
+    /// What the document says at a place, and how many steps lead there. The
+    /// others lie inside of something that was handed over.
+    fn written(&self, path: &[String]) -> (&'d str, usize) {
+        let mut value = self.doc;
+        let mut steps = 0;
+        for step in path {
+            let next = match value {
+                Value::Object(map) => map.get(step),
+                Value::Array(items) => step.parse().ok().and_then(|n: usize| items.get(n)),
+                _ => None,
+            };
+            let Some(next) = next else { break };
+            value = next;
+            steps += 1;
         }
-        let cost = formula.len().saturating_mul(self.foreign.len());
-        !self.spend(cost) || self.foreign.iter().any(|t| formula.contains(t))
+        (value.as_str().unwrap_or_default(), steps)
     }
+
+    /// Judges a formula that stands at this place as a whole.
+    fn judge(&mut self, formula: &str, path: &[String]) -> Verdict {
+        if !formula.contains(NOTATION) {
+            return Verdict::Formula;
+        }
+        let formula = formula.to_lowercase();
+        // All texts whose values may have come here.
+        let (written, steps) = self.written(path);
+        let mut to_do: Vec<&str> = pieces(written).1;
+        to_do.extend(path[steps..].iter().map(String::as_str));
+        let mut seen_names: HashSet<&str> = HashSet::new();
+        let mut seen = HashSet::new();
+        let mut put_together = false;
+        while let Some(name) = to_do.pop() {
+            if !seen_names.insert(name) {
+                continue;
+            }
+            let indexes = self.by_name.get(name).cloned().unwrap_or_default();
+            if !self.spend(32 * (indexes.len() + 1)) {
+                return Verdict::TooMuch;
+            }
+            for i in indexes {
+                if !seen.insert(i) {
+                    continue;
+                }
+                to_do.extend(self.handed[i].from.iter().copied());
+                let length = self.handed[i].around.as_ref().map_or(0, |a| {
+                    a.iter().map(String::len).sum::<usize>() + formula.len()
+                });
+                if !self.spend(length) {
+                    return Verdict::TooMuch;
+                }
+                if let Some(around) = &self.handed[i].around
+                    && fits(&formula, around)
+                {
+                    if NOTATION.iter().any(|sign| {
+                        let own: usize = around.iter().map(|t| t.matches(*sign).count()).sum();
+                        formula.matches(*sign).count() > own
+                    }) {
+                        return Verdict::Mixed;
+                    }
+                    put_together = true;
+                }
+            }
+        }
+        if put_together || self.data.contains(formula.as_str()) {
+            return Verdict::Formula;
+        }
+        // What is left was calculated where it stands: a share in percent, an
+        // amount of money, a list in one text.
+        if formula
+            .chars()
+            .all(|c| !NOTATION.contains(&c) || matches!(c, '%' | '$'))
+        {
+            return Verdict::Value;
+        }
+        // Or the author wrote it into the expression itself.
+        if written.to_lowercase().contains(&formula) {
+            return Verdict::Formula;
+        }
+        Verdict::Mixed
+    }
+}
+
+/// Whether a text may be these pieces with something between each two. No
+/// pieces at all fit everything.
+fn fits(text: &str, pieces: &[String]) -> bool {
+    let Some((first, others)) = pieces.split_first() else {
+        return true;
+    };
+    let Some(mut rest) = text.strip_prefix(first.as_str()) else {
+        return false;
+    };
+    let Some((last, middle)) = others.split_last() else {
+        return rest.is_empty();
+    };
+    for piece in middle {
+        match rest.split_once(piece.as_str()) {
+            Some((_, after)) => rest = after,
+            None => return false,
+        }
+    }
+    rest.ends_with(last.as_str())
 }
 
 /// Goes through all texts of a value.
@@ -383,7 +614,7 @@ pub fn expand(
     limits: &FillLimits,
 ) -> Result<(Value, Filler), Vec<Problem>> {
     let reading = RefCell::new(Reading::default());
-    let known = RefCell::new(None);
+    let origins = RefCell::new(None);
     let put = asked(|at| {
         let place = Place {
             key: at.key,
@@ -391,19 +622,35 @@ pub fn expand(
             kind: at.kind,
         };
         if !is_formula(&place) {
+            let handed = || at.path.iter().any(|p| p == "with" || p == "params");
+            if !at.own && !at.whole && at.text.contains(NOTATION) && handed() {
+                let mut origins = origins.borrow_mut();
+                let origins = origins.get_or_insert_with(|| Origins::of(doc, data));
+                if origins.becomes_formula(at.path) {
+                    return Err(MIXED.into());
+                }
+            }
             return Ok(Cow::Borrowed(at.text));
         }
         if at.whole {
             // A formula that comes from the data as a whole is read as one.
             // Values in one that was put together earlier would be read as
             // notation too, and nobody can tell them apart any more.
-            let mut known = known.borrow_mut();
-            let known = known.get_or_insert_with(|| Known::of(doc, data));
-            if !at.own && known.mixes(at.text) {
-                return Err(
-                    "this formula was put together with data before it was handed over, and signs of the data would be read as notation; write the formula where it stands and hand over only the values"
-                        .into(),
-                );
+            if at.own {
+                return Ok(Cow::Borrowed(at.text));
+            }
+            let mut origins = origins.borrow_mut();
+            let origins = origins.get_or_insert_with(|| Origins::of(doc, data));
+            match origins.judge(at.text, at.path) {
+                Verdict::Formula => {}
+                Verdict::Value => return as_tex(at.text, &TexPlace::default()).map(Cow::Owned),
+                Verdict::Mixed => return Err(MIXED.into()),
+                Verdict::TooMuch => {
+                    return Err(
+                        "the document hands over too many texts to tell which of them are formulas; write the formulas where they stand and hand over only the values"
+                            .into(),
+                    );
+                }
             }
             return Ok(Cow::Borrowed(at.text));
         }

@@ -738,3 +738,100 @@ fn a_formula_put_together_before_it_is_handed_over_is_refused() {
     }
     assert_eq!(with(json!("y {{v}}"), "x {{n}}"), Ok(false));
 }
+
+/// The first slide, or the first problem, of a document with this formula as
+/// a whole in a component, which is given these values.
+fn handed(tex: &str, with: &Value, data: &Value) -> Result<String, String> {
+    let doc = json!({"kheru": 1, "data": data,
+        "components": {"c": {"params": {"f": null}, "content": [{"title": "T", "equation": {"tex": tex}}]}},
+        "slides": [{"type": "use", "component": "c", "with": with}]});
+    kheru::render(
+        doc.to_string().as_bytes(),
+        &kheru::Assets::new(),
+        &kheru::Limits::default(),
+    )
+    .map(|out| text(&sound(&out.pptx), "/ppt/slides/slide1.xml"))
+    .map_err(|f| f.problems[0].message.clone())
+}
+
+#[test]
+fn data_does_not_become_notation_by_a_detour() {
+    let refused = |tex: &str, given: Value, data: Value| {
+        let problem = handed(tex, &given, &data)
+            .map(|_| format!("{tex} {given}"))
+            .unwrap_err();
+        assert!(
+            problem.contains("put together"),
+            "{given} {data}: {problem}"
+        );
+    };
+    // Changed on the way, before it is put in or afterwards.
+    let f = |t: &str| json!({ "f": t });
+    refused("{{f}}", f("x {{a | lower}}"), json!({"a": "\\FRAC{1}{2}"}));
+    refused("{{f | lower}}", f("x {{a}}"), json!({"a": "\\FRAC{1}{2}"}));
+    refused("{{f}}", f("x {{a | upper}}"), json!({"a": "y^{abc}"}));
+    refused(
+        "{{join(f, ' ') | lower}}",
+        f("{{a}}"),
+        json!({"a": ["\\FRAC{1}{2}", "x"]}),
+    );
+    // The whole formula lies somewhere else in the data.
+    refused(
+        "{{f}}",
+        f("y {{a}}"),
+        json!({"a": "\\frac{1}{2}", "b": "y \\frac{1}{2}"}),
+    );
+    // Signs the author uses as well.
+    refused("{{f}}", f("x^2 + y{{a}}3"), json!({"a": "^"}));
+    // Through lists and objects, and under other names.
+    refused(
+        "{{f.g}}",
+        json!({"f": {"g": "y {{a}}"}}),
+        json!({"a": "\\frac{1}{2}", "b": "y \\frac{1}{2}"}),
+    );
+}
+
+#[test]
+fn formulas_and_values_that_are_meant_stay() {
+    let good = |tex: &str, f: Value, data: Value| {
+        handed(tex, &json!({ "f": f }), &data).unwrap_or_else(|p| panic!("{f} {data}: {p}"))
+    };
+    let whole = json!({"a": "x \\frac{1}{2}", "n": 12, "s": "abc"});
+    assert!(good("{{f}}", json!("{{a}}"), whole.clone()).contains("<m:f>"));
+    assert!(good("{{f.g}}", json!({"g": "{{a}}"}), whole.clone()).contains("<m:f>"));
+    // Values without signs in a formula of the author.
+    assert!(good("{{f}}", json!("\\frac{ {{n}} }{2}"), whole.clone()).contains("<m:f>"));
+    assert!(good("{{f}}", json!("\\frac{ {{s}} }{2}"), whole.clone()).contains("<m:f>"));
+    assert!(
+        good(
+            "{{f | default:'\\frac{1}{2}'}}",
+            json!("{{none | default:''}}"),
+            json!({"none": ""})
+        )
+        .contains("frac")
+    );
+    // Another text with a gap in it, of which this is none.
+    let doc = json!({"kheru": 1, "data": {"rows": [{"tex": "\\frac{1}{2} + 3", "first": "A", "last": "B"}]},
+        "components": {"c": {"params": {"f": null, "name": null},
+            "content": [{"title": "{{name}}", "equation": {"tex": "{{f}}"}}]}},
+        "slides": [{"type": "each", "in": "rows", "as": "r", "content": [
+            {"type": "use", "component": "c", "with": {"f": "{{r.tex}}", "name": "{{r.first}} {{r.last}}"}}]}]});
+    assert!(make(&doc).1.contains("<m:f>"));
+    // A value with a sign that is no notation.
+    let percent = good("{{f | percent}}", json!("{{n}}"), json!({"n": 0.19}));
+    assert!(percent.contains("19") && percent.contains('%'), "{percent}");
+}
+
+#[test]
+fn much_data_does_not_make_a_good_formula_bad() {
+    let many: Vec<String> = (0..20_000)
+        .map(|i| format!("{i} % of all of them"))
+        .collect();
+    let slides: Vec<Value> = (0..130)
+        .map(|_| json!({"type": "use", "component": "c", "with": {"f": "x^{{n}} + 1"}}))
+        .collect();
+    let (_, slide) = make(&json!({"kheru": 1, "data": {"n": 5, "many": many},
+        "components": {"c": {"params": {"f": null}, "content": [{"title": "T", "equation": {"tex": "{{f}}"}}]}},
+        "slides": slides}));
+    assert!(slide.contains("<m:sSup>"), "{slide}");
+}
