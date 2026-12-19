@@ -149,6 +149,24 @@ pub fn number_text(value: f64, format: &str, lang: &str) -> String {
     number::show(value, format, number::Signs::of(lang))
 }
 
+/// Whether a label of that size has room within a slice of a pie: somewhere
+/// between its middle and its edge. The slice has its middle at the angle
+/// `mid` and is `swing` wide, both in degrees; angles run with the clock from
+/// the right.
+pub fn slice_holds(full: f64, mid: f64, swing: f64, wide: f64, tall: f64) -> bool {
+    let (sin, cos) = mid.to_radians().sin_cos();
+    (7..=19).rev().any(|n| {
+        let r = full * f64::from(n) * 0.05;
+        [(-0.5, -0.5), (0.5, -0.5), (-0.5, 0.5), (0.5, 0.5)]
+            .iter()
+            .all(|(a, b)| {
+                let (x, y) = (r * cos + a * wide, r * sin + b * tall);
+                let off = (y.atan2(x).to_degrees() - mid).rem_euclid(360.0);
+                x.hypot(y) <= full && (swing >= 360.0 || off.min(360.0 - off) <= swing / 2.0)
+            })
+    })
+}
+
 /// The most pixels of a sheet.
 const MAX_SHEET: usize = 180_000_000;
 

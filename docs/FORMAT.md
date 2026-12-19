@@ -641,7 +641,7 @@ describes the picture for people who cannot see it; `""` marks a picture that is
 `contain` (all of the picture, the default), `cover` (fills the frame, cut
 at the sides) or `stretch`. `mask` is `none`, `rounded` or `circle`;
 `opacity` goes from 0 to 1; `stroke` draws a border. What cameras note besides
-in a JPEG, a PNG or a film, such as where and when it was taken, is left out.
+in a JPEG, a PNG or a film, such as where and when it was taken and with what, is left out.
 
 An SVG stays a drawing in the file, sharp at any size. Programs that cannot
 show SVG, such as PowerPoint before 2016, need a bitmap beside it. Kheru
@@ -1292,6 +1292,21 @@ Where something is not drawn as it would be, a line says so: `note: slide
 not count it.
 
 A program that uses Kheru as a library calls the crate `kheru-view`.
+
+### In LibreOffice
+
+The files open in LibreOffice and look as in PowerPoint, with these
+differences, seen in version 26.8:
+
+- A formula is shown as plain text, or as its `alt` if it has one. This is
+  so for files PowerPoint saved itself.
+- Shadows on the inside, reflections and the softness of some edges are not
+  drawn.
+- A font that is not installed is replaced by another one. `Consolas`, the
+  font of code, comes with Microsoft Office; where it is missing the letters
+  of code may not be equally wide.
+- In a PDF it writes, the last letter of a small heading in spaced capitals,
+  as above a quotation, can be cut off.
 
 ## Accessibility
 

@@ -393,44 +393,213 @@ fn wave(data: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Takes the notes out of a film or sound in an MP4 or QuickTime file. The
-/// places they had become free space, so that nothing moves.
+/// Takes the notes out of a film or sound in an MP4 or QuickTime file: the
+/// places they had become free space, so that nothing moves, and the times
+/// and names in the parts that have to stay are emptied. Tracks of notes,
+/// such as the way a camera went, go with all they hold.
+///
+/// What a program wrote into the pictures or the sound itself is not found.
 pub fn clear_film(data: &mut [u8]) {
-    // The kinds of boxes that hold others, and how deep they are looked at.
-    let mut todo = vec![(0, data.len(), true)];
-    let mut left = 10_000usize;
-    while let Some((mut at, end, top)) = todo.pop() {
-        while let Some(head) = data.get(at..).filter(|_| at < end).and_then(|d| d.get(..8)) {
-            if left == 0 {
-                return;
+    // Tracks of a film in fragments are needed by the parts that follow.
+    let whole = boxes(data, 0, data.len()).all(|b| &b.kind != b"moof");
+    let mut at = 0;
+    while let Some(b) = next_box(data, at, data.len()) {
+        match &b.kind {
+            b"moov" | b"moof" => clear_within(data, &b, whole),
+            b"ftyp" | b"styp" | b"mdat" | b"sidx" | b"ssix" | b"mfra" | b"wide" => {}
+            _ => b.free(data),
+        }
+        at = b.end;
+    }
+}
+
+/// A box of a film: what it is, where it begins, its content and its end.
+struct Part {
+    kind: [u8; 4],
+    at: usize,
+    start: usize,
+    end: usize,
+}
+
+impl Part {
+    fn free(&self, data: &mut [u8]) {
+        data[self.at + 4..self.at + 8].copy_from_slice(b"free");
+        data[self.start..self.end].fill(0);
+    }
+
+    /// Empties a part of the content, as far as there is one.
+    fn empty(&self, data: &mut [u8], from: usize, to: usize) {
+        let to = self.start.saturating_add(to).min(self.end);
+        if let Some(part) = data.get_mut(self.start.saturating_add(from)..to) {
+            part.fill(0);
+        }
+    }
+}
+
+/// The box at a place. Each is eight bytes or more, so going through them
+/// takes no longer than the file is large.
+fn next_box(data: &[u8], at: usize, end: usize) -> Option<Part> {
+    let head = data.get(at..end)?.get(..8)?;
+    let (start, long) = match number(head, 0)? {
+        0 => (8, end - at),
+        1 => {
+            let long = data.get(at + 8..end)?.get(..8)?.try_into().ok()?;
+            let long = usize::try_from(u64::from_be_bytes(long));
+            (16, long.unwrap_or(usize::MAX))
+        }
+        n => (8, n as usize),
+    };
+    let next = at.checked_add(long)?;
+    (long >= start && next <= end).then(|| Part {
+        kind: [head[4], head[5], head[6], head[7]],
+        at,
+        start: at + start,
+        end: next,
+    })
+}
+
+fn boxes(data: &[u8], from: usize, end: usize) -> impl Iterator<Item = Part> {
+    let mut at = from;
+    std::iter::from_fn(move || {
+        let b = next_box(data, at, end)?;
+        at = b.end;
+        Some(b)
+    })
+}
+
+fn number(data: &[u8], at: usize) -> Option<u32> {
+    let four = data.get(at..at.checked_add(4)?)?;
+    Some(u32::from_be_bytes(four.try_into().ok()?))
+}
+
+/// The first box that is reached by a chain of kinds.
+fn found(data: &[u8], outer: &Part, way: &[&[u8; 4]]) -> Option<Part> {
+    let (first, rest) = way.split_first()?;
+    let b = boxes(data, outer.start, outer.end).find(|b| b.kind == **first)?;
+    if rest.is_empty() {
+        Some(b)
+    } else {
+        found(data, &b, rest)
+    }
+}
+
+/// What a track is about, such as `vide` or `soun`.
+fn handler(data: &[u8], media: &Part) -> Option<[u8; 4]> {
+    let b = found(data, media, &[b"hdlr"])?;
+    data[b.start..b.end].get(8..12)?.try_into().ok()
+}
+
+fn clear_within(data: &mut [u8], outer: &Part, whole: bool) {
+    let mut at = outer.start;
+    // Names are told from sounds only by what the track is about.
+    let seen = &outer.kind == b"mdia" && handler(data, outer) == Some(*b"vide");
+    while let Some(b) = next_box(data, at, outer.end) {
+        at = b.end;
+        match &b.kind {
+            b"udta" | b"meta" | b"uuid" | b"free" | b"skip" => b.free(data),
+            b"trak" if whole && is_noted(data, &b) => {
+                clear_samples(data, &b);
+                b.free(data);
             }
-            left -= 1;
-            let kind: [u8; 4] = [head[4], head[5], head[6], head[7]];
-            let (start, long) = match u32::from_be_bytes([head[0], head[1], head[2], head[3]]) {
-                0 => (8, end - at),
-                1 => {
-                    let Some(long) = data.get(at + 8..at + 16).and_then(|l| l.try_into().ok())
-                    else {
-                        break;
-                    };
-                    let long = u64::from_be_bytes(long);
-                    (16, usize::try_from(long).unwrap_or(usize::MAX))
-                }
-                n => (8, n as usize),
-            };
-            let Some(next) = at.checked_add(long).filter(|n| long >= start && *n <= end) else {
-                break;
-            };
-            match &kind {
-                b"udta" | b"meta" | b"uuid" => {
-                    data[at + 4..at + 8].copy_from_slice(b"free");
-                    data[at + start..next].fill(0);
-                }
-                b"moov" if top => todo.push((at + start, next, false)),
-                b"trak" if !top => todo.push((at + start, next, false)),
-                _ => {}
+            b"trak" | b"traf" | b"mdia" => clear_within(data, &b, whole),
+            b"minf" | b"stbl" => clear_within(data, &b, whole),
+            // When it was made and last changed, in 32 or in 64 bits.
+            b"mvhd" | b"tkhd" | b"mdhd" => {
+                let long = data[b.start..b.end].first() == Some(&1);
+                b.empty(data, 4, if long { 20 } else { 12 });
             }
-            at = next;
+            b"hdlr" => b.empty(data, 24, usize::MAX),
+            _ => {}
+        }
+    }
+    if seen && let Some(b) = found(data, outer, &[b"minf", b"stbl", b"stsd"]) {
+        // The maker and the name of the program, of each way of coding.
+        let mut at = b.start.saturating_add(8);
+        while let Some(way) = next_box(data, at, b.end) {
+            way.empty(data, 12, 16);
+            way.empty(data, 42, 74);
+            at = way.end;
+        }
+    }
+}
+
+/// Whether a track holds notes, not something that is seen or heard.
+fn is_noted(data: &[u8], track: &Part) -> bool {
+    let media = found(data, track, &[b"mdia"]);
+    let kind = media.and_then(|m| handler(data, &m));
+    kind.is_some_and(|k| matches!(&k, b"meta" | b"camm" | b"data"))
+}
+
+/// Empties all that a track holds, wherever it lies in the file.
+fn clear_samples(data: &mut [u8], track: &Part) {
+    let Some(table) = found(data, track, &[b"mdia", b"minf", b"stbl"]) else {
+        return;
+    };
+    let list = |kind: &[u8; 4]| found(data, &table, &[kind]).map(|b| data[b.start..b.end].to_vec());
+    let Some(sizes) = list(b"stsz").map(|t| (t, 32)).or_else(|| {
+        let t = list(b"stz2")?;
+        let bits = usize::from(*t.get(7)?);
+        Some((t, bits))
+    }) else {
+        return;
+    };
+    let size = |n: usize| -> Option<usize> {
+        let (t, bits) = &sizes;
+        if n >= number(t, 8)? as usize {
+            return None;
+        }
+        Some(match bits {
+            32 => {
+                let all = number(t, 4)?;
+                let one = number(t, n.checked_mul(4)?.checked_add(12)?);
+                if all == 0 {
+                    one? as usize
+                } else {
+                    all as usize
+                }
+            }
+            16 => usize::from(*t.get(12 + n * 2)?) << 8 | usize::from(*t.get(13 + n * 2)?),
+            8 => usize::from(*t.get(12 + n)?),
+            _ => usize::from(*t.get(12 + n / 2)? >> (if n % 2 == 0 { 4 } else { 0 }) & 15),
+        })
+    };
+    let (short, long) = (list(b"stco"), list(b"co64"));
+    let place = |n: usize| -> Option<usize> {
+        if let Some(t) = &short {
+            return number(t, 8 + n * 4).map(|v| v as usize);
+        }
+        let t = long.as_ref()?;
+        let eight = t.get(8 + n * 8..16 + n * 8)?.try_into().ok()?;
+        usize::try_from(u64::from_be_bytes(eight)).ok()
+    };
+    let runs = list(b"stsc").unwrap_or_default();
+    let mut places = Vec::new();
+    let (mut run, mut sample) = (0usize, 0usize);
+    // No honest film has more of them than bytes.
+    let mut left = data.len();
+    'all: for chunk in 0.. {
+        let Some(mut at) = place(chunk) else { break };
+        let first = |r: usize| number(&runs, 8 + r * 12).map(|v| v as usize);
+        while first(run + 1).is_some_and(|f| f <= chunk + 1) {
+            run += 1;
+        }
+        let many = number(&runs, 12 + run * 12).unwrap_or(0);
+        let begin = at;
+        for _ in 0..many {
+            let Some(long) = size(sample).filter(|s| *s < left) else {
+                places.push((begin, at));
+                break 'all;
+            };
+            left -= long.max(1);
+            at = at.saturating_add(long);
+            sample += 1;
+        }
+        places.push((begin, at));
+    }
+    for (from, to) in places {
+        let to = to.min(data.len());
+        if let Some(part) = data.get_mut(from..to) {
+            part.fill(0);
         }
     }
 }
@@ -691,6 +860,83 @@ mod tests {
             let mut other = film.clone();
             other[at] ^= 0xFF;
             clear_film(&mut other);
+        }
+    }
+
+    fn boxed(kind: &[u8], body: &[u8]) -> Vec<u8> {
+        [&(body.len() as u32 + 8).to_be_bytes()[..], kind, body].concat()
+    }
+
+    fn track(kind: &[u8; 4], version: u8, at: u32, way: &[u8]) -> Vec<u8> {
+        let mut head = vec![version, 0, 0, 1];
+        head.extend(vec![0xAB; if version == 1 { 16 } else { 8 }]);
+        head.extend([7; 20]);
+        let hdlr = [&[0; 8][..], kind, &[0; 12], b"SECRET\0"].concat();
+        let sizes = [0u32, 0, 2, 3, 4].map(u32::to_be_bytes).concat();
+        let runs = [0u32, 1, 1, 2, 1].map(u32::to_be_bytes).concat();
+        let places = [0u32, 1, at].map(u32::to_be_bytes).concat();
+        let table = [
+            boxed(b"stsd", &[&[0, 0, 0, 0, 0, 0, 0, 1][..], way].concat()),
+            boxed(b"stsz", &sizes),
+            boxed(b"stsc", &runs),
+            boxed(b"stco", &places),
+        ];
+        let minf = boxed(b"minf", &boxed(b"stbl", &table.concat()));
+        let mdia = [boxed(b"mdhd", &head), boxed(b"hdlr", &hdlr), minf].concat();
+        boxed(
+            b"trak",
+            &[boxed(b"tkhd", &head), boxed(b"mdia", &mdia)].concat(),
+        )
+    }
+
+    #[test]
+    fn times_names_and_tracks_of_notes_are_taken_out_of_a_film() {
+        let mut way = vec![5; 78];
+        way[12..16].copy_from_slice(b"FFMP");
+        way[42..74].copy_from_slice(&[b"\x06SECRET".to_vec(), vec![0; 25]].concat());
+        let way = boxed(b"avc1", &way);
+        let sound = boxed(b"mp4a", &[6; 78]);
+        let film = |version: u8, fillers: usize| {
+            let head = boxed(b"ftyp", b"isom");
+            let rest = boxed(b"mdat", b"pictureWHEREAHsound");
+            let start = (head.len() + 8) as u32;
+            let mut mvhd = vec![version, 0, 0, 0];
+            mvhd.extend(vec![0xAB; if version == 1 { 16 } else { 8 }]);
+            let moov = [
+                boxed(b"mvhd", &mvhd),
+                track(b"vide", version, start, &way),
+                track(b"meta", version, start + 7, &boxed(b"mebx", b"SECRET")),
+                track(b"soun", version, start + 14, &sound),
+            ];
+            let fill = boxed(b"free", b"").repeat(fillers);
+            [head, rest, fill, boxed(b"moov", &moov.concat())].concat()
+        };
+        for (version, fillers) in [(0, 0), (1, 0), (0, 60_000)] {
+            let noted = film(version, fillers);
+            let mut plain = noted.clone();
+            clear_film(&mut plain);
+            assert_eq!(plain.len(), noted.len());
+            for gone in ["SECRET", "FFMP", "WHEREAH", "\u{ab}"] {
+                assert!(!has(&plain, gone), "{gone}");
+            }
+            assert!(!plain.contains(&0xAB) && has(&noted, "WHEREAH"));
+            assert!(has(&plain, "picture") && has(&plain, "sound"));
+            // The sound has numbers where a picture has its names.
+            assert!(plain.windows(sound.len()).any(|w| w == sound));
+            let count = |d: &[u8], k: &[u8]| d.windows(4).filter(|w| *w == k).count();
+            assert_eq!((count(&noted, b"trak"), count(&plain, b"trak")), (3, 2));
+            let mut again = plain.clone();
+            clear_film(&mut again);
+            assert!(again == plain);
+        }
+        let noted = film(0, 0);
+        for at in 0..noted.len() {
+            clear_film(&mut noted[..at].to_vec());
+            for by in [0xFF, 0x01, 0x80] {
+                let mut other = noted.clone();
+                other[at] ^= by;
+                clear_film(&mut other);
+            }
         }
     }
 }

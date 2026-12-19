@@ -15,7 +15,7 @@ brackets say how far an open item is.
 - [ ] Tried with a small model
       (done: nine tasks in plain words with fixed checks and one way to solve each, `evals/`. Open: letting a model do them)
 - [ ] Files open without a repair message in PowerPoint, LibreOffice and Keynote
-      (done: the examples open in PowerPoint for Mac, checked by hand with `tools/powerpoint.sh`. Open: LibreOffice, which is not installed here; Keynote, which did not answer to a script on its first start and has to be started once by hand; a check that runs by itself)
+      (done: the examples open in PowerPoint for Mac, checked by hand with `tools/powerpoint.sh`, and in LibreOffice 26.8, checked with `tools/libreoffice.sh`; what looks different there is listed in [FORMAT.md](FORMAT.md#in-libreoffice). Open: Keynote, which is not installed here; a check that runs by itself)
 - [x] Crate `kheru-ooxml`, shared with Hieratic: ZIP container, relationships, content types, themes, drawings, charts
 
 ## 2. Design

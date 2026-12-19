@@ -171,6 +171,8 @@ pub struct PointLabel {
     /// Whether it says the name of the series, beside the point: a line that
     /// carries its name at its end needs no legend.
     pub series_name: bool,
+    /// Where it stands, if not where the other labels do.
+    pub position: Option<&'static str>,
 }
 
 /// A column of the workbook that no series shows, but that they are
@@ -531,7 +533,7 @@ fn write_point_labels(
             w.end();
             continue;
         }
-        if !cells && label.look.is_none() && !label.series_name {
+        if !cells && label.look.is_none() && !label.series_name && label.position.is_none() {
             continue;
         }
         w.start("c:dLbl");
@@ -566,7 +568,11 @@ fn write_point_labels(
             position: Some("r"),
             ..labels.clone()
         };
-        let labels = if label.series_name { &named } else { labels };
+        let placed = DataLabels {
+            position: label.position.or(labels.position),
+            ..labels.clone()
+        };
+        let labels = if label.series_name { &named } else { &placed };
         label_parts(w, labels, label.look.as_ref(), kind, style, cells);
         if cells {
             marked(w, true);
@@ -574,6 +580,9 @@ fn write_point_labels(
         w.end();
     }
     label_parts(w, labels, None, kind, style, cells);
+    if kind.is_round() {
+        w.val("c:showLeaderLines", 1);
+    }
     if cells {
         marked(w, false);
     }
@@ -737,7 +746,7 @@ fn write_series(
     if s.label_column.is_some()
         || s.point_labels
             .iter()
-            .any(|l| l.look.is_some() || l.series_name)
+            .any(|l| l.look.is_some() || l.series_name || l.position.is_some())
     {
         write_point_labels(w, s, index, kind, style);
     } else if let Some(labels) = &s.labels {

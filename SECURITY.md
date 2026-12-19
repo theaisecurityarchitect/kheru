@@ -13,8 +13,12 @@ goes through the threats one by one, with the test for each and what is open.
   SVG and the photos within it), films (MP4, QuickTime) and sounds (M4A, MP3,
   WAV) that are handed over or come with a template: where and when they were
   taken, with what, by whom, in which directory they lay, previews, and what
-  follows the picture. What is seen does not change. Not looked for: names of
-  parts (`id`) of an SVG, tracks of a film that hold data, EMF and WMF of a
+  follows the picture. Of a film the times, the names of programs and the
+  tracks that hold data, such as the way a camera went, are emptied too.
+  What is seen does not change. Not looked for: names of parts (`id`) of an
+  SVG, what a program wrote into the coded pictures or sound of a film
+  itself, the running time code beside it, data tracks of a film that is cut
+  into fragments, EMF and WMF of a
   template, and what a file that is changed already has.
 - Messages are shown on one line, without signs that steer a terminal, turn
   the direction of writing around or cannot be seen.
@@ -55,7 +59,8 @@ goes through the threats one by one, with the test for each and what is open.
 - An SVG may only draw. Elements and addresses are let through by a list;
   scripts, links, animations and everything outside the picture are refused,
   and so is a picture that would keep a program drawing for very long. Kheru
-  draws it itself only after that check, with limits for the time (10 s), the
+  draws it itself only after that check, with limits for the time (10 s for the
+  bitmap in a presentation; in a preview the time of the whole preview), the
   depth, the sheets held at a time, the pixels of pictures within and the
   steps of filters.
 - Data that is filled into a document gives values, never parts of a

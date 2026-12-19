@@ -1158,6 +1158,16 @@ impl Writer<'_> {
         Ok(())
     }
 
+    /// What the footers of the slides say; empty if there are none.
+    fn footer_text(&self) -> String {
+        let shapes = self.scene.slides.iter().flat_map(|s| &s.shapes);
+        let mut texts = shapes.filter_map(|s| match &s.kind {
+            ShapeKind::Text(t) if t.ph.is_some_and(|p| p.kind == PhKind::Footer) => Some(&t.text),
+            _ => None,
+        });
+        texts.next().map(Text::plain).unwrap_or_default()
+    }
+
     /// A placeholder of a master or layout, with the text that invites typing.
     fn ph_def(&mut self, w: &mut XmlWriter, def: &PhDef, id: u32, master: bool) {
         let prompt = match def.ph.kind {
@@ -1167,7 +1177,11 @@ impl Writer<'_> {
             PhKind::Picture => "Picture",
             PhKind::Chart => "Chart",
             PhKind::Table => "Table",
-            PhKind::Date | PhKind::Footer | PhKind::SlideNumber => "",
+            // PowerPoint puts the text of the footer here as well when it is
+            // set for all slides, and LibreOffice takes the look of the
+            // footers of the slides from it.
+            PhKind::Footer => &self.footer_text(),
+            PhKind::Date | PhKind::SlideNumber => "",
         };
         w.start("p:sp");
         w.start("p:nvSpPr");

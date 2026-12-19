@@ -1109,6 +1109,105 @@ impl Builder<'_> {
         }
     }
 
+    /// Gives each slice of a pie its own label: in a slice that has room for
+    /// it, light or dark, whichever reads better there; beside the others, in
+    /// the colour of other text.
+    fn label_slices(
+        &self,
+        e: &ChartEl,
+        plot: &mut c::Plot,
+        labels: &mut c::DataLabels,
+        categories: &[String],
+        frame: Rect,
+        style: &c::ChartStyle,
+    ) {
+        let bold = kheru_ooxml::text::RunProps {
+            bold: Some(true),
+            ..style.text.clone()
+        };
+        labels.text = Some(bold);
+        let free = labels.position == Some("bestFit");
+        if free {
+            labels.position = Some("outEnd");
+        }
+        let Some(series) = plot.series.first_mut() else {
+            return;
+        };
+        let total: f64 = series.values.iter().flatten().map(|v| v.abs()).sum();
+        // About as large as the pie is drawn, with a title and a legend.
+        let (mut wide, mut high) = (frame.w, frame.h);
+        if e.title.is_some() {
+            high -= 30.0;
+        }
+        if e.legend != LegendPos::None && !e.labels.0.as_ref().is_some_and(|l| l.category) {
+            wide *= 0.75;
+        }
+        let full = wide.min(high).max(10.0) * 0.4;
+        let size = style.text.size.map_or(12.0, |s| f64::from(s) / 100.0);
+        let fonts = self.design.fonts();
+        let family = fonts.family(&crate::text::FontRef::Body);
+        let width = |t: &str| -> f64 {
+            t.chars()
+                .map(|c| crate::text::char_width(family, true, c) * size)
+                .sum()
+        };
+        let back = self.design.rgb(&Color::scheme(SchemeColor::Bg1));
+        let (light, dark) = ([255, 255, 255], [17, 24, 39]);
+        let mut at = -90.0;
+        let mut each = Vec::new();
+        for (i, value) in series.values.iter().enumerate().take(100) {
+            let part = value.map_or(0.0, |v| v.abs() / total.max(f64::MIN_POSITIVE));
+            let swing = part * 360.0;
+            let mid = at + swing / 2.0;
+            at += swing;
+            if free {
+                let mut lines = Vec::new();
+                if labels.category {
+                    lines.push(width(categories.get(i).map_or("", String::as_str)));
+                }
+                if labels.value || labels.percent {
+                    let format = labels.number_format.as_deref();
+                    let text = if labels.percent {
+                        kheru_view::number_text(part, format.unwrap_or("0%"), "en")
+                    } else {
+                        let format = format.unwrap_or("General");
+                        kheru_view::number_text(value.unwrap_or(0.0), format, "en")
+                    };
+                    lines.push(width(&text));
+                }
+                let widest = lines.iter().copied().fold(0.0, f64::max) + 4.0;
+                let tall = lines.len() as f64 * size * 1.2;
+                if matches!(plot.kind, PlotKind::Pie)
+                    && !kheru_view::slice_holds(full, mid, swing, widest, tall)
+                {
+                    // Beside the narrowest ones PowerPoint makes room itself,
+                    // with a line that leads there.
+                    each.push(c::PointLabel {
+                        position: (part <= 0.06).then_some("bestFit"),
+                        ..c::PointLabel::default()
+                    });
+                    continue;
+                }
+            }
+            let own = series.point_colors.get(i).copied().flatten();
+            let on = own.unwrap_or(style.palette[i % style.palette.len()]);
+            let on = self.design.rgb_over(&on, back);
+            let better =
+                kheru_ooxml::color::contrast(light, on) >= kheru_ooxml::color::contrast(dark, on);
+            let [r, g, b] = if better { light } else { dark };
+            each.push(c::PointLabel {
+                look: Some(kheru_ooxml::text::RunProps {
+                    fill: Some(Fill::Solid(Color::rgb(r, g, b))),
+                    ..kheru_ooxml::text::RunProps::default()
+                }),
+                position: free.then_some("inEnd"),
+                ..c::PointLabel::default()
+            });
+        }
+        series.point_labels = each;
+        series.labels.get_or_insert_with(|| labels.clone());
+    }
+
     fn plot_kind(&self, kind: ChartKind, e: &ChartEl, points: usize) -> PlotKind {
         let grouping = match e.stacking {
             Stacking::None => c::Grouping::Standard,
@@ -1366,54 +1465,8 @@ impl Builder<'_> {
         if let Some(spec) = &e.labels.0 {
             for p in &mut plots {
                 let mut labels = self.labels(spec, p.kind, value_format, &format!("{path}/labels"));
-                // Labels on the slices of a pie are light or dark, whichever
-                // reads better on the slices as a whole.
                 if round && spec.position != LabelPos::Outside && !style.palette.is_empty() {
-                    let back = self.design.rgb(&Color::scheme(SchemeColor::Bg1));
-                    let slices: Vec<_> = (0..points.clamp(1, 24))
-                        .map(|i| {
-                            let own = p.series.first().and_then(|s| s.point_colors.get(i));
-                            let usual = style.palette[i % style.palette.len()];
-                            let color = own.copied().flatten().unwrap_or(usual);
-                            self.design.rgb_over(&color, back)
-                        })
-                        .collect();
-                    let worst = |text: [u8; 3]| {
-                        slices
-                            .iter()
-                            .map(|s| kheru_ooxml::color::contrast(text, *s))
-                            .fold(f64::INFINITY, f64::min)
-                    };
-                    let (light, dark) = ([255, 255, 255], [17, 24, 39]);
-                    let [r, g, b] = if worst(light) >= worst(dark) {
-                        light
-                    } else {
-                        dark
-                    };
-                    let mut text = style.text.clone();
-                    text.fill = Some(Fill::Solid(Color::rgb(r, g, b)));
-                    text.bold = Some(true);
-                    labels.text = Some(text);
-                    // Grey slices and the one that matters are too far apart
-                    // for one colour of text: each label has its own.
-                    if let Some(s) = p.series.first_mut()
-                        && s.point_colors.iter().any(Option::is_some)
-                    {
-                        let each = slices.iter().map(|on| {
-                            let better = kheru_ooxml::color::contrast(light, *on)
-                                >= kheru_ooxml::color::contrast(dark, *on);
-                            let [r, g, b] = if better { light } else { dark };
-                            c::PointLabel {
-                                look: Some(kheru_ooxml::text::RunProps {
-                                    fill: Some(Fill::Solid(Color::rgb(r, g, b))),
-                                    ..kheru_ooxml::text::RunProps::default()
-                                }),
-                                ..c::PointLabel::default()
-                            }
-                        });
-                        s.point_labels = each.collect();
-                        s.labels.get_or_insert_with(|| labels.clone());
-                    }
+                    self.label_slices(e, p, &mut labels, &categories, frame, &style);
                 }
                 p.labels = Some(labels);
             }

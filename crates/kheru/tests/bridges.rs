@@ -324,3 +324,48 @@ fn a_filled_radar_tells_that_it_has_no_markers() {
     };
     assert_eq!((told(true), told(false)), (1, 0));
 }
+
+/// A label in a slice is light or dark as the slice asks for it; one that
+/// has no room there stands beside the pie, in the colour of other text.
+#[test]
+fn labels_of_a_pie_can_be_read_wherever_they_stand() {
+    for (theme, dark) in [("kheru", false), ("midnight", true)] {
+        let json = serde_json::json!({"kheru": 1, "theme": theme, "slides": [{"title": "T", "content": {
+            "type": "chart", "kind": "pie", "categories": ["Big", "A long name for a slice", "Tiny one"],
+            "series": [{"values": [85, 12, 3]}], "legend": "none",
+            "labels": {"percent": true, "category": true, "value": false}}}]});
+        let out = kheru::render(
+            json.to_string().as_bytes(),
+            &Default::default(),
+            &Default::default(),
+        )
+        .unwrap();
+        let xml = text(&sound(&out.pptx), "/ppt/charts/chart1.xml");
+        let labels: Vec<&str> = xml.split("<c:dLbl>").skip(1).collect();
+        assert_eq!(labels.len(), 2, "{xml}");
+        assert!(labels[0].contains(r#"<c:idx val="0"/>"#) && labels[0].contains("\"inEnd\""));
+        let ink = if dark { "111827" } else { "FFFFFF" };
+        assert!(labels[0].contains(ink), "{theme}: {}", labels[0]);
+        // The narrow one has no colour of its own, like the rest.
+        let (narrow, rest) = labels[1].split_once("</c:dLbl>").unwrap();
+        assert!(narrow.contains("\"bestFit\"") && narrow.contains(r#"<c:idx val="2"/>"#));
+        assert!(rest.contains("\"outEnd\"") && rest.contains("showLeaderLines"));
+        assert!(!labels[1].contains("111827") && !labels[1].contains("FFFFFF"));
+    }
+}
+
+/// LibreOffice takes the look of a footer from the layout, and only if
+/// there is text in it.
+#[test]
+fn the_footer_stands_in_master_and_layouts_too() {
+    let json = br#"{"kheru": 1, "footer": {"text": "Project & more"}, "slides": [{"title": "T", "content": ["One"]}]}"#;
+    let out = kheru::render(json, &Default::default(), &Default::default()).unwrap();
+    let file = sound(&out.pptx);
+    for part in [
+        "/ppt/slides/slide1.xml",
+        "/ppt/slideMasters/slideMaster1.xml",
+        "/ppt/slideLayouts/slideLayout3.xml",
+    ] {
+        assert!(text(&file, part).contains("<a:t>Project &amp; more</a:t>"));
+    }
+}

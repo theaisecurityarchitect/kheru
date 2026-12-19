@@ -931,10 +931,17 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                     && let Some((text, look, place)) = self.label(g, s, i, Some(part))
                 {
                     let mid = at + swing / 2.0;
-                    let beyond = !ring && matches!(place.as_deref(), Some("outEnd"))
-                        || !ring && place.as_deref() == Some("bestFit") && part < 0.05;
+                    let (wide, tall) = text.split('\n').fold((0.0_f64, 0.0), |(w, h), l| {
+                        (w.max(text::width(&look, l)), h + look.size * 1.2)
+                    });
+                    let beyond = !ring
+                        && match place.as_deref() {
+                            Some("outEnd") => true,
+                            Some("bestFit") => !crate::slice_holds(full, mid, swing, wide, tall),
+                            _ => false,
+                        };
                     let r = if beyond {
-                        full + look.size * 0.6
+                        full + look.size * 0.3 + tall / 2.0 * mid.to_radians().sin().abs()
                     } else if ring {
                         (inner + outer) / 2.0
                     } else if place.as_deref() == Some("ctr") {
@@ -943,9 +950,6 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                         full * 0.75
                     };
                     // Inside, the whole label stays within the pie.
-                    let (wide, tall) = text.split('\n').fold((0.0_f64, 0.0), |(w, h), l| {
-                        (w.max(text::width(&look, l)), h + look.size * 1.2)
-                    });
                     let fits = |r: f64| {
                         let p = on_ring(mid, r);
                         (((p.0 - cx).abs() + wide / 2.0).hypot((p.1 - cy).abs() + tall / 2.0))
