@@ -761,6 +761,45 @@ fn carry_about(shapes: &mut [Shape], swing: Swing) -> bool {
     stiff
 }
 
+/// The width and height a shape leaves for its text.
+fn text_room(geometry: &Geometry, frame: Rect) -> (f64, f64) {
+    let Geometry::Preset(name, handles) = geometry else {
+        return (frame.w, frame.h);
+    };
+    let handle = |n: &str| {
+        let found = handles.iter().find(|(h, _)| *h == n);
+        found.map(|(_, v)| *v as f64)
+    };
+    let room = kheru_ooxml::rooms::room(name, &handle, frame.w, frame.h);
+    (room.right - room.left, room.bottom - room.top)
+}
+
+/// An outline in a square, made smaller about the middle if `edge` around it
+/// would not fit in: a picture ends at its sides.
+fn within(items: &[PathItem], side: f64, edge: f64) -> Vec<PathItem> {
+    let middle = side / 2.0;
+    let mut far = 0.0_f64;
+    let mut see = |p: &Point| far = far.max((p.x - middle).abs()).max((p.y - middle).abs());
+    for item in items {
+        match item {
+            PathItem::Move(p) | PathItem::Line(p) => see(p),
+            PathItem::Cubic(a, b, c) => [a, b, c].into_iter().for_each(&mut see),
+            PathItem::Close => {}
+        }
+    }
+    let by = ((middle - edge) / far.max(1.0e-9)).min(1.0);
+    let to = |p: Point| Point::new(middle + (p.x - middle) * by, middle + (p.y - middle) * by);
+    items
+        .iter()
+        .map(|item| match *item {
+            PathItem::Move(p) => PathItem::Move(to(p)),
+            PathItem::Line(p) => PathItem::Line(to(p)),
+            PathItem::Cubic(a, b, c) => PathItem::Cubic(to(a), to(b), to(c)),
+            PathItem::Close => PathItem::Close,
+        })
+        .collect()
+}
+
 impl Builder<'_> {
     /// A shape with an outline, a fill, a line and perhaps text.
     pub(crate) fn outline(
@@ -805,7 +844,10 @@ impl Builder<'_> {
             .map_or(8.0 * self.scale(), |l| l.0.clamp(0.0, 200.0));
         text.insets = [inset; 4];
         text.anchor = look.valign.unwrap_or(VAlign::Middle);
-        self.fit_text(&mut text, frame.w, frame.h, path);
+        // Text stands within the outline: a triangle has room for it only in
+        // its middle.
+        let (w, h) = text_room(&geometry, frame);
+        self.fit_text(&mut text, w, h, path);
         let line = match look.stroke {
             Some(s) => line_of(s, ink, 1.0),
             // A curve without a fill would not be seen without a line.
@@ -1111,8 +1153,8 @@ impl Builder<'_> {
     /// in: whole, in their proportions, and in the middle of it.
     pub(crate) fn own_icons(&mut self, icons: &OwnIcons) {
         let side = crate::icons::SIDE;
-        for (name, icon) in &icons.0 {
-            let path = format!("/icons/{}", name.replace('~', "~0").replace('/', "~1"));
+        for (name, written, icon) in &icons.0 {
+            let path = format!("/icons/{}", written.replace('~', "~0").replace('/', "~1"));
             let e = CurveEl {
                 path: icon.path.clone(),
                 view: icon.view,
@@ -1153,6 +1195,9 @@ impl Builder<'_> {
         };
         let key = format!("icon {r:02x}{g:02x}{b:02x} {which}");
         self.drawn(&key, path, || {
+            // Small as it is seen, the lines are a little stronger.
+            let line = (!filled).then_some(2.6);
+            let items = within(&items, crate::icons::SIDE, line.unwrap_or(0.0) / 2.0);
             let pieces: Vec<kheru_view::Piece> = items
                 .iter()
                 .map(|item| match *item {
@@ -1164,8 +1209,6 @@ impl Builder<'_> {
                     PathItem::Close => kheru_view::Piece::Close,
                 })
                 .collect();
-            // Small as it is seen, the lines are a little stronger.
-            let line = (!filled).then_some(2.6);
             let side = crate::icons::SIDE;
             let cover = kheru_view::outline_cover(&pieces, side, line, PIXELS);
             kheru_ooxml::image::draw_png(PIXELS as u32, PIXELS as u32, |x, y| {
@@ -1185,6 +1228,13 @@ impl Builder<'_> {
         path: &str,
     ) -> Option<Shape> {
         let (items, filled) = self.icon_outline(icon, path)?;
+        if filled && thickness.is_some() {
+            self.warn(
+                &format!("{path}/thickness"),
+                "this icon is filled and has no lines, so \"thickness\" changes nothing",
+                None,
+            );
+        }
         self.outline_pieces = self.outline_pieces.saturating_add(items.len());
         if self.outline_pieces > self.limits.max_outline_pieces {
             self.stop(
@@ -1513,15 +1563,18 @@ impl Builder<'_> {
             End::At(..) => true,
             End::Shape(name, _) => names.get(name.as_str()) == Some(&true),
         };
-        let swing = Swing::of(shapes, turn, flip);
         let (sw, sh) = (self.design.size.width, self.design.size.height);
-        let mut own = Vec::new();
-        for mut p in std::mem::take(&mut self.pending) {
-            let here = paths.contains(p.path.as_str());
-            if here && inside(&p.from) && inside(&p.to) {
-                own.push(p);
-                continue;
-            }
+        let (own, others): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending)
+            .into_iter()
+            .map(|p| (paths.contains(p.path.as_str()), p))
+            .partition(|(here, p)| *here && inside(&p.from) && inside(&p.to));
+        let own: Vec<Pending> = own.into_iter().map(|(_, p)| p).collect();
+        let composed = self.composed.clone();
+        self.join(shapes, &composed, &own);
+        // Lines that reach out move the middle the group is turned about,
+        // so it is known only now.
+        let swing = Swing::of(shapes, turn, flip);
+        for (here, mut p) in others {
             if let Some(swing) = swing.filter(|_| here) {
                 for end in [&mut p.from, &mut p.to] {
                     if let End::At(x, y) = end {
@@ -1532,8 +1585,6 @@ impl Builder<'_> {
             }
             self.pending.push(p);
         }
-        let composed = self.composed.clone();
-        self.join(shapes, &composed, &own);
     }
 
     fn join(&mut self, shapes: &mut [Shape], composed: &[String], pending: &[Pending]) {

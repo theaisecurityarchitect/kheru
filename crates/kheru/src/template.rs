@@ -33,6 +33,9 @@ pub const MAX_COPIED_NODES: usize = 2_000;
 
 const CT_SLIDE: &str = "application/vnd.openxmlformats-officedocument.presentationml.slide+xml";
 
+const CT_MASTER: &str =
+    "application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml";
+
 const EMU_PER_PT: f64 = 12_700.0;
 
 fn problem(message: impl Into<String>) -> Problem {
@@ -1012,6 +1015,18 @@ pub fn read(
         // Named twice, it is still one.
         if !master_set.insert(name.clone()) {
             continue;
+        }
+        // Something else in the list is no master that merely cannot be
+        // used: the list would lead to it in the file that is written.
+        let sound = package
+            .get(&name)
+            .is_some_and(|p| p.content_type.eq_ignore_ascii_case(CT_MASTER))
+            && xml(&package, &name, limits)?.is(ns::P, "sldMaster");
+        if !sound {
+            return Err(problem(
+                "the template is damaged: its list of masters names something that is not a master",
+            )
+            .hint("open the template in PowerPoint and save it again"));
         }
         if masters.len() >= MAX_MASTERS {
             unusable.push((place, format!("only {MAX_MASTERS} masters can be used")));

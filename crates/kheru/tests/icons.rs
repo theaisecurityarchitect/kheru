@@ -285,3 +285,32 @@ fn a_document_brings_icons_of_its_own() {
         );
     }
 }
+
+#[test]
+fn own_icons_take_long_names_and_errors_name_them_as_written() {
+    let one = |name: &str, path: &str| {
+        let json = format!(
+            r#"{{"kheru": 1, "icons": {{"{name}": {{"path": "{path}"}}}}, "slides": [{{"title": "a"}}]}}"#
+        );
+        check(json.as_bytes(), &Assets::new(), &Limits::default())
+    };
+    let long = "значок нашей компании для всех слайдов";
+    assert!(one(long, "M0 0 H24 V24 Z").is_ok());
+    let failure = one("Our Sign/x", "M0 0").unwrap_err();
+    assert_eq!(failure.problems[0].path, "/icons/Our Sign~1x");
+}
+
+#[test]
+fn an_icon_as_a_mark_has_the_colour_of_its_line() {
+    let (xml, _) = elements(
+        r##"{"type": "list", "marker": "check", "color": "#aa0000", "items": ["red", "also red",
+            {"type": "paragraph", "text": "green", "color": "#00aa00"}]}"##,
+    );
+    let marks: Vec<&str> = xml
+        .split("<a:buBlip><a:blip r:embed=\"")
+        .skip(1)
+        .map(|s| s.split('"').next().unwrap())
+        .collect();
+    assert_eq!(marks.len(), 3);
+    assert_eq!(marks[0], marks[1]);
+}

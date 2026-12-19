@@ -1,6 +1,8 @@
 //! Reads the pixels of picture files.
 
+use std::cell::OnceCell;
 use std::io::{Cursor, Write};
+use std::rc::Rc;
 
 use kheru_ooxml::image::{Format, Info};
 
@@ -14,6 +16,8 @@ pub struct Pixels {
     pub width: usize,
     pub height: usize,
     pub data: Vec<[u8; 4]>,
+    /// The same at half the size, once it was asked for.
+    half: OnceCell<Rc<Self>>,
 }
 
 type Decoded = Result<(usize, usize, Vec<[u8; 4]>), String>;
@@ -150,7 +154,14 @@ impl Pixels {
             width,
             height,
             data,
+            half: OnceCell::new(),
         })
+    }
+
+    /// The picture at half the size, kept for the next time: many small
+    /// ones may show the same picture.
+    pub fn half(&self) -> Rc<Self> {
+        Rc::clone(self.half.get_or_init(|| Rc::new(self.halved())))
     }
 
     /// The picture at half the size.
@@ -173,6 +184,7 @@ impl Pixels {
             width: w,
             height: h,
             data,
+            half: OnceCell::new(),
         }
     }
 

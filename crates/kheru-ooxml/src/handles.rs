@@ -2,7 +2,8 @@
 //! as how far the head of an arrow reaches.
 //!
 //! The handles and their usual values were read out of PowerPoint for Mac,
-//! which says them for every shape.
+//! which says them for every shape. It says 340.96 degrees for the head of
+//! `leftCircularArrow`, where only -19.04 gives the shape it draws.
 
 use Handle::{Angle, Share};
 
@@ -266,7 +267,7 @@ const HANDLES: &[(&str, &[Handle])] = &[
         "leftCircularArrow",
         &[
             Share(0.125),
-            Angle(340.96),
+            Angle(-19.04),
             Angle(19.04),
             Angle(180.0),
             Share(0.125),

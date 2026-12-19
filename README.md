@@ -295,5 +295,6 @@ once; `tools/resave.sh` lets PowerPoint save a file again, which shows
 what it understood of things a PDF does not show, such as comments.
 `tools/connection-points.sh` measures in PowerPoint where lines can be
 attached to each preset shape; the table in the code comes from it.
-`tools/effects.sh` asks PowerPoint which transitions and effects it sees
+`tools/text-rooms.sh` measures there how much room each shape leaves for
+its text. `tools/effects.sh` asks PowerPoint which transitions and effects it sees
 in a file.

@@ -629,7 +629,7 @@ pub fn draw_span(
         let top = y - h;
         let mut pixels = Rc::clone(p);
         while pixels.height > 2 && pixels.height as f64 > 2.0 * h * m.size() {
-            pixels = Rc::new(pixels.halved());
+            pixels = pixels.half();
         }
         let paint = Paint::Picture {
             pixels: &pixels,

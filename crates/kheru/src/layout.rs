@@ -981,6 +981,8 @@ impl<'a> Builder<'a> {
                     return;
                 }
                 let level = level_at(self, depth);
+                // An icon is drawn for each colour it comes in.
+                let mut sign = None;
                 let (items, own_style, marker) = match block {
                     Block::List(l) => {
                         let named = |b: &Self, m: &str| {
@@ -995,14 +997,8 @@ impl<'a> Builder<'a> {
                             }
                             Some(m) => match named(self, m) {
                                 Some(icon) => {
-                                    let merged = style.merged(&l.style);
-                                    let color = level
-                                        .para
-                                        .marker_color
-                                        .or(merged.color.map(|c| c.0))
-                                        .unwrap_or(level.chars.color);
-                                    self.icon_mark(icon, &color, &format!("{path}/marker"))
-                                        .map(Marker::Picture)
+                                    sign = Some(icon);
+                                    None
                                 }
                                 None => {
                                     self.error(
@@ -1043,8 +1039,22 @@ impl<'a> Builder<'a> {
                                 let m = merged.merged(&p.style);
                                 let mut para = self.para(&p.text, &level, &m, &inner_path);
                                 para.level = if marked { depth } else { 0 };
-                                if let Some(marker) = &marker {
-                                    para.style.marker = marker.clone();
+                                let mark = match sign {
+                                    // Like a character, it follows the text
+                                    // it stands before.
+                                    Some(icon) => {
+                                        let color = level.para.marker_color.unwrap_or_else(|| {
+                                            para.runs
+                                                .first()
+                                                .map_or(level.chars.color, |r| r.style.color)
+                                        });
+                                        self.icon_mark(icon, &color, &format!("{path}/marker"))
+                                            .map(Marker::Picture)
+                                    }
+                                    None => marker.clone(),
+                                };
+                                if let Some(mark) = mark {
+                                    para.style.marker = mark;
                                 }
                                 if !marked {
                                     // The box has no list levels: everything
@@ -1559,6 +1569,11 @@ impl<'a> Builder<'a> {
                 .map_or_else(|| handle.stored(kind), |(_, v)| *v);
             let value = match adjust.0.get(i).copied().flatten() {
                 None => stays,
+                // Its head lies before where it ends, so PowerPoint wants an
+                // angle below 0 here.
+                Some(v) if preset == "leftCircularArrow" && i == 1 && (0.0..=most).contains(&v) => {
+                    handle.stored(if v > 0.0 { v - 360.0 } else { v })
+                }
                 Some(v) if (-most..=most).contains(&v) => handle.stored(v),
                 Some(_) => {
                     self.error(

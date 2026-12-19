@@ -16,6 +16,7 @@ pub mod handles;
 pub mod image;
 pub mod ns;
 pub mod opc;
+pub mod rooms;
 pub mod svg;
 pub mod table;
 pub mod text;

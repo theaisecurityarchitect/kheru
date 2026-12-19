@@ -191,7 +191,8 @@ impl<'a> Deck<'a> {
         };
         let found = read().map(Rc::new);
         if let Ok(p) = &found {
-            let size = (p.width * p.height) as u64;
+            // Smaller ones may be made of it, a third of it together.
+            let size = (p.width * p.height) as u64 * 4 / 3;
             if all.kept + size > self.limits.max_pixels_kept {
                 // Those that were read before are read again if need be.
                 all.known.retain(|_, p| p.is_err());
@@ -741,6 +742,8 @@ impl<'d, 'a> Page<'d, 'a> {
             let z = self.zoom.0;
             let at = Matrix([a, b, c, d, e + z[0] * soft.dx, f + z[3] * soft.dy]);
             let blur = soft.blur * self.zoom.size();
+            // One shadow for all parts, not one over the other.
+            let mut all = Vec::new();
             for part in parts {
                 let mut covers = Vec::new();
                 if part.fill && filled {
@@ -764,10 +767,11 @@ impl<'d, 'a> Page<'d, 'a> {
                 if filled && soft.grow == 0.0 {
                     covers.truncate(1);
                 }
-                for cover in covers {
-                    let cover = cover.blurred(blur);
-                    self.canvas.paint(&cover, &Paint::Solid(soft.color), &at);
-                }
+                all.extend(covers);
+            }
+            if let Some(whole) = crate::canvas::Cover::joined(&all) {
+                let whole = whole.blurred(blur);
+                self.canvas.paint(&whole, &Paint::Solid(soft.color), &at);
             }
         }
         for part in parts {
@@ -776,10 +780,11 @@ impl<'d, 'a> Page<'d, 'a> {
                     let by = effects.edge * self.zoom.size();
                     if let Some(c) = self.canvas.cover(&part.outline, m, None) {
                         let c = c.softened(by);
-                        self.cover(&c, m, fill, frame, source);
+                        self.cover(&c, m, &fill.shaded(part.shade), frame, source);
                     }
                 } else {
-                    self.fill(&part.outline, m, fill, frame, source);
+                    let fill = fill.shaded(part.shade);
+                    self.fill(&part.outline, m, &fill, frame, source);
                 }
                 for soft in &effects.inner {
                     let [a, b, c, d, e, f] = m.0;
@@ -922,7 +927,7 @@ impl<'d, 'a> Page<'d, 'a> {
                     && pixels.width as f64 > 2.0 * fw * size
                     && pixels.height as f64 > 2.0 * fh * size
                 {
-                    pixels = Rc::new(pixels.halved());
+                    pixels = pixels.half();
                 }
                 let paint = Paint::Picture {
                     pixels: &pixels,
@@ -2059,88 +2064,9 @@ impl Frame {
 
 /// The room for text in a preset shape: x, y, width and height.
 fn text_frame(name: &str, adjust: &[(String, f64)], w: f64, h: f64) -> (f64, f64, f64, f64) {
-    let ss = w.min(h);
-    let adj = |n: &str, usual: f64| {
-        let v = adjust.iter().find(|(a, _)| a == n).map_or(usual, |a| a.1);
-        (v / 100_000.0).clamp(0.0, 1.0)
-    };
-    let inset = |x: f64, y: f64| (x, y, (w - 2.0 * x).max(0.0), (h - 2.0 * y).max(0.0));
-    match name {
-        "ellipse" | "flowChartConnector" | "donut" | "wedgeEllipseCallout" => {
-            inset(w * 0.146_45, h * 0.146_45)
-        }
-        "roundRect" | "flowChartAlternateProcess" | "wedgeRoundRectCallout" => {
-            let d = ss * adj("adj", 16_667.0).min(0.5) * 0.292_89;
-            inset(d, d)
-        }
-        "flowChartTerminator" => inset(w * 0.047, h * 0.146_45),
-        "diamond" | "flowChartDecision" => inset(w / 4.0, h / 4.0),
-        "triangle" => {
-            let a = adj("adj", 50_000.0);
-            (w * a / 2.0, h / 2.0, w / 2.0, h / 2.0)
-        }
-        "rtTriangle" => (w / 12.0, h * 7.0 / 12.0, w * 0.5, h / 3.0),
-        "parallelogram" | "flowChartInputOutput" => inset(w / 5.0, 0.0),
-        "trapezoid" => (w / 6.0, h / 5.0, w * 2.0 / 3.0, h * 0.8),
-        "hexagon" | "octagon" | "flowChartPreparation" => {
-            let d = ss * 0.15;
-            inset(d.max(w * 0.08), d * 0.6)
-        }
-        "homePlate" => (0.0, 0.0, w - ss * adj("adj", 50_000.0) / 2.0, h),
-        "chevron" => {
-            let d = (ss * adj("adj", 50_000.0)).min(w / 2.0);
-            inset(d, 0.0)
-        }
-        "can" | "flowChartMagneticDisk" => {
-            let d = if name == "can" {
-                ss * adj("adj", 25_000.0).min(0.5)
-            } else {
-                h / 3.0
-            };
-            (0.0, d, w, (h - d * 1.5).max(0.0))
-        }
-        "rightArrow" => {
-            let a = adj("adj1", 50_000.0);
-            (
-                0.0,
-                h * (1.0 - a) / 2.0,
-                w - ss * adj("adj2", 50_000.0) * a,
-                h * a,
-            )
-        }
-        "leftRightArrow" => {
-            let a = adj("adj1", 50_000.0);
-            let d = (ss * adj("adj2", 50_000.0)).min(w / 2.0) * a;
-            (d, h * (1.0 - a) / 2.0, w - 2.0 * d, h * a)
-        }
-        "downArrow" | "upArrow" | "upDownArrow" => {
-            let a = adj("adj1", 50_000.0);
-            let d = ss * adj("adj2", 50_000.0) * a;
-            let above = if name == "downArrow" { 0.0 } else { d };
-            let below = if name == "upArrow" { 0.0 } else { d };
-            (
-                w * (1.0 - a) / 2.0,
-                above,
-                w * a,
-                (h - above - below).max(0.0),
-            )
-        }
-        "leftArrow" => {
-            let a = adj("adj1", 50_000.0);
-            let d = ss * adj("adj2", 50_000.0) * a;
-            (d, h * (1.0 - a) / 2.0, w - d, h * a)
-        }
-        "cloud" | "cloudCallout" => inset(w * 0.14, h * 0.15),
-        "flowChartPredefinedProcess" => inset(w / 8.0, 0.0),
-        "cube" => {
-            let d = ss * adj("adj", 25_000.0);
-            (0.0, d, w - d, h - d)
-        }
-        "flowChartDocument" => (0.0, 0.0, w, h * 0.8),
-        "star5" => inset(w * 0.31, h * 0.38),
-        "heart" => (w * 0.17, h / 4.0, w * 0.66, h * 0.42),
-        _ => (0.0, 0.0, w, h),
-    }
+    let handle = |n: &str| adjust.iter().find(|(a, _)| a == n).map(|a| a.1);
+    let r = kheru_ooxml::rooms::room(name, &handle, w, h);
+    (r.left, r.top, r.right - r.left, r.bottom - r.top)
 }
 
 /// What list styles say about a level.

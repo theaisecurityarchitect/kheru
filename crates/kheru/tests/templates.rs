@@ -445,3 +445,26 @@ fn a_master_that_cannot_be_used_matters_only_to_who_names_it() {
         "{message}"
     );
 }
+
+#[test]
+fn a_list_of_masters_names_masters() {
+    let mut pkg = Package::read(&two_masters(), &kheru_ooxml::Limits::default()).unwrap();
+    let pres = "/ppt/presentation.xml";
+    let kind = pkg.get(pres).unwrap().content_type.clone();
+    let slide = pkg.targets_by_type(pres, ns::rel::SLIDE)[0].clone();
+    let id = pkg.relate(pres, ns::rel::SLIDE_MASTER, &slide);
+    let xml = text(&pkg, pres).replace(
+        "</p:sldMasterIdLst>",
+        &format!("<p:sldMasterId id=\"2147490000\" r:id=\"{id}\"/></p:sldMasterIdLst>"),
+    );
+    pkg.put_xml(pres, &kind, xml).unwrap();
+    let file = pkg.write().unwrap();
+    for json in [
+        r#"{"kheru": 1, "template": "company.pptx", "slides": [{"title": "a"}]}"#,
+        r#"{"kheru": 1, "edit": "company.pptx", "changes": [{"slide": 1, "title": "New"}]}"#,
+    ] {
+        let failure = render(json.as_bytes(), &with(file.clone()), &Limits::default()).unwrap_err();
+        let message = &failure.problems[0].message;
+        assert!(message.contains("not a master"), "{message}");
+    }
+}

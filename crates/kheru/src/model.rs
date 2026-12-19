@@ -812,9 +812,10 @@ object! {
     required(path)
 }
 
-/// The icons a document brings along, by name.
+/// The icons a document brings along: the name as it is looked for, the name
+/// as it was written, and the drawing.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct OwnIcons(pub Vec<(String, OwnIcon)>);
+pub struct OwnIcons(pub Vec<(String, String, OwnIcon)>);
 
 impl OwnIcons {
     /// The most icons of a document's own.
@@ -842,18 +843,18 @@ impl Decode for OwnIcons {
             );
             return None;
         }
-        let mut out: Vec<(String, OwnIcon)> = Vec::new();
+        let mut out: Vec<(String, String, OwnIcon)> = Vec::new();
         for (name, drawing) in m {
             let key = icon_key(name);
             cx.key(name, |cx| {
                 // One character is a mark of its own in a list.
-                if key.chars().count() < 2 || key.len() > 60 {
+                if !(2..=60).contains(&key.chars().count()) {
                     cx.error("the name of an icon has 2 to 60 characters", None);
-                } else if out.iter().any(|(n, _)| *n == key) {
+                } else if out.iter().any(|(n, ..)| *n == key) {
                     cx.error("two icons have this name", None);
                 }
                 let icon = OwnIcon::decode(drawing, cx).unwrap_or_default();
-                out.push((key, icon));
+                out.push((key, name.clone(), icon));
             });
         }
         Some(Self(out))

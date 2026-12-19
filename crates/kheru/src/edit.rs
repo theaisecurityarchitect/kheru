@@ -297,13 +297,26 @@ const DIAGRAM_DATA: &str =
 const DIAGRAM_DRAWING: &str =
     "http://schemas.microsoft.com/office/2007/relationships/diagramDrawing";
 
+const DIAGRAM_TYPES: [&str; 2] = [
+    "application/vnd.openxmlformats-officedocument.drawingml.diagramData+xml",
+    "application/vnd.ms-office.drawingml.diagramDrawing+xml",
+];
+
 /// The parts that hold the text of the diagrams (SmartArt) of a slide: what
 /// they say, and the drawing PowerPoint made of it last.
 fn diagram_parts(package: &Package, slide: &str) -> Vec<String> {
     let mut all: Vec<String> = [DIAGRAM_DATA, DIAGRAM_DRAWING]
         .iter()
         .flat_map(|t| package.targets_by_type(slide, t))
-        .filter(|name| package.contains(name))
+        // A file may call anything a diagram. What is something else, such as
+        // another slide, is not changed as one.
+        .filter(|name| {
+            package.get(name).is_some_and(|p| {
+                DIAGRAM_TYPES
+                    .iter()
+                    .any(|t| p.content_type.eq_ignore_ascii_case(t))
+            })
+        })
         .collect();
     all.sort();
     all.dedup();

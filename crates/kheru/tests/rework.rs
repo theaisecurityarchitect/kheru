@@ -895,3 +895,29 @@ fn a_diagram_two_slides_show_changes_on_one_of_them() {
         assert!(words.contains("{{secret}}") && !words.contains("SECRET"));
     }
 }
+
+#[test]
+fn a_slide_that_is_called_a_diagram_is_none() {
+    let mut pkg = Package::read(&base(), &kheru_ooxml::Limits::default()).unwrap();
+    let all = slides(&pkg);
+    let kind = pkg.get(&all[1]).unwrap().content_type.clone();
+    let xml = text(&pkg, &all[1]);
+    let at = xml.find("<a:t>").unwrap() + "<a:t>".len();
+    let xml = format!("{}{{{{r.name}}}} Build {}", &xml[..at], &xml[at..]);
+    pkg.put_xml(&all[1], &kind, xml).unwrap();
+    pkg.relate(
+        &all[0],
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramData",
+        &all[1],
+    );
+    let file = pkg.write().unwrap();
+    let change = doc(json!([{"slide": 1, "replace": {"Build": "Ship"}}]));
+    if let Ok((done, _)) = run(file.clone(), &change) {
+        assert!(text(&done, &all[1]).contains(" Build "));
+    }
+    let change = json!({"kheru": 1, "edit": "file.pptx",
+        "data": {"r": {"name": "{{secret}}"}, "secret": "SECRET"}, "changes": [{"fill": true}]});
+    let (done, _) = run(file, &change).unwrap_or_else(|p| panic!("{p:?}"));
+    let xml = text(&done, &all[1]);
+    assert!(xml.contains("{{secret}}") && !xml.contains("SECRET"));
+}

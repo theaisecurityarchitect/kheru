@@ -1,6 +1,7 @@
 //! What the theme, the colour map and the style of a shape make of its
 //! colours, fills and lines.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use kheru_ooxml::theme::Theme;
@@ -8,6 +9,7 @@ use kheru_ooxml::{Element, ns};
 use zeno::{Cap, Join};
 
 use crate::canvas::{Pen, Rgba};
+use crate::preset::Shade;
 
 /// A fill with its colours worked out.
 #[derive(Debug, Clone, PartialEq)]
@@ -42,6 +44,29 @@ pub enum Fill {
     },
     /// The fill of the group around.
     Group,
+}
+
+impl Fill {
+    /// The same fill, lighter or darker. Pictures stay as they are.
+    pub fn shaded(&self, shade: Shade) -> Cow<'_, Self> {
+        if shade == Shade::None {
+            return Cow::Borrowed(self);
+        }
+        let mut out = self.clone();
+        match &mut out {
+            Self::Solid(c) => *c = shade.of(*c),
+            Self::Linear { stops, .. } | Self::Path { stops, .. } => {
+                for (_, c) in stops {
+                    *c = shade.of(*c);
+                }
+            }
+            Self::Pattern { fore, back, .. } => {
+                (*fore, *back) = (shade.of(*fore), shade.of(*back));
+            }
+            Self::None | Self::Picture { .. } | Self::Group => {}
+        }
+        Cow::Owned(out)
+    }
 }
 
 /// How an end of a line looks.

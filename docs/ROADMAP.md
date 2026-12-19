@@ -22,6 +22,7 @@ brackets say how far an open item is.
 - [x] Placement by layout, by grid or exact
       (tested in `tests/placement.rs`, described in `docs/FORMAT.md`)
 - [x] Text is measured: overflow is reported or the size adapted, elements do not overlap unnoticed
+      (in a shape the room it leaves counts: a triangle has room only in its middle. Measured in PowerPoint for every preset with `tools/text-rooms.sh`, at three sizes; a test compares)
 - [x] Contrast and smallest text size are checked
 
 ## 3. Content
@@ -65,6 +66,6 @@ brackets say how far an open item is.
 - [x] Accessibility: titles, reading order, alternative text, language
       (a title on every slide, unseen where the layout shows none; warnings for a missing title, picture description or table header; text-less shapes marked as decoration; the language on every piece of text of slides and notes, and once in every chart. An independent review found thirteen things, which are fixed and tested. Checked in the file and after PowerPoint saved it again. Not yet: listening with a screen reader)
 - [x] Slides as pictures, to check them without PowerPoint
-      (crate `kheru-view`: draws the finished file, also of other programs: text, shapes, pictures, tables, charts, diagrams, formulas, shadows; single slides or all on one sheet. All twelve examples compared with PowerPoint slide by slide. What cannot be drawn is said. Not yet: about thirty of the preset shapes, drawn as a plain box; other fonts than Liberation Sans, joined Arabic, SVG without a bitmap, EMF and WMF, reflections and 3-D)
+      (crate `kheru-view`: draws the finished file, also of other programs: text, shapes, pictures, tables, charts, diagrams, formulas, shadows; single slides or all on one sheet. All twelve examples compared with PowerPoint slide by slide. What cannot be drawn is said. All preset shapes, with their handles and shades, were laid beside PowerPoint's, and the room for text in each was measured there. Not yet: other fonts than Liberation Sans, joined Arabic, SVG without a bitmap, EMF and WMF, reflections and 3-D)
 - [x] Encryption with a password
       (AES-256 as a current Office writes it, with the crate `office-lock` of Heseb; a template or a file to change that is encrypted is opened with it. PowerPoint for Mac asked for the password and opened the file)

@@ -352,6 +352,7 @@ size.
   says where it stands in a wider place: `left` by default, `center` or
   `right`.
 - `thickness` is the width of the lines, a twelfth of the size by default.
+  Filled icons have none.
 - An icon is decoration, which a screen reader passes over, unless `alt`
   says what it means. `name`, `rotate`, `shadow` and `animate` work as for
   a shape.
@@ -939,8 +940,9 @@ A template is not trusted:
 - Nothing of its old slides stays: not their notes or comments, the names
   of those who commented, custom properties, or buttons on the master that
   jumped to a slide.
-- Up to 50 masters and 200 layouts of it can be used; further ones are left
-  alone. It may hold 100 placeholders on each and 10 000 slides.
+- Up to 50 masters and 200 layouts of it can be used. A further master that
+  goes beyond that stays in the file but cannot be chosen; if the first one
+  alone does, the file is refused. It may hold 100 placeholders on each and 10 000 slides.
 - A further master that cannot be used, because it has no layouts for
   example, matters only to a slide that names it: the error says why.
 

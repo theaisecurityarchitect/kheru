@@ -10,6 +10,7 @@
 mod canvas;
 mod chart;
 mod custom;
+mod figures;
 mod math;
 mod number;
 mod pixels;

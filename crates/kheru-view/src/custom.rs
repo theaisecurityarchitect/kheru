@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use kheru_ooxml::{Element, ns};
 
 use crate::canvas::{Matrix, Outline, Step};
-use crate::preset::Part;
+use crate::preset::{Part, Shade};
 
 /// The most formulas and the most steps of one shape.
 const MAX_GUIDES: usize = 2000;
@@ -190,6 +190,7 @@ pub fn parts(el: &Element, w: f64, h: f64) -> (Vec<Part>, Option<Area>) {
             outline: outline.moved(&Matrix::scale(sx, sy)),
             fill: path.attr("fill") != Some("none"),
             stroke: crate::style::yes(path, "stroke").unwrap_or(true),
+            shade: path.attr("fill").map_or(Shade::None, Shade::named),
         });
     }
     let room = el.child(ns::A, "rect").map(|r| {

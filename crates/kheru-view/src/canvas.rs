@@ -664,6 +664,32 @@ impl Cover {
         out
     }
 
+    /// What any of these covers.
+    pub fn joined(covers: &[Self]) -> Option<Self> {
+        let left = covers.iter().map(|c| c.left).min()?;
+        let top = covers.iter().map(|c| c.top).min()?;
+        let right = covers.iter().map(|c| c.left + c.width as i64).max()?;
+        let bottom = covers.iter().map(|c| c.top + c.height as i64).max()?;
+        let (width, height) = ((right - left) as usize, (bottom - top) as usize);
+        let mut alpha = vec![0u8; width * height];
+        for c in covers {
+            let (x, y) = ((c.left - left) as usize, (c.top - top) as usize);
+            for (i, row) in c.alpha.chunks_exact(c.width).take(c.height).enumerate() {
+                let at = (y + i) * width + x;
+                for (to, a) in alpha[at..at + c.width].iter_mut().zip(row) {
+                    *to = (*to).max(*a);
+                }
+            }
+        }
+        Some(Self {
+            alpha,
+            left,
+            top,
+            width,
+            height,
+        })
+    }
+
     /// What of this another one leaves free.
     pub fn without(&self, other: &Self) -> Self {
         let mut alpha = self.alpha.clone();

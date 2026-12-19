@@ -998,3 +998,51 @@ fn what_leaves_a_turned_group_starts_where_the_group_is() {
         "{warnings:?}"
     );
 }
+
+#[test]
+fn a_group_turns_about_one_point_also_for_lines_that_leave_it() {
+    let (slides, _) = make(&slide(
+        r#"{"type": "group", "rotate": 180, "elements": [
+                {"type": "shape", "name": "A", "x": 300, "y": 200, "width": 80, "height": 50},
+                {"type": "shape", "x": 420, "y": 200, "width": 80, "height": 50},
+                {"type": "line", "from": [100, 100], "to": "A"},
+                {"type": "line", "name": "L", "from": [300, 200], "to": "O"}]},
+            {"type": "shape", "name": "O", "x": 800, "y": 400, "width": 80, "height": 50}"#,
+    ));
+    // The corner of A the line began at lies opposite now.
+    let [x, y, w, h] = frame(shape(&slides[0], "A"));
+    assert_eq!(
+        way(shape(&slides[0], "L"))[0],
+        ((x + w) as i64, (y + h) as i64)
+    );
+}
+
+#[test]
+fn text_has_the_room_its_shape_leaves() {
+    let words = "Seven words that need three whole lines";
+    let of = |name: &str| {
+        make(&slide(&format!(
+            r#"{{"type": "shape", "shape": "{name}", "x": 100, "y": 200, "width": 180, "height": 90,
+                "content": "{words}"}}"#
+        )))
+        .1
+    };
+    assert_eq!(of("rect"), Vec::new());
+    for name in ["triangle", "diamond", "star"] {
+        assert!(
+            of(name).iter().any(|w| w.message.contains("of height")),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn the_head_of_an_arrow_to_the_left_lies_before_its_end() {
+    for angle in ["340.96", "-19.04"] {
+        let (slides, _) = make(&slide(&format!(
+            r#"{{"type": "shape", "name": "A", "shape": "leftCircularArrow", "adjust": [0.125, {angle}],
+                "x": 100, "y": 100, "width": 200, "height": 200}}"#
+        )));
+        assert!(shape(&slides[0], "A").contains(r#"<a:gd name="adj2" fmla="val -1142400"/>"#));
+    }
+}

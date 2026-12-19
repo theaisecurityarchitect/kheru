@@ -1,13 +1,62 @@
-//! The outlines of the preset shapes of DrawingML, those that are common.
-//! The others are drawn as their frame, and that is reported.
+//! The outlines of the preset shapes of DrawingML: here those of one simple
+//! outline, the others in `figures`. What neither knows is drawn as its frame,
+//! and that is reported.
 
-use crate::canvas::{Matrix, Outline, Step};
+use crate::canvas::{Outline, Rgba, Step};
 
 /// A part of a shape: some are only outlined, and some only filled.
 pub struct Part {
     pub outline: Outline,
     pub fill: bool,
     pub stroke: bool,
+    pub shade: Shade,
+}
+
+impl Part {
+    /// The same once more.
+    pub fn again(&self) -> Self {
+        Self {
+            outline: self.outline.clone(),
+            ..*self
+        }
+    }
+}
+
+/// How much lighter or darker than the fill of its shape a part is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Shade {
+    #[default]
+    None,
+    Lighten,
+    LightenLess,
+    Darken,
+    DarkenLess,
+}
+
+impl Shade {
+    /// The shade a file names.
+    pub fn named(name: &str) -> Self {
+        match name {
+            "lighten" => Self::Lighten,
+            "lightenLess" => Self::LightenLess,
+            "darken" => Self::Darken,
+            "darkenLess" => Self::DarkenLess,
+            _ => Self::None,
+        }
+    }
+
+    /// A colour in this shade.
+    pub fn of(self, [r, g, b, a]: Rgba) -> Rgba {
+        let (to, share) = match self {
+            Self::None => return [r, g, b, a],
+            Self::Lighten => (255, 40),
+            Self::LightenLess => (255, 20),
+            Self::Darken => (0, 40),
+            Self::DarkenLess => (0, 20),
+        };
+        let mix = |v: u8| ((u32::from(v) * (100 - share) + to * share) / 100) as u8;
+        [mix(r), mix(g), mix(b), a]
+    }
 }
 
 /// What is known when a shape is drawn: its size and its adjustments.
@@ -20,7 +69,7 @@ pub struct Frame<'a> {
 impl Frame<'_> {
     /// An adjustment as a share, from its name and its usual value in
     /// hundred-thousandths.
-    fn adj(&self, name: &str, usual: f64) -> f64 {
+    pub fn adj(&self, name: &str, usual: f64) -> f64 {
         let found = self.adjust.iter().find(|(n, _)| n == name);
         let v = found.map_or(usual, |(_, v)| *v);
         if v.is_finite() {
@@ -30,8 +79,13 @@ impl Frame<'_> {
         }
     }
 
+    /// An angle between nothing and a whole turn, as arcs have them.
+    pub fn turn(&self, name: &str, usual: f64) -> f64 {
+        self.angle(name, usual).clamp(0.0, 359.999)
+    }
+
     /// An adjustment that is an angle, in degrees.
-    fn angle(&self, name: &str, usual: f64) -> f64 {
+    pub fn angle(&self, name: &str, usual: f64) -> f64 {
         self.adj(name, usual * 60_000.0) * 100_000.0 / 60_000.0
     }
 }
@@ -41,6 +95,7 @@ fn whole(outline: Outline) -> Vec<Part> {
         outline,
         fill: true,
         stroke: true,
+        shade: Shade::None,
     }]
 }
 
@@ -49,6 +104,7 @@ fn open(outline: Outline) -> Vec<Part> {
         outline,
         fill: false,
         stroke: true,
+        shade: Shade::None,
     }]
 }
 
@@ -173,9 +229,14 @@ pub fn parts(name: &str, f: &Frame) -> Option<Vec<Part>> {
     let ss = w.min(h);
     let (cx, cy) = (w / 2.0, h / 2.0);
     let half = |v: f64| v.clamp(0.0, 0.5);
-    let star = |n: usize, usual: f64| {
+    // The points of a star may reach beyond the ellipse in its frame.
+    let star = |n: usize, usual: f64, wide: f64, high: f64| {
         let a = half(f.adj("adj", usual)) * 2.0;
-        polygon(&regular(n, w, h, Some(a)))
+        let mut p = regular(n, w, h, Some(a));
+        for q in &mut p {
+            *q = (cx + (q.0 - cx) * wide, q.1 * high);
+        }
+        polygon(&p)
     };
     Some(match name {
         "rect" | "flowChartProcess" | "actionButtonBlank" => whole(Outline::rect(0.0, 0.0, w, h)),
@@ -323,21 +384,6 @@ pub fn parts(name: &str, f: &Frame) -> Option<Vec<Part>> {
             o.0.push(Close);
             whole(o)
         }
-        "can" | "flowChartMagneticDisk" => {
-            let r = if name == "can" {
-                ss * half(f.adj("adj", 25_000.0)) / 2.0
-            } else {
-                h / 6.0
-            };
-            let mut o = path(&[Move(0.0, r)]);
-            o.arc(cx, r, 180.0, 180.0);
-            o.0.push(Line(w, h - r));
-            o.arc(cx, r, 0.0, 180.0);
-            o.0.push(Close);
-            let mut lid = path(&[Move(0.0, r)]);
-            lid.arc(cx, r, 180.0, -180.0);
-            with_lines(o, lid)
-        }
         "pentagon" => polygon(&stretched(regular(5, w, h, None), w, h)),
         "hexagon" => {
             let x = (ss * f.adj("adj", 25_000.0).max(0.0)).min(cx);
@@ -355,21 +401,28 @@ pub fn parts(name: &str, f: &Frame) -> Option<Vec<Part>> {
             let r = ss * half(f.adj("adj", 29_289.0));
             whole(corners(0.0, 0.0, w, h, [-r; 4]))
         }
-        "decagon" => polygon(&stretched(regular(10, w, h, None), w, h)),
-        "dodecagon" => polygon(&stretched(regular(12, w, h, None), w, h)),
-        "star4" => star(4, 12_500.0),
-        "star5" => {
-            let a = half(f.adj("adj", 19_098.0)) * 2.0;
-            polygon(&stretched(regular(5, w, h, Some(a)), w, h))
+        "decagon" | "dodecagon" => {
+            // These stand on a side.
+            let n = if name == "decagon" { 10 } else { 12 };
+            let first = if n == 10 { 0.0 } else { 15.0_f64.to_radians() };
+            let p = (0..n)
+                .map(|i| {
+                    let t = first + std::f64::consts::TAU * f64::from(i) / f64::from(n);
+                    (t.cos(), t.sin())
+                })
+                .collect();
+            polygon(&stretched(p, w, h))
         }
-        "star6" => star(6, 28_868.0),
-        "star7" => star(7, 34_601.0),
-        "star8" => star(8, 37_500.0),
-        "star10" => star(10, 42_533.0),
-        "star12" => star(12, 37_500.0),
-        "star16" => star(16, 37_500.0),
-        "star24" => star(24, 37_500.0),
-        "star32" => star(32, 37_500.0),
+        "star4" => star(4, 12_500.0, 1.0, 1.0),
+        "star5" => star(5, 19_098.0, 1.051_46, 1.105_57),
+        "star6" => star(6, 28_868.0, 1.154_7, 1.0),
+        "star7" => star(7, 34_601.0, 1.025_72, 1.052_1),
+        "star8" => star(8, 37_500.0, 1.0, 1.0),
+        "star10" => star(10, 42_533.0, 1.051_46, 1.0),
+        "star12" => star(12, 37_500.0, 1.0, 1.0),
+        "star16" => star(16, 37_500.0, 1.0, 1.0),
+        "star24" => star(24, 37_500.0, 1.0, 1.0),
+        "star32" => star(32, 37_500.0, 1.0, 1.0),
         "plus" => {
             let a = ss * half(f.adj("adj", 25_000.0));
             polygon(&[
@@ -474,11 +527,10 @@ pub fn parts(name: &str, f: &Frame) -> Option<Vec<Part>> {
                 Cubic(z, h - (h - y) / 4.0, (z + w) / 2.0, h, w, h),
             ]))
         }
-        "arc" | "pie" | "chord" | "flowChartPie" => {
+        "pie" | "chord" | "flowChartPie" => {
             let (from, to) = match name {
-                "arc" => (f.angle("adj1", 270.0), f.angle("adj2", 0.0)),
-                "chord" => (f.angle("adj1", 45.0), f.angle("adj2", 270.0)),
-                _ => (f.angle("adj1", 0.0), f.angle("adj2", 270.0)),
+                "chord" => (f.turn("adj1", 45.0), f.turn("adj2", 270.0)),
+                _ => (f.turn("adj1", 0.0), f.turn("adj2", 270.0)),
             };
             let swing = (to - from).rem_euclid(360.0);
             let r = from.to_radians();
@@ -487,7 +539,6 @@ pub fn parts(name: &str, f: &Frame) -> Option<Vec<Part>> {
             let mut o = path(&[Move(begin.0, begin.1)]);
             o.arc(cx, cy, from, swing);
             match name {
-                "arc" => open(o),
                 "chord" => {
                     o.0.push(Close);
                     whole(o)
@@ -505,7 +556,7 @@ pub fn parts(name: &str, f: &Frame) -> Option<Vec<Part>> {
             whole(o)
         }
         "blockArc" => {
-            let (from, to) = (f.angle("adj1", 180.0), f.angle("adj2", 0.0));
+            let (from, to) = (f.turn("adj1", 180.0), f.turn("adj2", 0.0));
             let d = ss * half(f.adj("adj3", 25_000.0));
             let swing = (to - from).rem_euclid(360.0);
             let on = |deg: f64, rx: f64, ry: f64| {
@@ -566,50 +617,6 @@ pub fn parts(name: &str, f: &Frame) -> Option<Vec<Part>> {
             o.0.push(Close);
             whole(o)
         }
-        "foldedCorner" => {
-            let d = ss * half(f.adj("adj", 16_667.0));
-            with_lines(
-                Outline::polygon(&[(0.0, 0.0), (w, 0.0), (w, h - d), (w - d, h), (0.0, h)]),
-                path(&[
-                    Move(w - d, h),
-                    Line(w - d * 0.8, h - d * 0.8),
-                    Line(w, h - d),
-                ]),
-            )
-        }
-        "bevel" => {
-            let d = ss * half(f.adj("adj", 12_500.0));
-            let mut lines = Outline::rect(d, d, w - 2.0 * d, h - 2.0 * d);
-            for (a, b, c, e) in [
-                (0.0, 0.0, d, d),
-                (w, 0.0, w - d, d),
-                (w, h, w - d, h - d),
-                (0.0, h, d, h - d),
-            ] {
-                lines.0.extend([Move(a, b), Line(c, e)]);
-            }
-            with_lines(Outline::rect(0.0, 0.0, w, h), lines)
-        }
-        "cube" => {
-            let d = ss * f.adj("adj", 25_000.0).clamp(0.0, 1.0);
-            with_lines(
-                Outline::polygon(&[
-                    (0.0, d),
-                    (d, 0.0),
-                    (w, 0.0),
-                    (w, h - d),
-                    (w - d, h),
-                    (0.0, h),
-                ]),
-                path(&[
-                    Move(0.0, d),
-                    Line(w - d, d),
-                    Line(w, 0.0),
-                    Move(w - d, d),
-                    Line(w - d, h),
-                ]),
-            )
-        }
         "teardrop" => {
             let a = f.adj("adj", 100_000.0).clamp(0.0, 2.0);
             let (x, y) = (cx + cx * a, cy - cy * a);
@@ -627,41 +634,6 @@ pub fn parts(name: &str, f: &Frame) -> Option<Vec<Part>> {
             Cubic(-w * 0.520_83, h / 4.0, w * 0.291_67, -h / 3.0, cx, h / 4.0),
             Close,
         ])),
-        "cloud" | "cloudCallout" => {
-            // Eleven arcs along an ellipse, in a field of 43 200.
-            let k = (w / 43_200.0, h / 43_200.0);
-            let mut o = path(&[Move(3900.0, 14_370.0)]);
-            for (rx, ry, start, swing) in [
-                (6753.0, 9190.0, -11_429_249.0, 7_426_832.0),
-                (5333.0, 7267.0, -8_646_143.0, 5_396_714.0),
-                (4365.0, 5945.0, -8_748_475.0, 5_983_381.0),
-                (4857.0, 6595.0, -7_859_164.0, 7_034_504.0),
-                (5333.0, 7273.0, -4_722_533.0, 6_541_615.0),
-                (6775.0, 9220.0, -2_776_035.0, 7_816_140.0),
-                (5785.0, 7867.0, 37_501.0, 6_842_000.0),
-                (6752.0, 9215.0, 1_347_096.0, 6_910_353.0),
-                (7720.0, 10_543.0, 3_974_558.0, 4_542_661.0),
-                (4360.0, 5918.0, -16_496_525.0, 8_804_134.0),
-                (4345.0, 5945.0, -14_809_710.0, 9_151_131.0),
-            ] {
-                let d = 60_000.0;
-                o.arc(rx, ry, start / d, swing / d);
-            }
-            o.0.push(Close);
-            // Its angles are those in the square field.
-            let mut o = o.moved(&Matrix::scale(k.0, k.1));
-            if name == "cloudCallout" {
-                let (x, y) = (
-                    cx + w * f.adj("adj1", -20_833.0),
-                    cy + h * f.adj("adj2", 62_500.0),
-                );
-                for (t, r) in [(0.72, 0.07), (0.88, 0.045), (1.0, 0.025)] {
-                    let (a, b) = (cx + (x - cx) * t, cy + (y - cy) * t);
-                    o.add_ellipse(a - ss * r, b - ss * r, 2.0 * ss * r, 2.0 * ss * r);
-                }
-            }
-            whole(o)
-        }
         "wedgeRectCallout" | "wedgeRoundRectCallout" | "wedgeEllipseCallout" => {
             let (x, y) = (
                 cx + w * f.adj("adj1", -20_833.0),
@@ -723,73 +695,6 @@ pub fn parts(name: &str, f: &Frame) -> Option<Vec<Part>> {
             o.0.push(Close);
             whole(o)
         }
-        "leftBracket" | "rightBracket" | "leftBrace" | "rightBrace" | "bracketPair"
-        | "bracePair" => {
-            let mut o = Outline::default();
-            let brace = name.contains("race");
-            let pair = name.ends_with("Pair");
-            let r = if pair {
-                ss * half(f.adj("adj", if brace { 8333.0 } else { 16_667.0 }))
-            } else {
-                (ss * half(f.adj(if brace { "adj1" } else { "adj" }, 8333.0))).min(h / 4.0)
-            };
-            let depth = if pair { r } else { w };
-            let mid = h * if brace && !pair {
-                f.adj("adj2", 50_000.0).clamp(0.0, 1.0)
-            } else {
-                0.5
-            };
-            let mut side = |left: bool| {
-                let x = |v: f64| if left { v } else { w - v };
-                let way = if left { 1.0 } else { -1.0 };
-                if brace {
-                    let half = depth / 2.0;
-                    let half = if pair { depth } else { half };
-                    let far = if pair { 2.0 * depth } else { depth };
-                    let spine = far - half;
-                    o.0.push(Move(x(far), 0.0));
-                    o.arc(half, r, 270.0, -90.0 * way);
-                    o.0.push(Line(x(spine), mid - r));
-                    o.0.push(Quad(x(spine), mid, x(0.0), mid));
-                    o.0.push(Quad(x(spine), mid, x(spine), mid + r));
-                    o.0.push(Line(x(spine), h - r));
-                    o.arc(half, r, if left { 180.0 } else { 0.0 }, -90.0 * way);
-                } else {
-                    o.0.push(Move(x(depth), 0.0));
-                    o.arc(depth, r, 270.0, -90.0 * way);
-                    o.0.push(Line(x(0.0), h - r));
-                    o.arc(depth, r, if left { 180.0 } else { 0.0 }, -90.0 * way);
-                }
-            };
-            if pair || name.starts_with("left") {
-                side(true);
-            }
-            if pair || name.starts_with("right") {
-                side(false);
-            }
-            open(o)
-        }
-        "moon" => {
-            let a = w * (1.0 - f.adj("adj", 50_000.0).clamp(0.0, 0.875));
-            let mut o = path(&[Move(w, h)]);
-            o.arc(w, cy, 90.0, 180.0);
-            o.0.push(Cubic(w - a * 1.33, h * 0.25, w - a * 1.33, h * 0.75, w, h));
-            o.0.push(Close);
-            whole(o)
-        }
-        "sun" => {
-            let a = f.adj("adj", 25_000.0).clamp(0.125, 0.468_75);
-            let mut o = Outline::default();
-            for i in 0..8 {
-                let t = std::f64::consts::FRAC_PI_4 * f64::from(i);
-                let on = |t: f64, r: f64| (cx + cx * r * t.cos(), cy + cy * r * t.sin());
-                let inner = 1.0 - a * 1.5;
-                o.figure(&[on(t, 1.0), on(t + 0.2, inner), on(t - 0.2, inner)]);
-            }
-            let r = 1.0 - 2.0 * a;
-            o.add_ellipse(cx * (1.0 - r), cy * (1.0 - r), w * r, h * r);
-            whole(o)
-        }
         "lightningBolt" => {
             let p: Vec<(f64, f64)> = [
                 (8472, 0),
@@ -812,13 +717,16 @@ pub fn parts(name: &str, f: &Frame) -> Option<Vec<Part>> {
             let d = ss * half(f.adj("adj", 18_750.0));
             let mut o = Outline::ellipse(0.0, 0.0, w, h);
             let (rx, ry) = (cx - d, cy - d);
-            // Two halves are left open beside the bar.
-            let across = (d / 2.0 / rx.min(ry).max(1.0e-9)).clamp(0.0, 0.95).asin();
+            // Two halves are left open beside the bar, which runs from corner
+            // to corner.
+            let way = h.atan2(w);
+            let far = rx * ry / (rx * way.sin()).hypot(ry * way.cos()).max(1.0e-9);
+            let (way, across) = (
+                way.to_degrees(),
+                (d / 2.0).atan2(far.max(1.0e-9)).to_degrees(),
+            );
             for side in [0.0, 180.0] {
-                let (a, b) = (
-                    side + 45.0 - 180.0 + across.to_degrees(),
-                    side + 45.0 - across.to_degrees(),
-                );
+                let (a, b) = (side + way - 180.0 + across, side + way - across);
                 let r = a.to_radians();
                 let t = (rx * r.sin()).atan2(ry * r.cos());
                 let begin = (cx + rx * t.cos(), cy + ry * t.sin());
@@ -851,9 +759,9 @@ pub fn parts(name: &str, f: &Frame) -> Option<Vec<Part>> {
             let l = w * 0.132_55;
             whole(Outline::rect(l, cy - a, w - 2.0 * l, 2.0 * a))
         }
-        "mathEqual" | "mathNotEqual" => {
+        "mathEqual" => {
             let a = h * f.adj("adj1", 23_520.0).clamp(0.0, 0.367_45);
-            let gap = h * f.adj(if name == "mathEqual" { "adj2" } else { "adj3" }, 11_760.0) / 2.0;
+            let gap = h * f.adj("adj2", 11_760.0) / 2.0;
             let l = w * 0.132_55;
             let mut o = Outline::rect(l, cy - gap - a, w - 2.0 * l, a);
             o.0.extend(Outline::rect(l, cy + gap, w - 2.0 * l, a).0);
@@ -861,8 +769,9 @@ pub fn parts(name: &str, f: &Frame) -> Option<Vec<Part>> {
         }
         "mathDivide" => {
             let a = h * f.adj("adj1", 23_520.0).clamp(0.01, 0.367_45) / 2.0;
-            let r = h * f.adj("adj3", 11_760.0).clamp(0.01, 0.2);
-            let gap = h * f.adj("adj2", 5880.0).max(0.0);
+            let free = h * 0.734_9 - 2.0 * a;
+            let r = (h * f.adj("adj3", 11_760.0).max(0.01)).min(free / 4.0);
+            let gap = (h * f.adj("adj2", 5880.0).max(0.0)).min((free - 4.0 * r).max(0.0));
             let l = w * 0.132_55;
             let mut o = Outline::rect(l, cy - a, w - 2.0 * l, 2.0 * a);
             o.add_ellipse(cx - r, cy - a - gap - 2.0 * r, 2.0 * r, 2.0 * r);
@@ -871,7 +780,7 @@ pub fn parts(name: &str, f: &Frame) -> Option<Vec<Part>> {
         }
         "mathMultiply" => {
             let a = ss * f.adj("adj1", 23_520.0).clamp(0.0, 0.519_65) / 2.0;
-            let reach = w.hypot(h) * 0.5 * 0.65;
+            let reach = w.hypot(h) * 0.259_83;
             let dir = h.atan2(w);
             let mut p = Vec::new();
             // Four arms, each with two corners, and the corners between them.
@@ -905,11 +814,15 @@ pub fn parts(name: &str, f: &Frame) -> Option<Vec<Part>> {
                 )
                 .clamp(0.0, 0.2);
             let waves = if name == "doubleWave" { 2 } else { 1 };
-            let len = w / f64::from(waves);
+            // The upper edge may stand aside from the lower one.
+            let aside = 2.0 * w * f.adj("adj2", 0.0).clamp(-0.1, 0.1);
+            let wide = w - aside.abs();
+            let (above, below) = ((-aside).max(0.0), aside.max(0.0));
+            let len = wide / f64::from(waves);
             let k = a * 10.0 / 3.0;
-            let mut o = path(&[Move(0.0, a)]);
+            let mut o = path(&[Move(above, a)]);
             for i in 0..waves {
-                let x = len * f64::from(i);
+                let x = above + len * f64::from(i);
                 o.0.push(Cubic(
                     x + len / 3.0,
                     a - k,
@@ -919,9 +832,9 @@ pub fn parts(name: &str, f: &Frame) -> Option<Vec<Part>> {
                     a,
                 ));
             }
-            o.0.push(Line(w, h - a));
+            o.0.push(Line(below + wide, h - a));
             for i in (0..waves).rev() {
-                let x = len * f64::from(i);
+                let x = below + len * f64::from(i);
                 o.0.push(Cubic(
                     x + len * 2.0 / 3.0,
                     h - a + k,
@@ -934,7 +847,7 @@ pub fn parts(name: &str, f: &Frame) -> Option<Vec<Part>> {
             o.0.push(Close);
             whole(o)
         }
-        _ => return None,
+        _ => return crate::figures::parts(name, f),
     })
 }
 
@@ -942,94 +855,19 @@ pub fn parts(name: &str, f: &Frame) -> Option<Vec<Part>> {
 mod tests {
     use super::*;
 
-    const NAMES: &[&str] = &[
-        "rect",
-        "roundRect",
-        "round1Rect",
-        "round2SameRect",
-        "round2DiagRect",
-        "snip1Rect",
-        "snip2SameRect",
-        "snip2DiagRect",
-        "snipRoundRect",
-        "ellipse",
-        "triangle",
-        "rtTriangle",
-        "diamond",
-        "parallelogram",
-        "trapezoid",
-        "pentagon",
-        "hexagon",
-        "heptagon",
-        "octagon",
-        "decagon",
-        "dodecagon",
-        "star4",
-        "star5",
-        "star6",
-        "star8",
-        "star12",
-        "plus",
-        "rightArrow",
-        "leftArrow",
-        "upArrow",
-        "downArrow",
-        "leftRightArrow",
-        "upDownArrow",
-        "notchedRightArrow",
-        "homePlate",
-        "chevron",
-        "line",
-        "bentConnector3",
-        "curvedConnector3",
-        "curvedConnector4",
-        "arc",
-        "pie",
-        "chord",
-        "donut",
-        "blockArc",
-        "frame",
-        "halfFrame",
-        "corner",
-        "diagStripe",
-        "plaque",
-        "foldedCorner",
-        "bevel",
-        "cube",
-        "can",
-        "teardrop",
-        "heart",
-        "cloud",
-        "wedgeRectCallout",
-        "wedgeRoundRectCallout",
-        "wedgeEllipseCallout",
-        "leftBracket",
-        "rightBracket",
-        "leftBrace",
-        "rightBrace",
-        "bracketPair",
-        "bracePair",
-        "moon",
-        "sun",
-        "lightningBolt",
-        "noSmoking",
-        "mathPlus",
-        "mathMinus",
-        "mathMultiply",
-        "mathDivide",
-        "mathEqual",
-        "wave",
-        "doubleWave",
-        "flowChartDocument",
-        "flowChartDelay",
-        "flowChartDisplay",
-        "flowChartOnlineStorage",
-        "flowChartMagneticDisk",
-    ];
+    use kheru_ooxml::drawing::PRESETS as NAMES;
 
     /// Apart from callouts, a shape stays in its frame.
     #[test]
     fn shapes_stay_in_their_frames() {
+        // Callouts, and some whose corners reach out in PowerPoint too.
+        let free = [
+            "allout",
+            "swooshArrow",
+            "CircularArrow",
+            "circularArrow",
+            "mathNotEqual",
+        ];
         for name in NAMES {
             for (w, h) in [(200.0, 100.0), (60.0, 180.0)] {
                 let f = Frame { w, h, adjust: &[] };
@@ -1044,8 +882,8 @@ mod tests {
                             Step::Close => at,
                         };
                         at = end;
-                        let slack = if name.contains("allout") {
-                            40.0
+                        let slack = if free.iter().any(|f| name.contains(f)) {
+                            100.0
                         } else if *name == "cloud" {
                             6.0
                         } else {
@@ -1068,9 +906,10 @@ mod tests {
     fn wild_adjustments_do_no_harm() {
         for name in NAMES {
             for v in [f64::NAN, -1.0e12, 1.0e12, f64::INFINITY] {
-                let adjust: Vec<(String, f64)> = ["adj", "adj1", "adj2", "adj3"]
-                    .map(|n| (n.to_owned(), v))
-                    .to_vec();
+                let adjust: Vec<(String, f64)> =
+                    ["adj", "adj1", "adj2", "adj3", "adj4", "adj5", "adj8"]
+                        .map(|n| (n.to_owned(), v))
+                        .to_vec();
                 for (w, h) in [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)] {
                     let _ = parts(
                         name,
