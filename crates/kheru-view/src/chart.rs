@@ -995,8 +995,14 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
         let (x, y, w, h) = area;
         let r = (w.min(h) / 2.0 - look.size * 1.8).max(5.0);
         let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+        // Reversed categories run against the clock.
+        let way = if axes(plot).iter().any(|a| !a.values && a.reversed) {
+            -1.0
+        } else {
+            1.0
+        };
         let spot = |i: usize, t: f64| {
-            let a = std::f64::consts::TAU * i as f64 / n as f64 - std::f64::consts::FRAC_PI_2;
+            let a = way * std::f64::consts::TAU * i as f64 / n as f64 - std::f64::consts::FRAC_PI_2;
             (cx + r * t * a.cos(), cy + r * t * a.sin())
         };
         let grid = c(axis.el, "majorGridlines")
@@ -1236,12 +1242,7 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
             if !axis.shown {
                 continue;
             }
-            let side = match val(axis.el, "axPos") {
-                Some("l") => 0,
-                Some("t") => 1,
-                Some("r") => 2,
-                _ => 3,
-            };
+            let side = side_of(axis, &all);
             let look = self.style(Some(axis.el), 10.0);
             let hidden = val(axis.el, "tickLblPos") == Some("none");
             let labels = if hidden {
@@ -1277,7 +1278,7 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
             };
             let title = self.title(c(axis.el, "title"), 10.0);
             // Beside the chart a title runs upwards unless it says otherwise.
-            let mut turn = if side % 2 == 0 { -90.0 } else { 0.0 };
+            let mut turn = if side.is_multiple_of(2) { -90.0 } else { 0.0 };
             if let Some(t) = c(axis.el, "title") {
                 t.walk(&mut |e| {
                     if e.is(ns::A, "bodyPr")
@@ -1293,7 +1294,7 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                     .note("the name of the units of an axis is not drawn");
             }
             let deep = title.as_ref().map_or(0.0, |(text, look)| {
-                if side % 2 == 0 && turn.abs() < 1.0 {
+                if side.is_multiple_of(2) && turn.abs() < 1.0 {
                     (text::width(look, text) + look.size * 0.6).min(w * 0.4)
                 } else {
                     look.size * 1.6
@@ -1656,6 +1657,13 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                 2 => px + pw,
                 _ => py + ph,
             };
+            // The end of the other axis that this one crosses at.
+            let end = |high: bool| match (lies, high != other.is_some_and(|o| o.reversed)) {
+                (true, true) => py,
+                (true, false) => py + ph,
+                (false, true) => px + pw,
+                (false, false) => px,
+            };
             let crossing = match (val(axis.el, "crosses"), other) {
                 (Some("autoZero") | None, Some(o)) if o.values => {
                     let t = o.at(o.zero()).clamp(0.0, 1.0);
@@ -1665,6 +1673,8 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                         px + pw * t
                     }
                 }
+                (Some("max"), Some(_)) => end(true),
+                (Some("min" | "autoZero") | None, Some(_)) => end(false),
                 _ => outer,
             };
             if let Some(line) = self.line_for(c(axis.el, "spPr"), Some([191, 191, 191, 255]), 0.75)
@@ -1734,8 +1744,15 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                             _ => {
                                 let lines = wrapped(&names[i], &d.look, each * skip as f64 * 0.95);
                                 let tall = d.look.size * 1.2;
-                                for (k, line) in lines.iter().take(3).enumerate() {
-                                    let y = base + gap + d.look.size * 0.5 + tall * k as f64;
+                                let shown = lines.len().min(3);
+                                // Above the chart the last line stands at it.
+                                let first = if d.side == 1 {
+                                    base - gap - d.look.size * 0.5 - tall * (shown - 1) as f64
+                                } else {
+                                    base + gap + d.look.size * 0.5
+                                };
+                                for (k, line) in lines.iter().take(shown).enumerate() {
+                                    let y = first + tall * k as f64;
                                     self.say(line, px + pw * t, y, 0.5, &d.look);
                                 }
                             }
@@ -1929,6 +1946,36 @@ fn unit(axis: &Element) -> f64 {
         .or_else(|| num(units, "custUnit"))
         .filter(|u| *u > 0.0)
         .unwrap_or(1.0)
+}
+
+/// The side the labels of an axis stand on: 0 left, 1 above, 2 right,
+/// 3 below. PowerPoint does not look at `axPos` for more than whether the
+/// axis lies; the side follows from where it crosses the other axis and
+/// from which way that one runs.
+fn side_of(axis: &Axis, all: &[Axis]) -> usize {
+    let said = match val(axis.el, "axPos") {
+        Some("l") => 0,
+        Some("t") => 1,
+        Some("r") => 2,
+        _ => 3,
+    };
+    let Some(other) = all
+        .iter()
+        .find(|a| val(axis.el, "crossAx").is_some_and(|id| id == a.id))
+    else {
+        return said;
+    };
+    let high = match val(axis.el, "tickLblPos") {
+        Some("low") => false,
+        Some("high") => true,
+        _ => val(axis.el, "crosses") == Some("max"),
+    };
+    match (said % 2 == 1, high != other.reversed) {
+        (true, true) => 1,
+        (true, false) => 3,
+        (false, true) => 2,
+        (false, false) => 0,
+    }
 }
 
 fn axes(plot: &Element) -> Vec<Axis<'_>> {

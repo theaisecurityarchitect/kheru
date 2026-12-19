@@ -471,6 +471,9 @@ impl<'a> Reader<'a> {
                 self.limits.max_xml_nodes as u64,
             ));
         }
+        if self.nodes.is_multiple_of(4096) {
+            self.limits.in_time()?;
+        }
         Ok(())
     }
 
@@ -559,6 +562,7 @@ fn close<'a>(scopes: &mut Vec<&'a str>, bound: &mut HashMap<&'a str, Vec<Arc<str
 /// the formats this crate reads has one, and refusing it rules out entity
 /// expansion and external entities.
 pub fn parse(bytes: &[u8], limits: &Limits) -> Result<Element> {
+    limits.in_time()?;
     if bytes.len() as u64 > limits.max_xml_bytes {
         return Err(limit("bytes in an XML part", limits.max_xml_bytes));
     }

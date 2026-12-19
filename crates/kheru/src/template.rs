@@ -1183,7 +1183,14 @@ pub fn read(
                 .hint("hand it over opened: \"kheru render\" takes --password-file, and the crate office-lock opens it for a library"),
         );
     }
-    let mut package = Package::read(bytes, limits).map_err(|e| {
+    let timed = PackageLimits {
+        deadline: limits.deadline.or(deadline),
+        ..limits.clone()
+    };
+    let mut package = Package::read(bytes, &timed).map_err(|e| {
+        if e == kheru_ooxml::Error::Late {
+            return too_late();
+        }
         problem(format!(
             "the template is not a presentation that can be read: {e}"
         ))

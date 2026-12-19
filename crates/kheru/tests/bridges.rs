@@ -308,3 +308,19 @@ fn many_wrong_totals_take_no_time() {
     assert_eq!(problems[0].path, "/slides/0/chart/totals");
     assert!(begun.elapsed().as_secs() < 20, "{:?}", begun.elapsed());
 }
+
+#[test]
+fn a_filled_radar_tells_that_it_has_no_markers() {
+    let radar = |filled: bool| {
+        json!({"kind": "radar", "alt": "x", "categories": ["a", "b", "c"], "filled": filled,
+               "markers": true, "series": [{"name": "N", "values": [1, 2, 3]}]})
+    };
+    let told = |filled| {
+        let (_, warnings) = done(&radar(filled));
+        warnings
+            .iter()
+            .filter(|w| w.path.ends_with("/markers"))
+            .count()
+    };
+    assert_eq!((told(true), told(false)), (1, 0));
+}

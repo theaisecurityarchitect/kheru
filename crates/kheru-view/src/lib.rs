@@ -242,9 +242,21 @@ impl Picture {
     }
 }
 
+/// Reads the package in the time there is for drawing.
+fn open(pptx: &[u8], limits: &Limits) -> Result<Package, String> {
+    let timed = kheru_ooxml::Limits {
+        deadline: limits
+            .package
+            .deadline
+            .or_else(|| std::time::Instant::now().checked_add(limits.max_time)),
+        ..limits.package.clone()
+    };
+    Package::read(pptx, &timed).map_err(|e| e.to_string())
+}
+
 /// How many slides a presentation has.
 pub fn count(pptx: &[u8], limits: &Limits) -> Result<usize, String> {
-    let package = Package::read(pptx, &limits.package).map_err(|e| e.to_string())?;
+    let package = open(pptx, limits)?;
     Ok(slide::Deck::new(&package, limits)?.slides.len())
 }
 
@@ -257,7 +269,7 @@ pub fn draw_each(
     limits: &Limits,
     mut each: impl FnMut(Picture) -> Result<(), String>,
 ) -> Result<(), String> {
-    let package = Package::read(pptx, &limits.package).map_err(|e| e.to_string())?;
+    let package = open(pptx, limits)?;
     let deck = slide::Deck::new(&package, limits)?;
     let all: Vec<usize> = if options.slides.is_empty() {
         (1..=deck.slides.len()).collect()

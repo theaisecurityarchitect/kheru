@@ -138,6 +138,7 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Vec<Entry>> {
     let mut total: u64 = 0;
     let mut at = cd_offset as usize;
     for _ in 0..count {
+        limits.in_time()?;
         if at + 46 > cd_end || u32_at(bytes, at)? != 0x0201_4B50 {
             return zip_err("the directory is damaged");
         }
@@ -180,6 +181,12 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Vec<Entry>> {
                 "bytes in one file of the archive",
                 limits.max_part_bytes,
             ));
+        }
+        if let Some(most) = limits.max_ratio
+            && size > 1 << 20
+            && u64::from(size) > u64::from(packed).saturating_mul(most)
+        {
+            return Err(limit("times a file of the archive grows", most));
         }
         total += u64::from(size);
         if total > limits.max_total_bytes {
@@ -424,6 +431,33 @@ mod tests {
             ..Limits::default()
         };
         assert!(matches!(read(&bytes, &archive), Err(Error::Limit { .. })));
+    }
+
+    #[test]
+    fn growth_and_time_can_be_limited() {
+        let mut w = Writer::new();
+        w.add("a", &vec![0; 2 << 20]).unwrap();
+        w.add("small", &[0; 4096]).unwrap();
+        let bytes = w.finish().unwrap();
+        assert!(read(&bytes, &Limits::default()).is_ok());
+        let tight = |max_ratio| Limits {
+            max_ratio: Some(max_ratio),
+            ..Limits::default()
+        };
+        assert!(matches!(
+            read(&bytes, &tight(100)),
+            Err(crate::Error::Limit { limit: 100, .. })
+        ));
+        assert!(read(&bytes, &tight(2000)).is_ok());
+        let over = Limits {
+            deadline: Some(std::time::Instant::now()),
+            ..Limits::default()
+        };
+        assert_eq!(read(&bytes, &over).unwrap_err(), crate::Error::Late);
+        assert_eq!(
+            crate::xml::parse(b"<a/>", &over).unwrap_err(),
+            crate::Error::Late
+        );
     }
 
     #[test]

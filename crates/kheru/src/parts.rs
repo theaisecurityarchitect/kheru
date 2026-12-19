@@ -1271,6 +1271,13 @@ impl Builder<'_> {
             PlotKind::Bar { .. } => 1,
             _ => 2,
         });
+        if e.kind == ChartKind::Radar && e.filled && e.markers == Some(true) {
+            self.warn(
+                &format!("{path}/markers"),
+                "a filled radar chart shows no markers",
+                Some("leave out \"filled\" to see the markers"),
+            );
+        }
         if round && e.series.len() > 1 {
             self.warn(
                 &format!("{path}/series"),

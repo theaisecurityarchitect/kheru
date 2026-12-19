@@ -688,7 +688,11 @@ fn write_series(
             if filled {
                 w.start("c:spPr");
                 color.with_alpha(0.35).write_solid(w);
-                Line::solid(color, s.line_width.unwrap_or(style.line_width)).write(w, "a:ln");
+                Line {
+                    dash: s.dash,
+                    ..Line::solid(color, s.line_width.unwrap_or(style.line_width))
+                }
+                .write(w, "a:ln");
                 w.end();
             } else {
                 line_props(w, s, &color, style, true);
@@ -925,6 +929,8 @@ struct AxisSpec<'a> {
     axis: &'a Axis,
     /// Crosses the other axis at its far end, as a secondary axis does.
     far: bool,
+    /// The axis it crosses runs the other way, so its ends have changed sides.
+    turned: bool,
     /// A hidden helper that only exists so a secondary value axis has a partner.
     helper: bool,
     cross_between: Option<&'static str>,
@@ -996,7 +1002,13 @@ fn write_axis(w: &mut XmlWriter, spec: &AxisSpec, style: &ChartStyle) {
     w.val("c:majorTickMark", "none");
     w.val("c:minorTickMark", "none");
     // Names stand at the edge, not within the columns of losses.
-    w.val("c:tickLblPos", if spec.far { "nextTo" } else { "low" });
+    // "Low" is the side of the first category, wherever that is.
+    let labels = match (spec.far, spec.turned) {
+        (true, _) => "nextTo",
+        (false, false) => "low",
+        (false, true) => "high",
+    };
+    w.val("c:tickLblPos", labels);
     w.start("c:spPr");
     Fill::None.write(w);
     if axis.line {
@@ -1007,7 +1019,12 @@ fn write_axis(w: &mut XmlWriter, spec: &AxisSpec, style: &ChartStyle) {
     w.end();
     text_props(w, &style.text);
     w.val("c:crossAx", spec.cross);
-    w.val("c:crosses", if spec.far { "max" } else { "autoZero" });
+    let crosses = if spec.far == spec.turned {
+        "autoZero"
+    } else {
+        "max"
+    };
+    w.val("c:crosses", crosses);
     if spec.tag == "c:catAx" {
         w.val("c:auto", 1);
         w.val("c:lblAlgn", "ctr");
@@ -1231,21 +1248,25 @@ impl Chart {
                     ..
                 }
             );
-            let percent = self.plots.iter().any(|p| {
-                !p.secondary
-                    && matches!(
-                        p.kind,
-                        PlotKind::Bar {
-                            grouping: Grouping::PercentStacked,
-                            ..
-                        } | PlotKind::Line {
-                            grouping: Grouping::PercentStacked,
-                            ..
-                        } | PlotKind::Area {
-                            grouping: Grouping::PercentStacked
-                        }
-                    )
-            });
+            // Shares of a hundred are shares on whichever axis they stand.
+            let shares = |secondary: bool| {
+                let percent = self.plots.iter().any(|p| {
+                    p.secondary == secondary
+                        && matches!(
+                            p.kind,
+                            PlotKind::Bar {
+                                grouping: Grouping::PercentStacked,
+                                ..
+                            } | PlotKind::Line {
+                                grouping: Grouping::PercentStacked,
+                                ..
+                            } | PlotKind::Area {
+                                grouping: Grouping::PercentStacked
+                            }
+                        )
+                });
+                percent.then_some("0%")
+            };
             let between = if self
                 .plots
                 .iter()
@@ -1256,6 +1277,8 @@ impl Chart {
                 "between"
             };
             let xy = first.uses_xy();
+            // The axis of a radar starts at the centre, whichever way round.
+            let turned = self.category_axis.reversed && !matches!(first, PlotKind::Radar { .. });
             write_axis(
                 &mut w,
                 &AxisSpec {
@@ -1265,6 +1288,8 @@ impl Chart {
                     position: if horizontal { "l" } else { "b" },
                     axis: &self.category_axis,
                     far: false,
+                    // Names follow the zero line when the values are reversed.
+                    turned: false,
                     helper: false,
                     cross_between: xy.then_some("midCat"),
                     default_format: None,
@@ -1280,9 +1305,10 @@ impl Chart {
                     position: if horizontal { "b" } else { "l" },
                     axis: &self.value_axis,
                     far: false,
+                    turned,
                     helper: false,
                     cross_between: Some(between),
-                    default_format: percent.then_some("0%"),
+                    default_format: shares(false),
                 },
                 style,
             );
@@ -1296,6 +1322,7 @@ impl Chart {
                         position: "b",
                         axis: &self.category_axis,
                         far: false,
+                        turned: false,
                         helper: true,
                         cross_between: xy.then_some("midCat"),
                         default_format: None,
@@ -1311,9 +1338,10 @@ impl Chart {
                         position: "r",
                         axis: &self.secondary_axis,
                         far: true,
+                        turned,
                         helper: false,
                         cross_between: Some(between),
-                        default_format: None,
+                        default_format: shares(true),
                     },
                     style,
                 );
@@ -1647,6 +1675,76 @@ mod tests {
             .map(|e| e.attr("val").unwrap())
             .collect();
         assert_eq!(ids, ["333333333", "444444444"]);
+    }
+
+    #[test]
+    fn the_axes_keep_their_sides_when_the_categories_are_reversed() {
+        let bar = PlotKind::Bar {
+            horizontal: false,
+            grouping: Grouping::Standard,
+            gap_width: 80,
+        };
+        let mut chart = Chart::new(bar, cats(2), vec![series("A", &[1.0, 2.0])]);
+        chart.plots.push(Plot {
+            kind: PlotKind::Line {
+                grouping: Grouping::PercentStacked,
+                smooth: false,
+                markers: false,
+            },
+            series: vec![series("B", &[0.1, 0.2])],
+            secondary: true,
+            labels: None,
+        });
+        let read = |chart: &Chart| -> Vec<[Option<String>; 3]> {
+            let root = parsed(chart);
+            root.path(ns::C, &["chart", "plotArea"])
+                .unwrap()
+                .children_named(ns::C, "valAx")
+                .map(|a| {
+                    let say = |n: &str, at: &str| {
+                        let e = a.child(ns::C, n)?;
+                        e.attr(at).map(str::to_owned)
+                    };
+                    [
+                        say("crosses", "val"),
+                        say("tickLblPos", "val"),
+                        say("numFmt", "formatCode"),
+                    ]
+                })
+                .collect()
+        };
+        let own = |a: &str, b: &str, c: Option<&str>| {
+            [Some(a.to_owned()), Some(b.to_owned()), c.map(str::to_owned)]
+        };
+        assert_eq!(
+            read(&chart),
+            [
+                own("autoZero", "low", None),
+                own("max", "nextTo", Some("0%"))
+            ]
+        );
+        chart.category_axis.reversed = true;
+        assert_eq!(
+            read(&chart),
+            [
+                own("max", "high", None),
+                own("autoZero", "nextTo", Some("0%"))
+            ]
+        );
+    }
+
+    #[test]
+    fn a_filled_radar_keeps_its_dashes() {
+        let kind = PlotKind::Radar {
+            filled: true,
+            markers: false,
+        };
+        let mut s = series("A", &[1.0, 2.0, 3.0]);
+        s.dash = Some("dash");
+        let root = parsed(&Chart::new(kind, cats(3), vec![s]));
+        let mut found = false;
+        root.walk(&mut |e| found |= e.is(ns::A, "prstDash") && e.attr("val") == Some("dash"));
+        assert!(found);
     }
 
     #[test]

@@ -747,7 +747,7 @@ workbook, so "Edit data" in PowerPoint works.
 | `legend` | `auto`, `bottom`, `top`, `left`, `right`, `none`, or `direct`: the lines of a line chart carry their names at their ends. `auto` does that for two to five lines whose ends keep apart; if they do not, `direct` gives a warning. |
 | `highlight` | Names of series or categories that the chart is about: they keep the colour they have without it, the rest turns grey. A colour you give to a series or a point itself stays. In a waterfall or a funnel it has no effect. |
 | `format` | A number format for values, such as `#,##0`, `0.0` or `0%`. |
-| `title`, `colors`, `smooth`, `markers`, `gap`, `hole`, `filled`, `alt` | A title inside the chart; colours of the series; curved lines; markers on points; the gap between groups of bars; the hole of a doughnut; a filled radar; a description. |
+| `title`, `colors`, `smooth`, `markers`, `gap`, `hole`, `filled`, `alt` | A title inside the chart; colours of the series; curved lines; markers on points; the gap between groups of bars; the hole of a doughnut; a filled radar, which shows no markers; a description. |
 | `totals` | In a waterfall: the names of the categories that are totals. |
 
 Where the bars of a single series say their values, the axis of values and

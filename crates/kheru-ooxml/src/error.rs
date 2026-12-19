@@ -12,6 +12,8 @@ pub enum Error {
         /// The limit that was reached.
         limit: u64,
     },
+    /// The time given for reading is over.
+    Late,
     /// The ZIP archive is damaged or uses something that is not supported.
     Zip(String),
     /// A part is not well-formed XML, or uses XML that is refused (a DTD).
@@ -33,6 +35,7 @@ impl fmt::Display for Error {
             Self::Limit { what, limit } => {
                 write!(f, "too many or too large: {what} (limit {limit})")
             }
+            Self::Late => write!(f, "reading took too long"),
             Self::Zip(m) => write!(f, "ZIP archive: {m}"),
             Self::Xml { message, offset } => write!(f, "XML at byte {offset}: {message}"),
             Self::Package(m) => write!(f, "package: {m}"),
@@ -67,6 +70,24 @@ pub struct Limits {
     pub max_xml_attrs: usize,
     /// The most relationships of one part.
     pub max_relationships: usize,
+    /// How many times larger a file of the archive may be than it is packed,
+    /// if that is to be limited. Files up to 1 MiB are not asked. `None` by
+    /// default: plain pictures pack a thousand to one, and the sizes above
+    /// hold in any case.
+    pub max_ratio: Option<u64>,
+    /// When reading has to be over. It is asked between the files of an
+    /// archive and every few thousand nodes of XML.
+    pub deadline: Option<std::time::Instant>,
+}
+
+impl Limits {
+    /// An error when the time is over.
+    pub(crate) fn in_time(&self) -> Result<()> {
+        match self.deadline {
+            Some(end) if std::time::Instant::now() >= end => Err(Error::Late),
+            _ => Ok(()),
+        }
+    }
 }
 
 impl Default for Limits {
@@ -81,6 +102,8 @@ impl Default for Limits {
             max_xml_nodes: 4_000_000,
             max_xml_attrs: 1024,
             max_relationships: 100_000,
+            max_ratio: None,
+            deadline: None,
         }
     }
 }
