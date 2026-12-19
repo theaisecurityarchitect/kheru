@@ -275,6 +275,13 @@ fn veil(shapes: &[Shape], (color, shade): (Color, f64), design: &Design) -> Shap
 /// nothing for elements whose size is their own or that fill their room
 /// anyway. Small print becomes as large as text, not larger.
 fn most_zoom(block: &Block) -> Option<f64> {
+    // What says how large it is stays so.
+    if block
+        .place()
+        .is_some_and(|p| p.width.is_some() || p.height.is_some())
+    {
+        return None;
+    }
     match block {
         Block::Numbers(_) | Block::Cards(_) | Block::Timeline(_) | Block::Team(_) => Some(1.5),
         Block::Status(_) | Block::Quote(_) => Some(1.4),
@@ -936,6 +943,23 @@ impl<'a> Builder<'a> {
         out
     }
 
+    /// Says which properties of a piece of a line hold for whole lines only.
+    fn whole_lines(&mut self, style: &TextStyle, path: &str) {
+        for (key, given) in [
+            ("align", style.align.is_some()),
+            ("leading", style.leading.is_some()),
+            ("dir", style.dir.is_some()),
+        ] {
+            if given {
+                self.warn(
+                    path,
+                    format!("\"{key}\" holds for whole lines and is not used by a piece of one"),
+                    Some("give it to the paragraph or the element the piece stands in"),
+                );
+            }
+        }
+    }
+
     fn runs_into(
         &mut self,
         inline: &Inline,
@@ -971,6 +995,7 @@ impl<'a> Builder<'a> {
                 Span::Math(m) => {
                     let mut inner = style.clone();
                     self.apply(&mut inner, &m.0.style, path);
+                    self.whole_lines(&m.0.style, path);
                     self.formula_losses(&m.1, path);
                     // Every part of a formula counts as a piece of text.
                     self.run_count += m.1.parts();
@@ -982,6 +1007,7 @@ impl<'a> Builder<'a> {
                     });
                 }
                 Span::Styled(s) => {
+                    self.whole_lines(&s.style, path);
                     let mut inner = style.clone();
                     match s.kind.as_str() {
                         "strong" => inner.bold = true,
@@ -1005,6 +1031,7 @@ impl<'a> Builder<'a> {
                     inner.color = Color::scheme(SchemeColor::Hlink);
                     inner.underline = true;
                     self.apply(&mut inner, &l.style, path);
+                    self.whole_lines(&l.style, path);
                     let tip = l
                         .tooltip
                         .clone()
@@ -1475,6 +1502,21 @@ impl<'a> Builder<'a> {
         let (sw, sh) = (self.design.size.width, self.design.size.height);
         if let Some(area) = &place.area {
             let content = self.design.content();
+            let given = [
+                ("x", place.x),
+                ("y", place.y),
+                ("width", place.width),
+                ("height", place.height),
+            ];
+            for (key, _) in given.iter().filter(|g| g.1.is_some()) {
+                self.warn(
+                    &format!("{path}/{key}"),
+                    format!(
+                        "\"{key}\" is not used beside \"area\", which says where the element lies"
+                    ),
+                    Some("give one of them"),
+                );
+            }
             let ok = area.len() == 4
                 && area.iter().all(|v| *v >= 1)
                 && u32::from(area[0]) + u32::from(area[2]) <= 13
@@ -1689,6 +1731,14 @@ impl<'a> Builder<'a> {
             ("roundRect", _, true) => Geometry::Preset("roundRect", vec![("adj", 50_000)]),
             ("roundRect", Some(r), _) => rounded(frame, r.0),
             ("roundRect", None, _) => rounded(frame, self.design.tokens.radius),
+            (p, Some(_), _) => {
+                self.warn(
+                    &format!("{path}/radius"),
+                    format!("\"radius\" is not used by the shape \"{}\"", e.shape),
+                    Some("the shape \"rounded\" has round corners"),
+                );
+                Geometry::Preset(p, Vec::new())
+            }
             (p, _, _) => Geometry::Preset(p, Vec::new()),
         };
         let geometry = match &e.adjust {
@@ -1795,8 +1845,65 @@ impl<'a> Builder<'a> {
         Geometry::Preset(preset, list)
     }
 
+    /// The size an element in a column asks for: width and height. Those that
+    /// work it out themselves are left to it.
+    fn own_size(&self, block: &Block) -> (Option<f64>, Option<f64>) {
+        let place = match block {
+            Block::Icon(_) | Block::Audio(_) | Block::Curve(_) | Block::Polygon(_) => None,
+            _ => block.place().filter(|p| !p.is_explicit()),
+        };
+        let of = |d: Option<crate::values::Dim>, whole: f64| {
+            d.map(|d| d.resolve(whole)).filter(|v| *v > 0.0)
+        };
+        place.map_or((None, None), |p| {
+            (
+                of(p.width, self.design.size.width),
+                of(p.height, self.design.size.height),
+            )
+        })
+    }
+
+    /// The part of its room an element takes that says how large it is: what
+    /// is looked at stands in the middle, what is read at the left.
+    fn own_frame(&mut self, block: &Block, room: Rect, path: &str) -> Rect {
+        let (w, h) = self.own_size(block);
+        for (key, own, there) in [("width", w, room.w), ("height", h, room.h)] {
+            if own.is_some_and(|v| v > there + 1.0) {
+                self.warn(
+                    &format!("{path}/{key}"),
+                    format!("there is room for {there:.0} points only"),
+                    Some("give the element a place of its own with \"x\" and \"y\", or put less beside it"),
+                );
+            }
+        }
+        let (w, h) = (
+            w.unwrap_or(room.w).min(room.w),
+            h.unwrap_or(room.h).min(room.h),
+        );
+        let read = matches!(
+            block,
+            Block::Text(_) | Block::Table(_) | Block::Code(_) | Block::Status(_) | Block::Quote(_)
+        );
+        let x = if read { 0.0 } else { (room.w - w) / 2.0 };
+        Rect::new(room.x + x, room.y + (room.h - h) / 2.0, w, h)
+    }
+
     /// How much room an element wants in a column of the given width.
     fn want(&mut self, block: &Block, width: f64) -> Want {
+        let (w, h) = self.own_size(block);
+        let want = self.usual_want(block, w.map_or(width, |w| w.min(width)));
+        match h {
+            Some(h) => Want {
+                min: h.min(want.min),
+                pref: h,
+                grows: false,
+            },
+            None => want,
+        }
+    }
+
+    /// The same for one that does not say how high it is.
+    fn usual_want(&mut self, block: &Block, width: f64) -> Want {
         let s = self.scale();
         match block {
             Block::Picture(p) => {
@@ -1984,6 +2091,12 @@ impl<'a> Builder<'a> {
             return;
         }
         let before = out.len();
+        // With a size of its own it does not fill the placeholder.
+        let (frame, ph) = if self.own_size(block) == (None, None) {
+            (frame, ph)
+        } else {
+            (self.own_frame(block, frame, path), None)
+        };
         self.element_shapes(block, frame, ink, path, ph, out);
         // The name stands for one shape of the element: the one that chose
         // it, or the first.

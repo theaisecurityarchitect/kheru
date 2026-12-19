@@ -923,6 +923,37 @@ fn a_slide_that_is_called_a_diagram_is_none() {
 }
 
 #[test]
+fn the_counted_columns_of_a_histogram_are_not_taken_for_data() {
+    let file = |kind: &str| {
+        render(
+            json!({"kheru": 1, "slides": [{"title": "T", "chart": {"name": "H", "kind": kind, "alt": "x",
+                "categories": (if kind == "column" { json!(["a", "b", "c"]) } else { json!([]) }),
+                "series": [{"values": [1, 2, 9]}]}}]})
+            .to_string()
+            .as_bytes(),
+            &Assets::new(),
+            &Limits::default(),
+        )
+        .unwrap_or_else(|f| panic!("{f}"))
+        .pptx
+    };
+    for (data, at) in [
+        (json!({"series": [{"values": [10, 20, 30]}]}), "series"),
+        (json!({"categories": ["a", "b", "c"]}), "categories"),
+    ] {
+        let changes = json!([{"slide": 1, "charts": {"H": data}}]);
+        let problems = run(file("histogram"), &doc(changes.clone())).expect_err("it should fail");
+        assert!(
+            problems[0].message.contains("a histogram") && problems[0].path.ends_with(at),
+            "{problems:?}"
+        );
+        run(file("column"), &doc(changes)).unwrap();
+    }
+    let changes = json!([{"slide": 1, "charts": {"H": {"alt": "Other"}}}]);
+    run(file("histogram"), &doc(changes)).unwrap();
+}
+
+#[test]
 fn the_calculated_bars_of_a_waterfall_are_not_taken_for_data() {
     let file = render(
         json!({"kheru": 1, "slides": [{"title": "T", "chart": {"name": "W", "kind": "waterfall", "alt": "x",

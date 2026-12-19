@@ -192,7 +192,8 @@ fn read_series<'e>(
     });
     let xs = numbers(&labels);
     let values = numbers(&values);
-    let bars = el.children_named(ns::C, "errBars");
+    // One across and one along is all there is.
+    let bars = el.children_named(ns::C, "errBars").take(2);
     let bars = bars.filter_map(|b| error_bars(b, &values, room)).collect();
     let order = num(el, "idx").unwrap_or(0.0).clamp(0.0, 1.0e6) as usize;
     Series {
@@ -244,6 +245,7 @@ fn error_bars<'e>(
             _ => fixed,
         }
     };
+    *room = room.saturating_sub(values.len());
     let reach = values.iter().enumerate().map(|(i, v)| {
         let v = v.unwrap_or(0.0);
         (long(i, v, &minus, "plus"), long(i, v, &plus, "minus"))

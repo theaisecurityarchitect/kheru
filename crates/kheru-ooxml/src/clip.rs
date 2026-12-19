@@ -254,14 +254,31 @@ pub fn stays_here(data: &[u8]) -> Result<()> {
     if is_boxed(data) {
         return film(data, false).map(|_| ());
     }
+    // Lists are text, whatever their kind; sounds and films are not.
     let start = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
-    let start = start.get(..start.len().min(4096)).unwrap_or(start);
-    let start = start.trim_ascii_start();
-    let wide =
-        start.starts_with(&[0xFF, 0xFE, b'<', 0]) || start.starts_with(&[0xFE, 0xFF, 0, b'<']);
-    if wide || start.starts_with(b"<") || start.starts_with(b"[") || start.starts_with(b"#EXT") {
+    let start = start.get(..start.len().min(512)).unwrap_or(start);
+    // Letters of other scripts may stand among it.
+    let plain = start.iter().filter(|b| b.is_ascii()).count();
+    let words = plain * 2 > start.len()
+        && start
+            .iter()
+            .all(|b| !b.is_ascii_control() || b.is_ascii_whitespace());
+    let wide = match start.get(..2) {
+        Some([0xFF, 0xFE]) => Some(0),
+        Some([0xFE, 0xFF]) => Some(1),
+        _ => None,
+    };
+    let text = match wide {
+        Some(side) => {
+            let body = &start[2..];
+            let high = body.iter().skip(1 - side).step_by(2);
+            high.clone().all(|b| *b == 0) && high.count() > 0
+        }
+        None => words,
+    };
+    if text {
         return Err(bad(
-            "a list of addresses stands where a sound or film should be",
+            "text stands where a sound or film should be, as in a list of addresses",
         ));
     }
     Ok(())

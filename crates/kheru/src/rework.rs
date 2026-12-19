@@ -17,6 +17,48 @@ fn wrong<T>(at: &str, message: impl Into<String>, hint: Option<&'static str>) ->
     Err((at.to_owned(), message.into(), hint))
 }
 
+const WORKED_OUT: (&str, &str) = (
+    "its bars are worked out from other numbers, as in a waterfall or a histogram; \
+     such data cannot be changed here",
+    "change the numbers in PowerPoint, or put a new chart in its place",
+);
+
+/// What is said of a histogram whose data is to be changed.
+pub fn counted(data: &ChartData) -> Option<Wrong> {
+    let at = match (&data.series, &data.categories) {
+        (Some(_), _) => "/series",
+        (None, Some(_)) => "/categories",
+        (None, None) => return None,
+    };
+    Some((at.to_owned(), WORKED_OUT.0.to_owned(), Some(WORKED_OUT.1)))
+}
+
+/// Whether the columns of a chart may be counted in its workbook, as those of
+/// a histogram: a single series that does not stand in the second column.
+pub fn may_be_counted(root: &Element) -> bool {
+    let mut names = Vec::new();
+    root.walk(&mut |e| {
+        if e.is(ns::C, "ser") && names.len() < 2 {
+            let name = e.path(ns::C, &["tx", "strRef", "f"]).map(Element::text);
+            names.push(name.unwrap_or_default());
+        }
+    });
+    matches!(&names[..], [one] if one.ends_with("!$C$1"))
+}
+
+/// Whether a workbook counts values in ranges.
+pub fn counts(book: &[u8], limits: &kheru_ooxml::Limits) -> bool {
+    let Ok(book) = kheru_ooxml::opc::Package::read(book, limits) else {
+        return false;
+    };
+    book.parts()
+        .filter(|(name, _)| name.contains("/worksheets/"))
+        .any(|(_, p)| {
+            let mut found = p.data.windows(9);
+            found.any(|w| matches!(w, b"<f>COUNT(" | b"<f>COUNTI"))
+        })
+}
+
 /// What a chart may hold.
 pub struct Most {
     /// Values in all.
@@ -664,14 +706,7 @@ pub fn chart(root: &mut Element, data: &ChartData, most: &Most) -> Result<Rework
     let stocks = rows.iter().filter(|r| r.stock).count();
 
     // The new data over it.
-    let props = |at: &str| {
-        wrong(
-            at,
-            "its bars are worked out from other numbers, as in a waterfall or a histogram; \
-             such data cannot be changed here",
-            Some("change the numbers in PowerPoint, or put a new chart in its place"),
-        )
-    };
+    let props = |at: &str| wrong(at, WORKED_OUT.0, Some(WORKED_OUT.1));
     if worked_out {
         return props(if given.is_empty() {
             "/categories"

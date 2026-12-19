@@ -168,8 +168,33 @@ fn the_workbook_of_a_histogram_counts_itself() {
     assert_eq!(values, ["0.5", "1.5", "2"]);
     let counted = column(&pkg, "N");
     assert_eq!(counted[0].0, "1");
-    assert_eq!(counted[0].1, "COUNTIFS(B$2:B$5,\">=\"&0,B$2:B$5,\"<\"&1)");
-    assert_eq!(counted[1].1, "COUNTIFS(B$2:B$5,\">=\"&1,B$2:B$5,\"<=\"&2)");
+    assert_eq!(counted[0].1, "COUNTIF(B$2:B$5,\"<\"&1)");
+    assert_eq!(counted[1].1, "COUNTIF(B$2:B$5,\">=\"&1)");
+    // In between both ends count; the workbook keeps fifteen digits.
+    for (values, more) in [
+        (
+            json!([0.8, 1.0, 1.5, 2.8000000000000003]),
+            json!({"bin_width": 0.4}),
+        ),
+        (json!([1.0, 1.1, 5.0 / 3.0, 2.2, 3.1]), json!({"bins": 7})),
+        (json!([5.0 / 3.0]), json!({"bins": 1})),
+    ] {
+        let (pkg, _) = done(&histogram(&values, &more));
+        let list: Vec<f64> = serde_json::from_value(values).unwrap();
+        for (shown, formula) in column(&pkg, "N") {
+            let met = list.iter().filter(|v| {
+                let mut ends = formula.split("\"&").skip(1);
+                let end = |t: &str| -> f64 { t.split([',', ')']).next().unwrap().parse().unwrap() };
+                let from = formula.contains("\">=").then(|| end(ends.next().unwrap()));
+                let to = formula.contains("\"<").then(|| end(ends.next().unwrap()));
+                for edge in from.iter().chain(&to) {
+                    assert_eq!(format!("{edge:.14e}").parse::<f64>().unwrap(), *edge);
+                }
+                from.is_none_or(|f| **v >= f) && to.is_none_or(|t| **v < t)
+            });
+            assert_eq!(met.count().to_string(), shown, "{formula}");
+        }
+    }
 }
 
 #[test]

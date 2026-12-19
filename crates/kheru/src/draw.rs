@@ -836,6 +836,17 @@ impl Builder<'_> {
             Fill::None => look.ink,
             _ => dark,
         };
+        let idle = look.style.given();
+        if look.content.0.is_empty() && !idle.is_empty() {
+            self.warn(
+                path,
+                format!(
+                    "there is no text that \"{}\" could be used for",
+                    idle.join("\", \"")
+                ),
+                Some("\"fill\" and \"stroke\" colour the shape itself, \"content\" is its text"),
+            );
+        }
         let blocks: Vec<(&Block, usize)> = look.content.0.iter().zip(0..).collect();
         let size = self.pt(16.0);
         let mut style = look.style.clone();

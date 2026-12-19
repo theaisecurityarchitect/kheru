@@ -77,6 +77,30 @@ object! {
 }
 
 impl TextStyle {
+    /// The names of what is set.
+    pub(crate) fn given(&self) -> Vec<&'static str> {
+        [
+            ("font", self.font.is_some()),
+            ("size", self.size.is_some()),
+            ("weight", self.weight.is_some()),
+            ("italic", self.italic.is_some()),
+            ("color", self.color.is_some()),
+            ("underline", self.underline.is_some()),
+            ("strike", self.strike.is_some()),
+            ("highlight", self.highlight.is_some()),
+            ("tracking", self.tracking.is_some()),
+            ("case", self.case.is_some()),
+            ("smallcaps", self.smallcaps.is_some()),
+            ("lang", self.lang.is_some()),
+            ("align", self.align.is_some()),
+            ("leading", self.leading.is_some()),
+            ("dir", self.dir.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(name, set)| set.then_some(name))
+        .collect()
+    }
+
     /// This style with `over` on top: what `over` sets wins.
     pub fn merged(&self, over: &Self) -> Self {
         Self {

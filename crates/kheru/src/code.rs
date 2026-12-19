@@ -309,6 +309,27 @@ impl Builder<'_> {
             );
             return;
         }
+        for (key, idle, other) in [
+            (
+                "first_line",
+                e.first_line != 1 && !e.line_numbers,
+                "line_numbers",
+            ),
+            (
+                "marked_fill",
+                e.marked_fill.is_some() && e.marked_lines.is_empty(),
+                "marked_lines",
+            ),
+        ] {
+            // Lines are marked by their numbers, also where none are shown.
+            if idle && (key != "first_line" || e.marked_lines.is_empty()) {
+                self.warn(
+                    &format!("{path}/{key}"),
+                    format!("\"{key}\" does nothing without \"{other}\""),
+                    None,
+                );
+            }
+        }
         if let Some(name) = e.language.as_deref().filter(|l| !highlight::knows(l)) {
             let shown: String = name.chars().take(40).collect();
             let hint = suggest(name, &highlight::names());

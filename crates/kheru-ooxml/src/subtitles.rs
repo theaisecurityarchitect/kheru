@@ -67,6 +67,37 @@ fn write_time(out: &mut String, millis: u64) {
     ));
 }
 
+/// Whether a line says when a text is shown.
+fn is_timing(line: &str) -> bool {
+    line.split_once("-->").is_some_and(|(from, to)| {
+        time(from.trim()).is_some()
+            && to
+                .split_whitespace()
+                .next()
+                .is_some_and(|t| time(t).is_some())
+    })
+}
+
+/// A text of SubRip without the codes some programs leave in it, such as
+/// `{\an8}` for the place.
+fn without_codes(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("{\\") {
+        out.push_str(&rest[..at]);
+        let end = rest[at..].find(['}', '\n']).map(|e| at + e);
+        match end.filter(|e| rest.as_bytes()[*e] == b'}') {
+            Some(end) => rest = &rest[end + 1..],
+            None => {
+                out.push_str("{\\");
+                rest = &rest[at + 2..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// The settings of a cue that are known and say where it stands.
 fn settings(text: &str) -> String {
     let mut out = String::new();
@@ -170,13 +201,16 @@ fn cue_text(text: &str) -> String {
                 out.push_str(name);
                 for class in parts.filter(|c| {
                     !c.is_empty()
+                        // With the end of the tag that would be an arrow.
+                        && !c.ends_with('-')
                         && c.bytes()
                             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
                 }) {
                     out.push('.');
                     out.push_str(class);
                 }
-                let note = note.trim();
+                let note = note.trim_end_matches(|c: char| c == '-' || c.is_whitespace());
+                let note = note.trim_start();
                 if matches!(name, "v" | "lang") && !note.is_empty() {
                     out.push(' ');
                     add_text(&mut out, &note.replace(['\n', '\t'], " "));
@@ -281,11 +315,24 @@ impl Subtitles {
                 return Err(bad(number, "the text ends before it begins"));
             }
             let mut held = String::new();
-            while let Some((_, line)) = lines.next_if(|(_, l)| !l.trim().is_empty()) {
+            // The next one may follow without an empty line between.
+            while let Some((_, line)) =
+                lines.next_if(|(_, l)| !l.trim().is_empty() && !is_timing(l))
+            {
                 if !held.is_empty() {
                     held.push('\n');
                 }
                 held.push_str(line);
+            }
+            if !vtt {
+                if lines.peek().is_some_and(|(_, l)| is_timing(l)) {
+                    // The number of the next one stands before its time.
+                    let cut = held.rfind('\n').map_or(0, |i| i + 1);
+                    if held[cut..].trim().bytes().all(|b| b.is_ascii_digit()) {
+                        held.truncate(cut);
+                    }
+                }
+                held = without_codes(&held);
             }
             let text = cue_text(&held);
             // A line without words would end the text early.
@@ -370,6 +417,20 @@ mod tests {
             got,
             "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n<i>One</i>\n\n00:00:05.000 --> 00:00:06.000\n3 &lt; 4 &amp; 5 --&gt; 6\n"
         );
+    }
+
+    #[test]
+    fn no_arrow_is_left_in_a_text() {
+        let got = vtt(
+            "WEBVTT\n\n00:01.000 --> 00:02.000\n<c.x-->one\n<v Ann -->two\n00:03.000 --> 00:04.000\nthree",
+        );
+        assert_eq!(got.matches("-->").count(), 2, "{got}");
+        assert!(got.contains("00:00:03.000 --> 00:00:04.000\nthree"));
+        assert!(got.contains("<c>one\n<v Ann>two"), "{got}");
+        let got = vtt(
+            "1\n00:00:01,000 --> 00:00:02,000\n{\\an8}One {\\x\n2\n00:00:03,000 --> 00:00:04,000\nTwo",
+        );
+        assert!(got.contains("02.000\nOne {\\x\n\n00:00:03"), "{got}");
     }
 
     #[test]

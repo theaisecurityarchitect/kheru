@@ -373,6 +373,26 @@ fn films_of_a_template_lead_nowhere() {
             assert!(problems[0].message.contains("a.bin"), "{problems:?}");
         }
     }
+    for list in [
+        &b"# my list\nhttp://evil.example/a.mp3"[..],
+        b"http://evil.example/a.mp3",
+        b"RTSPtext\r\nrtsp://evil.example/a",
+        b"\xFF\xFE#\0E\0X\0T\0",
+    ] {
+        for kind in ["audio/x-mpegurl", "video/mp4"] {
+            for made in with_media(kind, list.to_vec()) {
+                let problems = made.err().unwrap_or_else(|| panic!("{kind}")).problems;
+                assert!(problems[0].message.contains("addresses"), "{problems:?}");
+            }
+        }
+    }
+    for made in with_media(
+        "text/vtt",
+        b"<tt xmlns=\"http://www.w3.org/ns/ttml\"/>".to_vec(),
+    ) {
+        let problems = made.err().unwrap().problems;
+        assert!(problems[0].message.contains("subtitles"), "{problems:?}");
+    }
     // Who wrote subtitles is not told on; a file that is changed keeps it.
     let vtt = b"WEBVTT\n\nNOTE SECRET\n\n00:01.000 --> 00:02.000\nx".to_vec();
     let [made, changed] = with_media("text/vtt", vtt);
@@ -385,7 +405,10 @@ fn films_of_a_template_lead_nowhere() {
         "{told:?}"
     );
     // What cannot be cleaned is told.
-    let [made, _] = with_media("video/x-ms-wmv", b"\x30\x26\xB2\x75 a film".to_vec());
+    let [made, _] = with_media(
+        "video/x-ms-wmv",
+        b"\x30\x26\xB2\x75\x8E\x66\xCF\x11 a film".to_vec(),
+    );
     let told = made.unwrap().warnings;
     assert!(told.iter().any(|w| w.message.contains("WMV")), "{told:?}");
 }

@@ -139,6 +139,36 @@ const BITMAP_SIDE: usize = 1600;
 /// How long drawing one may take.
 const MAX_BITMAP_TIME: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// What a chart is called, and the properties it has no use for, with whether
+/// they are given. Histograms and box plots look at theirs themselves.
+fn idle_words(e: &ChartEl) -> (String, Vec<(String, bool)>) {
+    use ChartKind as K;
+    let word = format!("{} chart", e.kind.as_str().replace('_', " "));
+    if matches!(e.kind, K::Histogram | K::BoxPlot) {
+        return (word, Vec::new());
+    }
+    let has = |kinds: &[ChartKind]| {
+        kinds.contains(&e.kind)
+            || e.series.iter().any(|s| {
+                s.kind
+                    .is_some_and(|k| kinds.iter().any(|n| n.as_str() == k.as_str()))
+            })
+    };
+    let bars = has(&[K::Column, K::Bar, K::Waterfall, K::Funnel]);
+    let mut out = vec![
+        ("gap".to_owned(), e.gap.is_some() && !bars),
+        ("hole".to_owned(), e.hole.is_some() && !has(&[K::Doughnut])),
+        ("filled".to_owned(), e.filled && !has(&[K::Radar])),
+    ];
+    for (i, s) in e.series.iter().enumerate() {
+        let x = !s.x.is_empty() && !has(&[K::Scatter, K::Bubble]);
+        out.push((format!("series/{i}/x"), x));
+        let sizes = !s.sizes.is_empty() && !has(&[K::Bubble]);
+        out.push((format!("series/{i}/sizes"), sizes));
+    }
+    (word, out)
+}
+
 impl Builder<'_> {
     // ----- pictures -----
 
@@ -1283,6 +1313,8 @@ impl Builder<'_> {
                 s.values.len()
             }
         };
+        let (word, idle) = idle_words(e);
+        self.unused(&word, path, &idle);
         let points = e.series.iter().map(long).max().unwrap_or(0);
         if points == 0 {
             let (problem, hint) = if boxes {
@@ -2185,6 +2217,21 @@ impl Builder<'_> {
                 Some("show further figures on another slide or in a table"),
             );
             return;
+        }
+        for (i, item) in items.iter().enumerate() {
+            let idle = [
+                ("state", item.state != State::Neutral),
+                ("trend", item.trend != Trending::None),
+            ];
+            for (key, _) in idle.iter().filter(|w| w.1 && item.detail.is_empty()) {
+                self.warn(
+                    &format!("{path}/{i}/{key}"),
+                    format!(
+                        "\"{key}\" is shown with the \"detail\" of a figure, and there is none"
+                    ),
+                    Some("add \"detail\", such as \"5 % more than last year\""),
+                );
+            }
         }
         let s = self.scale();
         // Four figures stand in one row only where the row is wide enough.

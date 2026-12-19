@@ -2,7 +2,7 @@
 //! far as an effect has to know them; the timeline is written as for a new
 //! slide and put behind what the slide plays already.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use kheru_ooxml::chart::{Chart, PlotKind, Series};
 use kheru_ooxml::color::Color;
@@ -17,8 +17,13 @@ use crate::scene::{Ph, PhKind, Rect, Shape, ShapeKind, TableShape, TextShape};
 use crate::template::Template;
 use crate::text::{Para, Run, RunKind, Text};
 
-/// The most series and points of a chart that are counted.
+/// The most series of a chart and points of a series that are counted. A
+/// slide plays fewer effects.
 const MAX_STEPS: usize = 5_000;
+/// The most points of all charts of a slide that effects are given to.
+const MAX_POINTS: usize = 200_000;
+/// The most names that are kept for hints.
+const MAX_NAMES: usize = 200;
 const NS_DECORATIVE: &str = "http://schemas.microsoft.com/office/drawing/2017/decorative";
 /// What the prefixes mean in what is written here.
 const NAMES: [(&str, &str); 5] = [
@@ -47,25 +52,47 @@ pub(crate) fn enliven(
     let moving = moving(root);
     let mut ids = Vec::new();
     let mut shapes = Vec::new();
+    let mut charts = Charts::default();
     for e in on_the_slide(root) {
-        let Some((id, shape)) = read(b, file, part, e) else {
+        if b.spent() {
+            return false;
+        }
+        // A chart is looked into only where an effect has to know it.
+        let asked = change.build.is_some()
+            || crate::edit::shape_name(e).is_some_and(|n| change.animate.contains_key(n));
+        let seen = asked.then_some(&mut charts);
+        let Some((id, shape)) = read(b, file, part, e, seen) else {
             continue;
         };
         ids.push(id);
         shapes.push(shape);
     }
+    if charts.points > MAX_POINTS {
+        b.error(
+            path,
+            format!("the charts of slide {n} have more than {MAX_POINTS} points to count"),
+            Some("animate other shapes, or the chart on a slide of its own"),
+        );
+        return false;
+    }
     let known: Vec<String> = shapes
         .iter()
+        .take(MAX_NAMES)
         .map(|s| s.name.chars().take(80).collect())
         .collect();
     // They come in the order they lie on the slide, unless `order` says
     // something else.
     let mut asked: Vec<(usize, &String)> = Vec::new();
+    let mut grouped = None;
     for name in change.animate.keys() {
+        if b.spent() {
+            return false;
+        }
         let at = format!("{path}/animate/{}", crate::edit::step(name));
         let mut found = (0..shapes.len()).filter(|i| shapes[*i].name == *name);
         let Some(first) = found.next() else {
-            if inside_a_group(root, name) {
+            let grouped = grouped.get_or_insert_with(|| in_groups(root));
+            if grouped.contains(name.as_str()) {
                 b.error(
                     &at,
                     "the shape lies in a group, and a group moves as one",
@@ -163,14 +190,21 @@ fn on_the_slide(root: &Element) -> impl Iterator<Item = &Element> {
         })
 }
 
-fn inside_a_group(root: &Element, name: &str) -> bool {
-    let mut found = false;
-    for e in on_the_slide(root).filter(|e| e.is(ns::P, "grpSp")) {
-        e.walk(&mut |e| {
-            found |= crate::edit::is_shape(e) && crate::edit::shape_name(e) == Some(name);
-        });
+/// The names of the shapes that lie in groups.
+fn in_groups(root: &Element) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for group in on_the_slide(root).filter(|e| e.is(ns::P, "grpSp")) {
+        for e in group.elements() {
+            e.walk(&mut |e| {
+                if crate::edit::is_shape(e)
+                    && let Some(name) = crate::edit::shape_name(e)
+                {
+                    out.insert(name.to_owned());
+                }
+            });
+        }
     }
-    found
+    out
 }
 
 /// The numbers of the shapes the slide moves already.
@@ -214,7 +248,13 @@ fn timing_of(root: &Element) -> Option<&Element> {
 }
 
 /// What an effect has to know about a shape, and its number.
-fn read(b: &Builder, file: &Template, part: &str, e: &Element) -> Option<(u32, Shape)> {
+fn read(
+    b: &Builder,
+    file: &Template,
+    part: &str,
+    e: &Element,
+    charts: Option<&mut Charts>,
+) -> Option<(u32, Shape)> {
     let nv = e.elements().find(|c| c.local().starts_with("nv"))?;
     let c = nv.child(ns::P, "cNvPr")?;
     let id = c.attr("id")?.parse().ok()?;
@@ -228,7 +268,7 @@ fn read(b: &Builder, file: &Template, part: &str, e: &Element) -> Option<(u32, S
             ends: [None; 2],
         },
         "sp" => ShapeKind::Text(Box::new(text_shape(b, e, nv))),
-        "graphicFrame" => match chart_of(b, file, part, e) {
+        "graphicFrame" => match charts.and_then(|c| c.read(b, file, part, e)) {
             Some(chart) => ShapeKind::Chart(Box::new(chart), None),
             None => ShapeKind::Table(TableShape {
                 columns: Vec::new(),
@@ -334,29 +374,51 @@ fn text_shape(b: &Builder, e: &Element, nv: &Element) -> TextShape {
     }
 }
 
-/// A chart with as many series and points as the one a frame shows.
-fn chart_of(b: &Builder, file: &Template, part: &str, e: &Element) -> Option<Chart> {
-    let data = e.path(ns::A, &["graphic", "graphicData"])?;
-    let id = data.child(ns::C, "chart")?.attr_ns(ns::R, "id")?;
-    let target = file.package.target(part, id)?;
-    let root = file.package.xml(&target, &b.limits.package).ok()?;
-    let mut series = Vec::new();
-    root.walk(&mut |e| {
-        if !e.is(ns::C, "ser") || series.len() >= MAX_STEPS {
-            return;
+/// The charts of a slide that were looked into.
+#[derive(Default)]
+struct Charts {
+    /// How many points each series of a chart has, by the part of the chart.
+    seen: BTreeMap<String, Vec<usize>>,
+    /// The points of all frames together.
+    points: usize,
+}
+
+impl Charts {
+    /// A chart with as many series and points as the one a frame shows.
+    fn read(&mut self, b: &Builder, file: &Template, part: &str, e: &Element) -> Option<Chart> {
+        let data = e.path(ns::A, &["graphic", "graphicData"])?;
+        let id = data.child(ns::C, "chart")?.attr_ns(ns::R, "id")?;
+        let target = file.package.target(part, id)?;
+        if !self.seen.contains_key(&target) {
+            let root = file.package.xml(&target, &b.limits.package).ok()?;
+            let mut series = Vec::new();
+            root.walk(&mut |e| {
+                if !e.is(ns::C, "ser") || series.len() >= MAX_STEPS {
+                    return;
+                }
+                let mut points = 0;
+                e.walk(&mut |c| {
+                    if c.is(ns::C, "ptCount") {
+                        let count = c.attr("val").and_then(|v| v.parse().ok());
+                        points = points.max(count.unwrap_or(0));
+                    }
+                });
+                series.push(points.min(MAX_STEPS));
+            });
+            self.seen.insert(target.clone(), series);
         }
-        let mut points = 0;
-        e.walk(&mut |c| {
-            if c.is(ns::C, "ptCount") {
-                points = points.max(c.attr("val").and_then(|v| v.parse().ok()).unwrap_or(0));
-            }
-        });
-        series.push(Series {
-            values: vec![None; points.min(MAX_STEPS)],
+        let series = self.seen.get(&target)?;
+        self.points += series.iter().sum::<usize>() + series.len();
+        if self.points > MAX_POINTS {
+            // That is an error; nothing more is kept.
+            return None;
+        }
+        let series = series.iter().map(|points| Series {
+            values: vec![None; *points],
             ..Series::default()
         });
-    });
-    Some(Chart::new(PlotKind::Pie, Vec::new(), series))
+        Some(Chart::new(PlotKind::Pie, Vec::new(), series.collect()))
+    }
 }
 
 fn is_node(e: &Element, kind: &str) -> bool {

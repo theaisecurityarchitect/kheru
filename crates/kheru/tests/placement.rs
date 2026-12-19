@@ -170,3 +170,115 @@ fn a_text_box_alone_starts_at_the_top_and_is_as_tall_as_its_text() {
     assert!(!xml.contains("fontScale"), "{xml}");
     assert!(xml.contains("<a:spcBef>"), "{xml}");
 }
+
+/// What says how large it is gets that size, in a column as well.
+#[test]
+fn a_size_without_a_place_is_kept() {
+    let (xml, warnings) = slide(
+        r#"{"title": "Sized", "content": [
+            {"type": "text", "name": "Read", "content": "Short", "width": 300, "height": 50},
+            {"type": "chart", "name": "Seen", "kind": "bar", "alt": "Bars", "width": "50%", "height": 180,
+             "categories": ["A", "B"], "series": [{"name": "One", "values": [1, 2]}]},
+            {"type": "shape", "shape": "rect", "name": "Wide", "height": 40}
+        ]}"#,
+    );
+    assert_eq!(warnings, Vec::new());
+    let [read, seen, wide] = ["Read", "Seen", "Wide"].map(|name| frame(&xml, name));
+    assert!(near(read[2], 300.0) && near(read[3], 50.0), "{read:?}");
+    assert!(near(seen[2], 480.0) && near(seen[3], 180.0), "{seen:?}");
+    // What is read stands at the left, what is looked at in the middle.
+    assert!(near(read[0], wide[0]), "{read:?} {wide:?}");
+    assert!(near(seen[0] + 240.0, wide[0] + wide[2] / 2.0), "{seen:?}");
+    assert!(read[1] + read[3] <= seen[1] && seen[1] + seen[3] <= wide[1]);
+}
+
+#[test]
+fn a_size_there_is_no_room_for_is_told() {
+    let (xml, warnings) = slide(
+        r#"{"title": "Sized", "content": [
+            {"type": "shape", "shape": "rect", "name": "Big", "width": 3000, "height": 60}
+        ]}"#,
+    );
+    let big = frame(&xml, "Big");
+    assert!(big[0] > 0.0 && big[0] + big[2] < 960.0, "{big:?}");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert_eq!(warnings[0].path, "/slides/0/content/0/width");
+    assert!(warnings[0].message.contains("there is room for"));
+}
+
+/// What has no effect is told, with the place of the property.
+#[test]
+fn what_does_nothing_is_told() {
+    let chart = |more: &str| {
+        format!(r#"{{"type": "chart", "alt": "A chart", "categories": ["A", "B"], {more}}}"#)
+    };
+    let shape = |more: &str| format!(r#"{{"type": "shape", {more}}}"#);
+    let values = r#""series": [{"name": "S", "values": [1, 2]}]"#;
+    for (element, path, word) in [
+        (
+            shape(r#""shape": "ellipse", "content": "A", "radius": 5"#),
+            "/radius",
+            "radius",
+        ),
+        (shape(r#""shape": "rect", "color": "bad""#), "", "color"),
+        (
+            shape(r#""shape": "rect", "area": [1, 1, 6, 6], "width": 5"#),
+            "/width",
+            "area",
+        ),
+        (
+            chart(&format!(r#""kind": "line", "gap": 50, {values}"#)),
+            "/gap",
+            "gap",
+        ),
+        (
+            chart(&format!(r#""kind": "pie", "hole": 50, {values}"#)),
+            "/hole",
+            "hole",
+        ),
+        (
+            chart(&format!(r#""kind": "column", "filled": true, {values}"#)),
+            "/filled",
+            "filled",
+        ),
+        (
+            chart(r#""kind": "column", "series": [{"name": "S", "values": [1, 2], "x": [1, 2]}]"#),
+            "/series/0/x",
+            "x",
+        ),
+        (
+            r#"{"type": "code", "text": "let a = 1;", "language": "rust", "first_line": 7}"#
+                .to_owned(),
+            "/first_line",
+            "line_numbers",
+        ),
+        (
+            r#"{"type": "code", "text": "let a = 1;", "language": "rust", "marked_fill": "good"}"#
+                .to_owned(),
+            "/marked_fill",
+            "marked_lines",
+        ),
+        (
+            r#"{"type": "numbers", "items": [{"value": "5", "label": "plants", "state": "good"}]}"#
+                .to_owned(),
+            "/items/0/state",
+            "detail",
+        ),
+        (
+            r#"{"type": "text", "content": [{"type": "strong", "text": "A", "align": "right"}]}"#
+                .to_owned(),
+            "",
+            "align",
+        ),
+    ] {
+        let (_, warnings) = slide(&format!(r#"{{"title": "Idle", "content": [{element}]}}"#));
+        assert!(
+            warnings.iter().any(|w| {
+                w.path.starts_with("/slides/0/content/0")
+                    && w.path.ends_with(path)
+                    && w.message.contains(&format!("\"{word}\""))
+            }),
+            "{element}: {warnings:?}"
+        );
+    }
+}

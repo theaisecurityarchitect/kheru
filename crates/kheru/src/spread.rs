@@ -121,7 +121,9 @@ impl Bins {
             }
         }
         let raw = if raw > 0.0 { raw } else { 1.0 / count as f64 };
-        let mut edges: Vec<f64> = (0..=count).map(|i| low + raw * i as f64).collect();
+        // No more digits than a workbook keeps when it compares.
+        let digits = |v: f64| format!("{v:.14e}").parse().unwrap_or(v);
+        let mut edges: Vec<f64> = (0..=count).map(|i| digits(low + raw * i as f64)).collect();
         if high > low {
             edges[count] = high;
         }
@@ -259,8 +261,9 @@ fn below(a: f64, b: f64) -> f64 {
 
 impl Builder<'_> {
     /// Says what was given although the chart has no use for it.
-    fn unused(&mut self, word: &str, path: &str, given: &[(&str, bool)]) {
+    pub(crate) fn unused(&mut self, word: &str, path: &str, given: &[(impl AsRef<str>, bool)]) {
         for (key, _) in given.iter().filter(|(_, g)| *g) {
+            let key = key.as_ref();
             let name = key.rsplit('/').next().unwrap_or(key);
             self.warn(
                 &format!("{path}/{key}"),
@@ -455,14 +458,17 @@ impl Builder<'_> {
                 continue;
             };
             let all = format!("B$2:B${}", spec.values.len() + 1);
+            // The outer ranges take whatever lies beyond them, as `place`
+            // does with what is off by a trace.
             let last = bins.len() - 1;
             let formulas = bins.edges.windows(2).enumerate().map(|(i, w)| {
-                let end = if i == last && !bins.whole { "<=" } else { "<" };
-                format!(
-                    "COUNTIFS({all},\">=\"&{},{all},\"{end}\"&{})",
-                    number(w[0]),
-                    number(w[1])
-                )
+                let from = (i > 0).then(|| format!("{all},\">=\"&{}", number(w[0])));
+                let to = (i < last).then(|| format!("{all},\"<\"&{}", number(w[1])));
+                match (from, to) {
+                    (None, None) => format!("COUNT({all})"),
+                    (Some(one), None) | (None, Some(one)) => format!("COUNTIF({one})"),
+                    (Some(from), Some(to)) => format!("COUNTIFS({from},{to})"),
+                }
             });
             if let Some(s) = chart.plots.first_mut().and_then(|p| p.series.first_mut()) {
                 s.formulas = formulas.collect();

@@ -1501,6 +1501,17 @@ fn put_chart(
         series: b.limits.max_chart_series,
         label: b.limits.max_chart_label_chars,
     };
+    if let Some(no) = crate::rework::counted(data)
+        && crate::rework::may_be_counted(&root)
+    {
+        let books = package.rels(&part).into_iter().flat_map(|r| r.iter());
+        let mut books = books
+            .filter(|r| r.rel_type == ns::rel::PACKAGE && !r.external)
+            .filter_map(|r| package.get(&package.target(&part, &r.id)?));
+        if books.any(|p| crate::rework::counts(&p.data, &b.limits.package)) {
+            return Err(no);
+        }
+    }
     let made = crate::rework::chart(&mut root, data, &most)?;
     b.chart_points = b.chart_points.saturating_add(made.points);
     if b.chart_points > b.limits.max_total_chart_points {

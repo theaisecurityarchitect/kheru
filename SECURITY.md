@@ -43,8 +43,8 @@ goes through the threats one by one, with the test for each and what is open.
     itself is refused, also where the address is entered as if it were a
     link.
   - So is a file with a film that points to other files, or may do so in a
-    place that cannot be read, and one with a list of addresses in the place
-    of a film.
+    place that cannot be read, and one with text, such as a list of
+    addresses, in the place of a sound or a film.
   - An SVG in such a file is checked as closely as one that is handed over.
     If it holds more than a drawing it is left out, and the bitmap beside it
     is shown; without one the file is refused.

@@ -178,7 +178,7 @@ impl Builder<'_> {
     /// The number of a formula as a text, and how wide it is.
     fn equation_number(&self, e: &Read<EquationEl>) -> Option<(Text, f64)> {
         let number = e.0.numbering.as_deref()?.trim();
-        if number.is_empty() || number == "none" {
+        if number.is_empty() || number.eq_ignore_ascii_case("none") {
             return None;
         }
         let size = e.0.style.size.map_or(f64::INFINITY, |s| s.0.max(1.0));

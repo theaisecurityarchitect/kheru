@@ -198,7 +198,7 @@ impl Count<'_> {
             return;
         }
         let mut number = String::new();
-        if !pattern.is_empty() && pattern != "none" {
+        if !pattern.is_empty() && !pattern.eq_ignore_ascii_case("none") {
             self.count += 1;
             number = counted(&pattern, self.count);
             m.insert("numbering".to_owned(), Value::String(number.clone()));

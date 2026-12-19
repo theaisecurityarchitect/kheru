@@ -278,6 +278,11 @@ values; elements under `elements` are always placed by hand.
   the slide; `width` and `height` the size. A number is points (a 16:9
   slide has 960 by 540), a string may carry a unit (`2cm`, `10mm`, `1in`,
   `16px`, `12pt`) or be a share of the slide (`50%`).
+- `width` and `height` work without a place as well: the element stays in
+  its column and takes that size. What is looked at, such as a picture or a
+  chart, then stands in the middle of the column, what is read, such as a
+  text or a table, at its left. If there is less room, it gets what there
+  is, with a warning. Beside `area` they are not used.
 - `rotate` turns the element clockwise, in degrees, a picture together
   with its caption. Tables, charts and elements of several parts (`cards`,
   `numbers` and the like) stay upright, with a warning.
@@ -293,6 +298,10 @@ values; elements under `elements` are always placed by hand.
 
 What stands later in the JSON lies on top. Elements that reach beyond the
 slide or lie on top of each other are reported as warnings.
+
+A property that has no effect where it stands, such as `radius` on an
+ellipse, `hole` in a pie or `state` of a figure without `detail`, is
+reported as a warning too, with its path.
 
 ## Drawings
 
@@ -716,8 +725,8 @@ Bold, italic, the names of speakers and the place of a line stay; comments,
 colours of their own and regions are left out. Without `lang` they are in
 the language of the presentation. PowerPoint offers them by the name of the
 language while the film plays; they are off until somebody turns them on.
-`advice` asks for subtitles where a film
-can be heard.
+Codes of other formats, such as `{\an8}` in SubRip, are left out as well.
+`advice` asks for subtitles where a film can be heard.
 
 An `audio` shows a round sign with a loudspeaker; `color` gives its colour,
 `align` its place and `width` its size. The colour is part of a picture and

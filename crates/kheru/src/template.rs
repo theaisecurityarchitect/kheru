@@ -1515,8 +1515,26 @@ pub fn read(
         if source == ROOT {
             continue;
         }
+        // Subtitles are text, and nothing else may call itself that.
+        let subtitles = package.get(&source).is_some_and(|p| {
+            p.content_type.eq_ignore_ascii_case(ns::ct::SUBTITLES)
+                && !kheru_ooxml::clip::is_boxed(&p.data)
+        });
+        if subtitles {
+            let data = package.get(&source).map_or(&[][..], |p| &p.data);
+            let data = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
+            if !data.starts_with(b"WEBVTT") {
+                let name: String = source.chars().take(120).collect();
+                return Err(
+                    problem(format!("{name} is no file of subtitles in WebVTT")).hint(
+                        "take the subtitles out in PowerPoint, or insert them as WebVTT, and save the file again",
+                    ),
+                );
+            }
+        }
         // A player would load what a film points to from wherever it lies.
-        if let Some(part) = package.get(&source)
+        if !subtitles
+            && let Some(part) = package.get(&source)
             && may_play(&source, &part.content_type, &part.data)
             && let Err(e) = kheru_ooxml::clip::stays_here(&part.data)
         {

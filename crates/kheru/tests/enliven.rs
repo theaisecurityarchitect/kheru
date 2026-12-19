@@ -184,3 +184,42 @@ fn what_cannot_be_animated_is_told() {
         "{warnings:?}"
     );
 }
+
+/// A chart may say that it has any number of points, and a slide may have any
+/// number of shapes.
+#[test]
+fn what_a_slide_says_of_its_size_costs_little() {
+    let doc = json!({"kheru": 1, "slides": [{"title": "T", "elements": [
+        {"type": "shape", "name": "Box", "x": 50, "y": 150, "width": 90, "height": 60},
+        {"type": "chart", "name": "C", "kind": "column", "alt": "x", "categories": ["a"],
+         "series": [{"values": [1]}], "x": 200, "y": 150, "width": 400, "height": 300}]}]});
+    let made = make(&doc, &Assets::new()).unwrap_or_else(|f| panic!("{f}"));
+    let mut file = sound(&made.pptx);
+    let part = "/ppt/charts/chart1.xml";
+    let xml = text(&file, part);
+    let (from, to) = (
+        xml.find("<c:ser>").unwrap(),
+        xml.find("</c:ser>").unwrap() + 8,
+    );
+    let one = xml[from..to].replace("<c:ptCount val=\"1\"/>", "<c:ptCount val=\"4000000000\"/>");
+    let many = format!("{}{}{}", &xml[..from], one.repeat(300), &xml[to..]);
+    file.get_mut(part).unwrap().data = many.into_bytes();
+    let slide = "/ppt/slides/slide1.xml";
+    let mut xml = text(&file, slide);
+    let more: String = (0..20_000)
+        .map(|i| format!("<p:sp><p:nvSpPr><p:cNvPr id=\"{}\" name=\"Shape number {i}\"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr/></p:sp>", i + 1000))
+        .collect();
+    xml.insert_str(xml.find("</p:spTree>").unwrap(), &more);
+    file.get_mut(slide).unwrap().data = xml.into_bytes();
+    let file = file.write().unwrap();
+
+    let start = std::time::Instant::now();
+    change(&file, json!({"animate": {"Box": "fade"}})).unwrap_or_else(|p| panic!("{p:?}"));
+    let told = change(&file, json!({"animate": {"C": "fade"}})).unwrap_err();
+    assert!(told[0].contains("points to count"), "{told:?}");
+    let wrong: serde_json::Map<String, Value> = (0..400)
+        .map(|i| (format!("Shape numbr {i}"), json!("fade")))
+        .collect();
+    assert!(change(&file, json!({"animate": wrong})).is_err());
+    assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
+}

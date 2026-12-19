@@ -4,7 +4,7 @@
     {"layout": "two_columns",
      "title": "The new plant needs less power and fewer people",
      "left": {"type": "list", "items": ["Power falls by 30 %", "Two shifts instead of three"]},
-     "right": {"type": "numbers", "items": [{"value": "30 %", "label": "less power", "state": "good"}]},
+     "right": {"type": "numbers", "items": [{"value": "30 %", "label": "less power", "detail": "than the old plant", "state": "good"}]},
      "source": "Source: own measurements, 2026",
      "notes": "Explain how the power was measured."}
   ]
