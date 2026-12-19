@@ -55,9 +55,9 @@ brackets say how far an open item is.
 - [x] Start from a given PPTX or POTX and use its layouts, colours and fonts
       (checked by hand with three templates made by PowerPoint for Mac, as .pptx and .potx. Not yet: several masters in one template, the first is used; decoration of the template is not known to the overlap and contrast checks)
 - [x] Fill placeholders, repeat slides over supplied data, within limits
-      (`data`, `let`, `each`, `if`, components, formats by language, data from outside with `--data`; in a file that is changed, `fill` fills placeholders in the text of its slides. Looked at in PowerPoint with `examples/regions.json`. Not yet: repeating a slide of an existing file for every entry of a list)
+      (`data`, `let`, `each`, `if`, components, formats by language, data from outside with `--data`; in a file that is changed, `fill` fills placeholders in the text of its slides. Looked at in PowerPoint with `examples/regions.json`. A slide of an existing file is repeated with `copy`, each with its own charts and notes)
 - [x] Change an existing PPTX by JSON instructions and leave everything else in it untouched
-      (text, pictures, notes, hiding, removing, moving and adding slides; checked by hand with two files saved by PowerPoint for Mac. Not yet: the data of charts, rows and columns of tables, text in diagrams)
+      (text, pictures, notes, the data of charts, rows and columns of tables, hiding, removing, moving, copying and adding slides; checked by hand with files saved by PowerPoint for Mac. Not yet: text in diagrams, charts of the newer kinds)
 - [x] Good own templates: pitch, report, project status, training, company introduction
       (`templates/`, each with example data, optional parts, and fixed words and language that the data can set; looked at in PowerPoint)
 

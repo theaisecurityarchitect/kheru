@@ -804,6 +804,7 @@ impl Builder<'_> {
             columns,
             rows,
             header: !t.header.is_empty(),
+            footer: !t.footer.is_empty(),
             ph: None,
         })
     }

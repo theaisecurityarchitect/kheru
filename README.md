@@ -139,8 +139,13 @@ slides: a section starts where its first slide now stands.
   layouts, colours and fonts of the file. `after` says behind which slide
   it goes (0 for the start); without it, it goes to the end.
 
-The data of charts and the rows and columns of tables in the file cannot be
-changed yet, only their text. Macros in the file are not carried over.
+- `charts` and `tables` give a chart new numbers and a table new rows and
+  columns; their look stays.
+- `copy` makes another slide out of one of the file, also one for every
+  entry of a list.
+
+The text in diagrams of the file cannot be changed yet. Macros in the file
+are not carried over.
 
 ## Data
 

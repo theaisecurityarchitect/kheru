@@ -790,8 +790,13 @@ the data, as in `"lang": "{{lang}}"`; it cannot be calculated.
 | `{{ 1234.5 \| number:2 }}` | 1,234.50 | 1.234,50 |
 | `{{ 1234.5 \| currency:EUR }}` | €1,234.50 | 1.234,50 € |
 | `{{ 0.19 \| percent }}` | 19% | 19 % |
-| `{{ d \| date:long }}` (also `date`, `date:short`, `date:iso`) | 18 December 2026 with `en-GB` | 18. Dezember 2026 |
+| `{{ d \| date:long }}` (the same as `date`; also `date:short`, `medium`, `full`, `iso`, `date:'DD.MM.YYYY'`) | 18 December 2026 with `en-GB` | 18. Dezember 2026 |
 | `upper`, `lower`, `default:value` | | |
+
+A pattern for dates is made of `D` `DD`, `M` `MM` `MMM` `MMMM`, `YY` `YYYY`
+and `ddd` `dddd` for the day of the week; words in it stand between
+apostrophes. `currency:EUR:0` and `percent:1` say how many decimal places
+there are. These words and what they give are the same as in Medu.
 
 **`let`** names values that are calculated once, at the top of the
 presentation or for every round of an `each`. They may build on each other
@@ -896,13 +901,17 @@ changes use.
 | `title`, `subtitle`, `body` | New text for the placeholders of the slide: a string, or a list of paragraphs. A paragraph is a string or `{"text": ..., "level": 1}`. The new text takes the format of what was there. |
 | `texts` | New text for any shape, by the name PowerPoint shows in its selection pane. A line end in a text starts a new line in the same paragraph. If several shapes have the name, all get the text, and that is reported. |
 | `pictures` | Another picture for a picture shape, by the name of the shape: a file name, or `{"src": ..., "alt": ...}` with a description for people who cannot see it. The description of the old picture does not stay. Place, size and frame of the shape stay; the picture is cut at the sides rather than distorted. |
-| `fill` | `true` fills the placeholders `{{ ... }}` that stand in the text of the slide, also in tables, with the [data](#data) of the request: paths, calculating and formats as in a new presentation. Without `slide`, on every slide. It is done first and once, on the slide as the file holds it: what the data or another change puts on the slide is never read as a placeholder. A placeholder is found within one paragraph, not across a line break or a field, also if PowerPoint has split it into pieces; the value takes the format of the piece the placeholder starts in, and a line end in a value becomes a space. `\\{{` in the file stands for two braces that are meant as text. A value the data does not hold is an error that names the slide, and so are more than 2000 different placeholders on one slide or one longer than 1000 bytes. `each` and `if` do not work inside the file: a slide of the file is not repeated. Speaker notes, formulas, the data of charts, diagrams and the master are not searched. |
+| `charts` | New data for charts, by the name of the shape, see [New data for charts and tables](#new-data-for-charts-and-tables). |
+| `tables` | New rows, columns and texts for tables, by the name of the shape, see the same place. |
+| `copy` | `true` leaves the slide as it is and makes a copy; everything else the change says is done to the copy. See [Copies of a slide](#copies-of-a-slide). |
+| `with` | Values by name that `fill` finds in this slide besides the data, see the same place. |
+| `fill` | `true` fills the placeholders `{{ ... }}` that stand in the text of the slide, also in tables, with the [data](#data) of the request: paths, calculating and formats as in a new presentation. Without `slide`, on every slide. It is done first and once, on the slide as the file holds it: what the data or another change puts on the slide is never read as a placeholder. A placeholder is found within one paragraph, not across a line break or a field, also if PowerPoint has split it into pieces; the value takes the format of the piece the placeholder starts in, and a line end in a value becomes a space. `\\{{` in the file stands for two braces that are meant as text. A value the data does not hold is an error that names the slide, and so are more than 2000 different placeholders on one slide or one longer than 1000 bytes. `each` and `if` do not work inside the file; to repeat a slide of the file, see [Copies of a slide](#copies-of-a-slide). Speaker notes, formulas, the data of charts, diagrams and the master are not searched. |
 | `notes` | New speaker notes, in place of the old ones. |
 | `comments` | [Comments](#comments) to add to the slide; those it has stay, and so do their authors. No number of a comment is given twice, whatever the file says about the last one. A file that holds comments in the newer form PowerPoint writes since 2021, on any slide, cannot be added to yet: that is an error. |
 | `hidden` | Hides or shows the slide. |
 | `remove` | Takes the slide out. Links to it from other slides and from the master are taken out too. What else the same change says about the slide is not done, and that is reported. |
 | `move_after` | Moves the slide behind this slide; 0 moves it to the start. |
-| `add`, `after` | A new slide, written as in a new presentation and laid out with the layouts, colours and fonts of the file; `after` says behind which slide it goes (0 for the start), without it at the end. `after` names a place in the file as it was: a new slide behind slide 3 stands where slide 3 stood, also if slide 3 is moved or removed. |
+| `add`, `after` | A new slide, written as in a new presentation and laid out with the layouts, colours and fonts of the file; `after` says behind which slide it goes (0 for the start), without it at the end. `after` names a place in the file as it was: a new slide behind slide 3 stands where slide 3 stood, also if slide 3 is moved or removed. With `copy` it says where the copy goes; without it, the copy stands behind its original. |
 
 `lang` at the top says in which language the new text is: text set with
 `title`, `subtitle`, `body` and `texts`, new slides and new notes carry
@@ -919,8 +928,72 @@ The changes themselves may use the data as well: `{"slide": 1, "notes":
 "For {{customer}}"}`, or an `each` in `changes` that adds a slide for every
 entry of a list.
 
-Not yet: repeating a slide of the file for every entry of a list, changing
-the data of charts, the rows and columns of tables, and text in diagrams.
+### New data for charts and tables
+
+```json
+{"slide": 4,
+ "charts": {"Revenue": {"categories": ["Q1", "Q2", "Q3"], "alt": "Revenue grows each quarter",
+                        "series": [{"values": [4, 5, 7]}, {"name": "Plan", "values": [4, 4, 5]}]}},
+ "tables": {"Costs": {"rows": [["Rent", "12"], ["Travel", "3"], ["Tools", "5"]],
+                      "footer": [["Total", "20"]]}}}
+```
+
+A chart keeps its kind, colours, axes and labels, and gets new numbers,
+both in the picture and in the sheet that "Edit data" opens. That sheet is
+written anew: formulas and notes somebody put into the old one go.
+
+- What is left out stays: `categories`, the `name`, `values`, `x` (scatter
+  and bubble charts) and `sizes` (bubble charts) of a series. `null` among
+  the values leaves a gap.
+- `series` lists all series the chart has afterwards, in order; `{}` keeps
+  one as it is. A series that is not listed goes. One more looks like the
+  last one, in the next colour of the theme.
+- Colours and labels given to a single point go where that point is gone.
+- `title` changes the title, where the chart has one of its own. `alt`
+  describes the new content; without it, a warning says that the old
+  description stayed.
+- On an axis of dates, `categories` are dates such as `"2026-12-18"`.
+- Charts that show a pivot table, and those that mix points placed by x and
+  y with other kinds, cannot be changed; nor can the newer kinds (waterfall,
+  treemap and the like).
+
+In a table, `header`, `rows` and `footer` are lists of rows; a cell is a
+text, a list of paragraphs, or `null` to leave the cell as it is. `rows`
+takes the place of all rows between header and footer: new ones look like
+the last two that were there, so stripes go on, and the table grows or
+shrinks downwards. With more or fewer cells in each row, the table gets
+more or fewer columns and keeps its width. Which rows are header and footer
+is known from what is given; where `header` or `footer` is left out, one row
+counts as such if the table is marked that way ("Header Row" and "Total
+Row" in PowerPoint). For a table with a total that is not marked, or with
+several header rows, give `footer` or `header` as well. In a table with
+merged cells the number of rows or columns they touch has to stay.
+
+### Copies of a slide
+
+```json
+{"kheru": 1, "edit": "region.pptx",
+ "data": {"regions": [{"name": "North", "sales": [4, 5]}, {"name": "South", "sales": [3, 2]}]},
+ "changes": [
+  {"type": "each", "in": "regions", "as": "r", "content": [
+    {"slide": 2, "copy": true, "fill": true, "with": {"r": "{{r}}"},
+     "charts": {"Sales": {"series": [{"values": "{{r.sales}}"}], "alt": "Sales of {{r.name}}"}}}]},
+  {"slide": 2, "remove": true}
+ ]}
+```
+
+This makes one slide per region out of slide 2 and then takes slide 2 away.
+`with` hands the entry of the list to the slide, so that `{{r.name}}` in
+its text is filled for each copy. Here, and only here, a `{{ ... }}` may
+stand for a whole object of the data.
+
+A copy has its own charts, with their sheets, its own diagrams and speaker
+notes; pictures and films are shared, so the file hardly grows. Comments
+are not copied. Every copy starts from the slide as the file holds it, not
+as changes to that slide left it; a `replace` or `fill` without `slide` is
+done on copies too. Copies count towards the most slides of a presentation.
+
+Not yet: changing the text in diagrams.
 
 The file is not trusted, as a template is not: the same things are refused
 and left out, with a warning under `/edit`. Besides, these do not stay as

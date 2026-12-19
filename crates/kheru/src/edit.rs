@@ -9,10 +9,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use kheru_ooxml::image::Format;
 use kheru_ooxml::ns;
+use kheru_ooxml::opc::Package;
 use kheru_ooxml::xml::{Attr, Element, Node};
 
 use crate::layout::Builder;
-use crate::model::{Change, Document, Line, Lines};
+use crate::model::{Change, ChartData, Document, Line, Lines, TableData};
 use crate::pptx::{Plan, Slot};
 use crate::scene::SceneSlide;
 use crate::template::{Template, is_small};
@@ -98,7 +99,7 @@ fn declared(local: &str, bound: Bound) -> Element {
 }
 
 /// How many elements an element is, with all below it.
-fn size(e: &Element) -> usize {
+pub(crate) fn size(e: &Element) -> usize {
     1 + e.elements().map(size).sum::<usize>()
 }
 
@@ -876,6 +877,579 @@ struct Replacing<'c> {
     found: Vec<usize>,
 }
 
+/// Where charts are kept: how many places of the file show each one.
+#[derive(Default)]
+struct Charts {
+    uses: Option<BTreeMap<String, usize>>,
+}
+
+impl Charts {
+    /// Takes one use away from a chart and says whether others stay. What
+    /// is shown elsewhere must not change with it.
+    fn shared(&mut self, package: &Package, chart: &str) -> bool {
+        let uses = self.uses.get_or_insert_with(|| {
+            let mut uses: BTreeMap<String, usize> = BTreeMap::new();
+            for name in package.names() {
+                for rel in package.rels(name).into_iter().flat_map(|r| r.iter()) {
+                    if rel.rel_type == ns::rel::CHART
+                        && let Some(target) = package.target(name, &rel.id)
+                    {
+                        *uses.entry(target).or_default() += 1;
+                    }
+                }
+            }
+            uses
+        });
+        match uses.get_mut(chart) {
+            Some(n) if *n > 1 => {
+                *n -= 1;
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+/// What a copy of a slide shares with the slide: the layout, pictures,
+/// sounds and films, and other slides it links to. Everything else, such as
+/// charts with their data and notes, gets a copy of its own.
+fn is_shared(rel_type: &str) -> bool {
+    matches!(
+        rel_type.rsplit('/').next(),
+        Some(
+            "slideLayout"
+                | "slideMaster"
+                | "notesMaster"
+                | "theme"
+                | "themeOverride"
+                | "slide"
+                | "image"
+                | "media"
+                | "video"
+                | "audio"
+                | "hyperlink"
+                | "font"
+        )
+    )
+}
+
+/// Copies a part with everything that belongs to it alone. `seen` holds
+/// what was copied already, by its old name.
+fn copy_part(
+    package: &mut Package,
+    part: &str,
+    seen: &mut BTreeMap<String, String>,
+    copied: &mut u64,
+    limits: &crate::Limits,
+    depth: usize,
+) -> Result<String, String> {
+    if let Some(new) = seen.get(part) {
+        return Ok(new.clone());
+    }
+    let Some(old) = package.get(part) else {
+        return Err(format!("{part} is missing"));
+    };
+    *copied = copied.saturating_add(old.data.len() as u64);
+    if *copied > limits.max_media_bytes {
+        return Err(format!(
+            "all copies together are larger than {} bytes",
+            limits.max_media_bytes
+        ));
+    }
+    if depth > 8 || seen.len() > 1000 {
+        return Err("too much hangs on it".into());
+    }
+    let (kind, data) = (old.content_type.clone(), old.data.clone());
+    let (stem, suffix) = part.rsplit_once('.').unwrap_or((part, ""));
+    let suffix = if suffix.is_empty() {
+        String::new()
+    } else {
+        format!(".{suffix}")
+    };
+    let stem = stem.trim_end_matches(|c: char| c.is_ascii_digit());
+    let new = package.free_name(stem, &suffix);
+    package.put(&new, &kind, data).map_err(|e| e.to_string())?;
+    seen.insert(part.to_owned(), new.clone());
+    // The copy lies in the same folder, so what it shares is found by the
+    // same addresses, and its references keep their names.
+    let mut rels = package.rels(part).cloned().unwrap_or_default();
+    // Comments belong to the slide they were written on.
+    rels.retain(|r| !matches!(r.rel_type.rsplit('/').next(), Some("comments")));
+    let own: Vec<String> = rels
+        .iter()
+        .filter(|r| !r.external && !is_shared(&r.rel_type))
+        .map(|r| r.id.clone())
+        .collect();
+    let mut moved: BTreeMap<String, String> = BTreeMap::new();
+    for id in own {
+        let Some(target) = package.target(part, &id) else {
+            continue;
+        };
+        if !package.contains(&target) {
+            continue;
+        }
+        let copy = copy_part(package, &target, seen, copied, limits, depth + 1)?;
+        moved.insert(id, kheru_ooxml::opc::relative(&new, &copy));
+    }
+    // Notes know their slide; those of a copy know the copy.
+    for rel in rels.iter_mut() {
+        if let Some(target) = moved.remove(&rel.id) {
+            rel.target = target;
+        } else if rel.rel_type == ns::rel::SLIDE
+            && let Some(slide) = package
+                .target(part, &rel.id)
+                .and_then(|t| seen.get(&t).cloned())
+        {
+            rel.target = kheru_ooxml::opc::relative(&new, &slide);
+        }
+    }
+    *package.rels_mut(&new) = rels;
+    Ok(new)
+}
+
+/// Adds a copy of a slide to the file and says the name of its part.
+fn copy_slide(
+    file: &mut Template,
+    index: usize,
+    copied: &mut u64,
+    limits: &crate::Limits,
+) -> Result<String, String> {
+    let part = file.slides[index].clone();
+    let mut seen = BTreeMap::new();
+    let new = copy_part(&mut file.package, &part, &mut seen, copied, limits, 0)?;
+    let presentation = file.presentation.clone();
+    file.package.relate(&presentation, ns::rel::SLIDE, &new);
+    Ok(new)
+}
+
+/// Sets or keeps the description of a shape. Says whether the old one stays
+/// although what it describes has changed.
+fn describe(shape: &mut Element, alt: Option<&str>) -> bool {
+    let Some(props) = shape
+        .elements_mut()
+        .find(|e| e.local().starts_with("nv"))
+        .and_then(|nv| nv.elements_mut().find(|e| e.local() == "cNvPr"))
+    else {
+        return false;
+    };
+    match alt {
+        Some(text) => {
+            props.set_attr("descr", text);
+            false
+        }
+        None => props.attr("descr").is_some_and(|d| !d.trim().is_empty()),
+    }
+}
+
+/// The description of a chart or table, checked.
+fn alt_fits(b: &mut Builder, alt: Option<&String>, path: &str) -> bool {
+    let fits = alt.is_none_or(|a| a.len() <= 4000);
+    if !fits {
+        b.error(
+            &format!("{path}/alt"),
+            "a description has up to 4000 bytes",
+            None,
+        );
+    }
+    fits
+}
+
+fn still_described(b: &mut Builder, path: &str, what: &str) {
+    b.warn(
+        path,
+        format!("the description of the {what} stays as it was; it may name the old content"),
+        Some("give a new one as \"alt\""),
+    );
+}
+
+/// Puts new data into the charts of this name on a slide. Says whether the
+/// slide itself has changed.
+#[allow(clippy::too_many_arguments)]
+fn set_chart(
+    b: &mut Builder,
+    file: &mut Template,
+    slide: &str,
+    root: &mut Element,
+    (name, n): (&str, usize),
+    data: &ChartData,
+    charts: &mut Charts,
+    path: &str,
+) -> bool {
+    if !alt_fits(b, data.alt.as_ref(), path) {
+        return false;
+    }
+    if data.title.as_ref().is_some_and(|t| t.len() > 4000) {
+        b.error(
+            &format!("{path}/title"),
+            "a title has up to 4000 bytes",
+            None,
+        );
+        return false;
+    }
+    // The relationships of the charts; a chart may stand in two forms.
+    let mut rels: BTreeSet<String> = BTreeSet::new();
+    let (mut there, mut shapes, mut stale) = (false, 0usize, false);
+    if let Some(tree) = tree(root) {
+        each_shape(tree, false, &mut |shape, older| {
+            if shape_name(shape) != Some(name) {
+                return false;
+            }
+            there = true;
+            let chart = shape
+                .path(ns::A, &["graphic", "graphicData"])
+                .and_then(|g| g.child(ns::C, "chart"))
+                .and_then(|c| c.attr_ns(ns::R, "id"))
+                .map(str::to_owned);
+            if let Some(id) = chart {
+                rels.insert(id);
+                shapes += usize::from(!older);
+                stale |= describe(shape, data.alt.as_deref());
+            }
+            false
+        });
+    }
+    if !there {
+        let known = names(root);
+        no_shape(b, path, name, n, &known);
+        return false;
+    }
+    if rels.is_empty() {
+        b.error(
+            path,
+            "the shape is not a chart, or one of a kind Kheru cannot change",
+            None,
+        );
+        return false;
+    }
+    let mut changed = data.alt.is_some();
+    for rel in rels {
+        match put_chart(b, &mut file.package, slide, &rel, data, charts, path) {
+            Ok(()) => changed = true,
+            Err((at, message, hint)) => {
+                b.error(&format!("{path}{at}"), message, hint);
+                return false;
+            }
+        }
+    }
+    several(b, path, name, n, shapes);
+    if stale {
+        still_described(b, path, "chart");
+    }
+    changed
+}
+
+fn put_chart(
+    b: &mut Builder,
+    package: &mut Package,
+    slide: &str,
+    rel: &str,
+    data: &ChartData,
+    charts: &mut Charts,
+    path: &str,
+) -> Result<(), crate::rework::Wrong> {
+    let fail = |message: String| (String::new(), message, None);
+    let Some(mut part) = package.target(slide, rel).filter(|t| package.contains(t)) else {
+        return Err(fail("the chart is missing in the file".into()));
+    };
+    let mut root = package
+        .xml(&part, &b.limits.package)
+        .map_err(|e| fail(format!("the chart cannot be read: {e}")))?;
+    let most = crate::rework::Most {
+        points: b.limits.max_chart_points,
+        series: b.limits.max_chart_series,
+        label: b.limits.max_chart_label_chars,
+    };
+    let made = crate::rework::chart(&mut root, data, &most)?;
+    b.chart_points = b.chart_points.saturating_add(made.points);
+    if b.chart_points > b.limits.max_total_chart_points {
+        let most = b.limits.max_total_chart_points;
+        return Err(fail(format!(
+            "all charts together have more than {most} values"
+        )));
+    }
+    for lost in made.lost {
+        b.warn(path, format!("{lost} do not stay"), None);
+    }
+    if charts.shared(package, &part) {
+        // Another place shows the same chart: this one gets its own.
+        let mut copied = 0;
+        part = copy_part(
+            package,
+            &part,
+            &mut BTreeMap::new(),
+            &mut copied,
+            b.limits,
+            0,
+        )
+        .map_err(fail)?;
+        let target = kheru_ooxml::opc::relative(slide, &part);
+        for r in package.rels_mut(slide).iter_mut().filter(|r| r.id == rel) {
+            r.target.clone_from(&target);
+        }
+    }
+    let book = crate::rework::book(&made.sheet).map_err(fail)?;
+    let name = package.free_name("/ppt/embeddings/Microsoft_Excel_Sheet", ".xlsx");
+    package
+        .put(&name, ns::ct::XLSX, book)
+        .map_err(|e| fail(e.to_string()))?;
+    let id = package.relate(&part, ns::rel::PACKAGE, &name);
+    if let Some(old) = crate::rework::name_workbook(&mut root, &id).filter(|old| *old != id) {
+        // The old workbook goes with the old data.
+        let gone = package.target(&part, &old);
+        package.rels_mut(&part).remove(&old);
+        if let Some(gone) = gone.filter(|g| *g != name)
+            && !package.names().any(|source| {
+                package.rels(source).is_some_and(|r| {
+                    r.iter().any(|r| {
+                        !r.external && package.target(source, &r.id).as_ref() == Some(&gone)
+                    })
+                })
+            })
+        {
+            package.remove(&gone);
+        }
+    }
+    let xml = root.to_document();
+    kheru_ooxml::xml::parse(xml.as_bytes(), &b.limits.package)
+        .map(|_| ())
+        .and_then(|()| package.put_xml(&part, ns::ct::CHART, xml))
+        .map_err(|e| fail(format!("the chart cannot be written: {e}")))
+}
+
+/// Puts new rows into the tables of this name on a slide.
+fn set_table(
+    b: &mut Builder,
+    root: &mut Element,
+    (name, n): (&str, usize),
+    data: &TableData,
+    lang: Option<&str>,
+    budget: &mut Budget,
+    path: &str,
+) -> bool {
+    if !alt_fits(b, data.alt.as_ref(), path) {
+        return false;
+    }
+    let rows = data.rows.as_deref();
+    let given = || {
+        let name = |key: &'static str, i: usize| format!("{path}/{key}/{i}");
+        data.header
+            .iter()
+            .enumerate()
+            .map(move |(i, r)| (name("header", i), r))
+            .chain(
+                rows.into_iter()
+                    .flatten()
+                    .enumerate()
+                    .map(move |(i, r)| (name("rows", i), r)),
+            )
+            .chain(
+                data.footer
+                    .iter()
+                    .enumerate()
+                    .map(move |(i, r)| (name("footer", i), r)),
+            )
+    };
+    let columns = given().next().map(|(_, r)| r.len());
+    if given().count() > b.limits.max_table_rows
+        || columns.is_some_and(|c| c > b.limits.max_table_columns)
+    {
+        let (c, r) = (b.limits.max_table_columns, b.limits.max_table_rows);
+        b.error(
+            path,
+            format!("a table has up to {c} columns and {r} rows"),
+            None,
+        );
+        return false;
+    }
+    for (at, row) in given() {
+        if row.is_empty() || Some(row.len()) != columns {
+            b.error(
+                &at,
+                format!(
+                    "the row has {} cells, the first one given has {}",
+                    row.len(),
+                    columns.unwrap_or(0)
+                ),
+                Some("give one text for each column, null to leave a cell as it is"),
+            );
+            return false;
+        }
+    }
+    let paths: Vec<(String, &Vec<Option<Lines>>)> = given().collect();
+    for (at, row) in &paths {
+        for (i, lines) in row.iter().enumerate() {
+            if let Some(lines) = lines
+                && !lines_fit(b, lines, &format!("{at}/{i}"))
+            {
+                return false;
+            }
+        }
+    }
+    let wanted = crate::rework::Wanted {
+        header: data.header.len(),
+        rows: rows.map(<[_]>::len),
+        footer: data.footer.len(),
+        columns,
+    };
+    let bound = Bound::of(root);
+    let (mut there, mut shapes, mut stale) = (false, 0usize, false);
+    let mut problem: Option<crate::rework::Wrong> = None;
+    let mut bottom = 0.0_f64;
+    if let Some(tree) = tree(root) {
+        each_shape(tree, false, &mut |shape, older| {
+            if shape_name(shape) != Some(name) {
+                return false;
+            }
+            there = true;
+            let Some(table) = shape
+                .child_mut(ns::A, "graphic")
+                .and_then(|g| g.child_mut(ns::A, "graphicData"))
+                .and_then(|g| g.child_mut(ns::A, "tbl"))
+            else {
+                return false;
+            };
+            let outcome = fill_table(table, &wanted, &paths, lang, bound, budget);
+            match outcome {
+                Err(why) => {
+                    problem = Some(why);
+                    return true;
+                }
+                Ok(height) => bottom = bottom.max(set_height(shape, height)),
+            }
+            shapes += usize::from(!older);
+            stale |= describe(shape, data.alt.as_deref());
+            false
+        });
+    }
+    if let Some((at, message, hint)) = problem {
+        let at = if at.starts_with(path) {
+            at
+        } else {
+            format!("{path}{at}")
+        };
+        b.error(&at, message, hint);
+        return false;
+    }
+    if !there {
+        let known = names(root);
+        no_shape(b, path, name, n, &known);
+        return false;
+    }
+    if shapes == 0 {
+        b.error(path, "the shape is not a table", None);
+        return false;
+    }
+    several(b, path, name, n, shapes);
+    if bottom > b.design.size.height + 1.0 {
+        b.warn(
+            path,
+            "the table reaches below the edge of the slide",
+            Some("spread the rows over several slides"),
+        );
+    }
+    if stale {
+        still_described(b, path, "table");
+    }
+    true
+}
+
+/// Gives a table its rows and texts. Returns its height in EMU.
+fn fill_table(
+    table: &mut Element,
+    wanted: &crate::rework::Wanted,
+    given: &[(String, &Vec<Option<Lines>>)],
+    lang: Option<&str>,
+    bound: Bound,
+    budget: &mut Budget,
+) -> Result<f64, crate::rework::Wrong> {
+    let mut spend = |nodes: usize| {
+        let fits = nodes <= budget.nodes;
+        if fits {
+            budget.nodes -= nodes;
+        } else {
+            budget.spent = Some("elements of formatting for new text");
+        }
+        fits
+    };
+    let (zones, fresh) = crate::rework::table(table, wanted, &mut spend)?;
+    let body = fresh.len();
+    // Which row of the table each given one is.
+    let place = |i: usize| {
+        if i < wanted.header {
+            i
+        } else if i < wanted.header + wanted.rows.unwrap_or(0) {
+            zones.head + i - wanted.header
+        } else {
+            zones.head + body + i - wanted.header - wanted.rows.unwrap_or(0)
+        }
+    };
+    let mut rows: Vec<&mut Element> = table.elements_mut().filter(|e| e.is(ns::A, "tr")).collect();
+    for (i, (at, texts)) in given.iter().enumerate() {
+        let index = place(i);
+        let new = index
+            .checked_sub(zones.head)
+            .and_then(|i| fresh.get(i))
+            .copied()
+            .unwrap_or(false);
+        let Some(row) = rows.get_mut(index) else {
+            continue;
+        };
+        let cells = row.elements_mut().filter(|e| e.is(ns::A, "tc"));
+        let mut seen = 0;
+        for (c, (cell, lines)) in cells.zip(*texts).enumerate() {
+            seen += 1;
+            let empty = Lines::default();
+            let lines = match lines {
+                Some(lines) => lines,
+                None if new => &empty,
+                None => continue,
+            };
+            let at = format!("{at}/{c}");
+            if crate::rework::is_covered(cell) {
+                if lines.0.iter().any(|l| !l.text.is_empty()) {
+                    return Err((
+                        at,
+                        "the cell lies below a merged one and cannot be seen".into(),
+                        Some("write null for it"),
+                    ));
+                }
+                continue;
+            }
+            set_text(cell, &lines.0, lang, bound, budget)
+                .map_err(|why| (at, format!("the cell cannot take text: {why}"), None))?;
+        }
+        if seen < texts.len() {
+            return Err((
+                at.clone(),
+                format!("the row has {seen} cells in the file"),
+                None,
+            ));
+        }
+    }
+    Ok(rows
+        .iter()
+        .filter_map(|r| r.attr("h")?.parse::<f64>().ok())
+        .filter(|h| h.is_finite())
+        .map(|h| h.clamp(0.0, 1.0e9))
+        .sum())
+}
+
+/// Sets how high the frame of a table is; returns where it ends, in points.
+fn set_height(shape: &mut Element, height: f64) -> f64 {
+    let Some(xfrm) = shape.child_mut(ns::P, "xfrm") else {
+        return 0.0;
+    };
+    let top = xfrm
+        .child(ns::A, "off")
+        .and_then(|o| o.attr("y")?.parse::<f64>().ok())
+        .filter(|y| y.is_finite())
+        .unwrap_or(0.0);
+    if let Some(ext) = xfrm.child_mut(ns::A, "ext") {
+        ext.set_attr("cy", (height.round() as i64).to_string());
+    }
+    (top + height) / 12_700.0
+}
+
 /// Does the changes of a document to the file, as far as they happen
 /// inside its parts, and lays out the slides that are added. What is left
 /// to do when the file is written is in the plan.
@@ -896,6 +1470,10 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
     let mut moved: BTreeSet<usize> = BTreeSet::new();
     let mut behind: Vec<Vec<Entry>> = (0..=count).map(|_| Vec::new()).collect();
     let mut valid = vec![false; changes.len()];
+    // The slide each change is for, and the copies that are made: for which
+    // change and of which slide.
+    let mut target: Vec<Option<usize>> = vec![None; changes.len()];
+    let mut copies: Vec<(usize, usize)> = Vec::new();
     let exists = |b: &mut Builder, n: u32, path: &str, from: u32| -> bool {
         if (from..=count as u32).contains(&n) {
             return true;
@@ -916,19 +1494,41 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
             || change.body.is_some()
             || !change.texts.is_empty()
             || !change.pictures.is_empty()
+            || !change.charts.is_empty()
+            || !change.tables.is_empty()
             || change.notes.is_some()
             || !change.comments.is_empty()
             || change.hidden.is_some();
-        if change.replace.len() + change.texts.len() + change.pictures.len() > MAX_PER_CHANGE {
+        let named = change.replace.len()
+            + change.texts.len()
+            + change.pictures.len()
+            + change.charts.len()
+            + change.tables.len();
+        if !change.with.is_empty() && !(change.fill && change.slide.is_some()) {
+            b.error(
+                &format!("{path}/with"),
+                "\"with\" gives values to the placeholders of one slide; the change needs \"slide\" and \"fill\": true",
+                None,
+            );
+            continue;
+        }
+        if named > MAX_PER_CHANGE {
             b.error(
                 &path,
-                format!("one change names up to {MAX_PER_CHANGE} texts and pictures"),
+                format!(
+                    "one change names up to {MAX_PER_CHANGE} texts, pictures, charts and tables"
+                ),
                 None,
             );
             continue;
         }
         if change.add.is_some() {
-            if change.slide.is_some() || edits || change.remove || change.move_after.is_some() {
+            if change.slide.is_some()
+                || edits
+                || change.copy
+                || change.remove
+                || change.move_after.is_some()
+            {
                 b.error(
                     &path,
                     "a change either adds a slide or changes one",
@@ -945,10 +1545,10 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
             valid[k] = true;
             continue;
         }
-        if change.after.is_some() {
+        if change.after.is_some() && !change.copy {
             b.error(
                 &format!("{path}/after"),
-                "\"after\" says where a new slide goes; there is no \"add\"",
+                "\"after\" says where a new slide goes; there is no \"add\" and no \"copy\"",
                 Some("to move a slide that exists, use \"move_after\""),
             );
             continue;
@@ -960,6 +1560,9 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
                 && change.body.is_none()
                 && change.texts.is_empty()
                 && change.pictures.is_empty()
+                && change.charts.is_empty()
+                && change.tables.is_empty()
+                && !change.copy
                 && change.notes.is_none()
                 && change.comments.is_empty()
                 && change.hidden.is_none()
@@ -980,6 +1583,28 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
             continue;
         }
         let index = n as usize - 1;
+        if change.copy {
+            if change.remove || change.move_after.is_some() {
+                b.error(
+                    &path,
+                    "a change with \"copy\" makes a new slide; the slide itself is moved or removed by another change",
+                    Some("\"after\" says where the copy stands"),
+                );
+                continue;
+            }
+            let after = change.after.unwrap_or(n);
+            if !exists(b, after, &format!("{path}/after"), 0) {
+                continue;
+            }
+            // Copies are counted on from the slides of the file.
+            let copy = count + copies.len();
+            copies.push((k, index));
+            target[k] = Some(copy);
+            behind[after as usize].push(Entry::Moved(copy));
+            valid[k] = true;
+            continue;
+        }
+        target[k] = Some(index);
         if !edits && !change.remove && change.move_after.is_none() {
             b.warn(&path, "the change changes nothing", None);
         }
@@ -1049,6 +1674,27 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
         return (Plan::default(), Vec::new());
     }
 
+    // Copies are made of the slides as the file holds them.
+    let mut origin: Vec<usize> = (1..=count).collect();
+    let mut copied = 0u64;
+    for (k, index) in &copies {
+        if b.spent() {
+            return (Plan::default(), Vec::new());
+        }
+        match copy_slide(file, *index, &mut copied, b.limits) {
+            Ok(part) => file.slides.push(part),
+            Err(why) => {
+                b.error(
+                    &format!("/changes/{k}/copy"),
+                    format!("slide {} cannot be copied: {why}", index + 1),
+                    None,
+                );
+                return (Plan::default(), Vec::new());
+            }
+        }
+        origin.push(index + 1);
+    }
+
     // New slides are laid out with the design of the file.
     b.slide_count = order.len();
     let mut scene = Vec::new();
@@ -1116,8 +1762,7 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
             }
         }
         replacing.push(Some(usable));
-        let Some(n) = change.slide else { continue };
-        let index = n as usize - 1;
+        let Some(index) = target[k] else { continue };
         if removed.contains(&index) {
             continue;
         }
@@ -1191,14 +1836,14 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
     }
 
     // Which changes each slide gets, in their order.
-    let mut for_slide: Vec<Vec<usize>> = vec![Vec::new(); count];
+    let mut for_slide: Vec<Vec<usize>> = vec![Vec::new(); parts.len()];
     let mut everywhere: Vec<usize> = Vec::new();
     for (k, change) in changes.iter().enumerate() {
         let Some(usable) = &replacing[k] else {
             continue;
         };
-        match change.slide {
-            Some(n) => {
+        match target[k] {
+            Some(index) => {
                 let works = !usable.pairs.is_empty()
                     || change.fill
                     || change.title.is_some()
@@ -1206,9 +1851,11 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
                     || change.body.is_some()
                     || !change.texts.is_empty()
                     || !change.pictures.is_empty()
+                    || !change.charts.is_empty()
+                    || !change.tables.is_empty()
                     || change.hidden.is_some();
                 if works {
-                    for_slide[n as usize - 1].push(k);
+                    for_slide[index].push(k);
                 }
             }
             None if !usable.pairs.is_empty() || change.fill => everywhere.push(k),
@@ -1239,7 +1886,8 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
             );
         }
     }
-    for index in 0..count {
+    let mut charts = Charts::default();
+    for index in 0..parts.len() {
         if removed.contains(&index) {
             continue;
         }
@@ -1266,7 +1914,7 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
                     .map_or_else(|| "it is not a slide".to_owned(), |e| e.to_string());
                 b.error(
                     &first,
-                    format!("slide {} of the file cannot be read: {why}", index + 1),
+                    format!("slide {} of the file cannot be read: {why}", origin[index]),
                     None,
                 );
                 continue;
@@ -1281,14 +1929,25 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
         if let Some(&k) = filling.first()
             && let Some(values) = b.values.take()
         {
-            let n = index + 1;
+            let n = origin[index];
             let at = format!("/changes/{k}/fill");
+            let own: BTreeMap<String, serde_json::Value> = filling
+                .iter()
+                .flat_map(|k| &changes[*k].with)
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect();
             let mut found = BTreeSet::new();
             if placeholders(&root, &mut found, 0) {
                 let found: Vec<String> = found.into_iter().collect();
                 let mut work = b.fill_work;
-                let outcome =
-                    crate::fill::texts(&values, lang.as_deref(), &found, &b.limits.data, &mut work);
+                let outcome = crate::fill::texts(
+                    &values,
+                    &own,
+                    lang.as_deref(),
+                    &found,
+                    &b.limits.data,
+                    &mut work,
+                );
                 b.fill_work = work;
                 match outcome {
                     Ok(texts) => {
@@ -1346,7 +2005,7 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
             {
                 changed |= replace_all(&mut root, &usable.pairs, &mut usable.found, &mut budget, 0);
             }
-            let n = index + 1;
+            let n = origin[index];
             if change.slide.is_none() {
                 continue;
             }
@@ -1524,6 +2183,15 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
                     package.rels_mut(part).retain(|r| !unused.contains(&r.id));
                 }
             }
+            for (name, data) in &change.charts {
+                let at = format!("{path}/charts/{}", step(name));
+                changed |= set_chart(b, file, part, &mut root, (name, n), data, &mut charts, &at);
+            }
+            for (name, data) in &change.tables {
+                let at = format!("{path}/tables/{}", step(name));
+                let language = lang.as_deref();
+                changed |= set_table(b, &mut root, (name, n), data, language, &mut budget, &at);
+            }
             if let Some(hidden) = change.hidden {
                 if hidden {
                     root.set_attr("show", "0");
@@ -1550,7 +2218,7 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
         if let Err(e) = written {
             b.error(
                 &first,
-                format!("slide {} cannot be written: {e}", index + 1),
+                format!("slide {} cannot be written: {e}", origin[index]),
                 None,
             );
         }
@@ -1567,10 +2235,7 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
     // What was looked for and is nowhere is worth a word.
     if finished {
         for (k, change) in changes.iter().enumerate() {
-            let gone = change
-                .slide
-                .and_then(|n| (n as usize).checked_sub(1))
-                .is_some_and(|i| removed.contains(&i));
+            let gone = target[k].is_some_and(|i| removed.contains(&i));
             if change.fill
                 && replacing[k].is_some()
                 && !gone
@@ -1587,10 +2252,7 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
         for (k, usable) in replacing.iter().enumerate() {
             let Some(usable) = usable else { continue };
             let slide = changes[k].slide;
-            if slide
-                .and_then(|n| (n as usize).checked_sub(1))
-                .is_some_and(|i| removed.contains(&i))
-            {
+            if target[k].is_some_and(|i| removed.contains(&i)) {
                 continue;
             }
             for (((old, _), at), n) in usable.pairs.iter().zip(&usable.paths).zip(&usable.found) {

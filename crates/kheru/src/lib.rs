@@ -34,6 +34,7 @@ pub mod model;
 pub mod motion;
 mod parts;
 pub mod pptx;
+mod rework;
 pub mod scene;
 pub mod template;
 pub mod text;

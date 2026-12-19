@@ -222,6 +222,8 @@ pub struct TableShape {
     pub rows: Vec<(f64, Vec<TableCell>)>,
     /// Whether the first row is a header.
     pub header: bool,
+    /// Whether the last row is a footer, such as a total.
+    pub footer: bool,
     /// The placeholder the table fills, if any.
     pub ph: Option<Ph>,
 }

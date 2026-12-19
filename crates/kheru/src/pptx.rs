@@ -869,6 +869,7 @@ impl Writer<'_> {
             columns: t.columns.iter().map(|c| Emu::from_pt(*c)).collect(),
             rows,
             first_row: t.header,
+            last_row: t.footer,
             ..dml_table::Table::default()
         };
         self.frame_start(w, shape, t.ph, id, part);

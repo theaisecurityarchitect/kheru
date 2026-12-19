@@ -14,6 +14,7 @@
 //! document as it is.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
 
@@ -1695,7 +1696,15 @@ impl<'a> Expander<'a> {
                         }
                         _ => {
                             self.formula = value.is_string() && self.is_formula(map, key);
-                            self.at(key, |e| e.value(value))
+                            // The values a change hands to the placeholders
+                            // of a file are only read as values again.
+                            let hands = key == "with"
+                                && map.contains_key("slide")
+                                && self.path.first().is_some_and(|p| p == "changes");
+                            self.handing += usize::from(hands);
+                            let filled = self.at(key, |e| e.value(value));
+                            self.handing -= usize::from(hands);
+                            filled
                         }
                     };
                     out.insert(key.clone(), filled);
@@ -2392,9 +2401,11 @@ pub fn expand_with_values(
 /// the text they stand for, in the same order.
 ///
 /// `values` is an object. `work` is what filling has cost so far; it is
-/// counted on, so that all texts of a request share one budget.
+/// counted on, so that all texts of a request share one budget. `own` lies
+/// over the values: names that are known for these texts only.
 pub fn texts(
     values: &Value,
+    own: &BTreeMap<String, Value>,
     lang: Option<&str>,
     texts: &[String],
     limits: &FillLimits,
@@ -2416,6 +2427,11 @@ pub fn texts(
     let (lang, region) = language(lang.unwrap_or("en"));
     let mut expander = Expander::new(values, None, Locale::of(lang, region), limits);
     expander.work = *work;
+    expander.scope.extend(own.iter().map(|(name, value)| Held {
+        name: name.clone(),
+        value: Cow::Borrowed(value),
+        written: false,
+    }));
     let filled = match doc.get("texts") {
         Some(list) => expander.at("texts", |e| e.value(list)),
         None => Value::Null,

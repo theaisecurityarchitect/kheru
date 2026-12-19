@@ -14,6 +14,8 @@ pub enum CellValue {
     Empty,
     /// A number. Values that are not finite are written as empty cells.
     Number(f64),
+    /// A day, as the number a spreadsheet counts for it.
+    Date(f64),
     /// Text.
     Text(String),
 }
@@ -50,13 +52,18 @@ pub fn write(rows: &[Vec<CellValue>]) -> Result<Vec<u8>> {
     let mut sheet = XmlWriter::document();
     sheet.start("worksheet").attr("xmlns", ns::S);
     sheet.start("sheetData");
+    let mut dates = false;
     for (r, row) in rows.iter().enumerate() {
         sheet.start("row").attr("r", r + 1);
         for (c, cell) in row.iter().enumerate() {
             let at = format!("{}{}", column_name(c), r + 1);
             match cell {
-                CellValue::Number(v) if v.is_finite() => {
+                CellValue::Number(v) | CellValue::Date(v) if v.is_finite() => {
                     sheet.start("c").attr("r", at);
+                    if matches!(cell, CellValue::Date(_)) {
+                        dates = true;
+                        sheet.attr("s", 1);
+                    }
                     sheet.text_elem("v", &number(*v));
                     sheet.end();
                 }
@@ -67,7 +74,7 @@ pub fn write(rows: &[Vec<CellValue>]) -> Result<Vec<u8>> {
                     sheet.end();
                     sheet.end();
                 }
-                CellValue::Empty | CellValue::Number(_) => {}
+                CellValue::Empty | CellValue::Number(_) | CellValue::Date(_) => {}
             }
         }
         sheet.end();
@@ -99,6 +106,27 @@ pub fn write(rows: &[Vec<CellValue>]) -> Result<Vec<u8>> {
         ns::rel::WORKSHEET,
         "/xl/worksheets/sheet1.xml",
     );
+    if dates {
+        // Two styles: the plain one, and days.
+        pkg.put_xml(
+            "/xl/styles.xml",
+            ns::ct::SHEET_STYLES,
+            format!(
+                concat!(
+                    r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+                    r#"<styleSheet xmlns="{}"><fonts count="1"><font><sz val="11"/><name val="Arial"/></font></fonts>"#,
+                    r#"<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>"#,
+                    r#"<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>"#,
+                    r#"<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>"#,
+                    r#"<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>"#,
+                    r#"<xf numFmtId="14" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs>"#,
+                    r#"<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#
+                ),
+                ns::S
+            ),
+        )?;
+        pkg.relate("/xl/workbook.xml", ns::rel::STYLES, "/xl/styles.xml");
+    }
     pkg.write()
 }
 

@@ -2311,6 +2311,56 @@ impl Decode for NewPicture {
 }
 
 object! {
+    /// One series of new data for a chart of an existing slide. What is
+    /// left out stays.
+    pub struct SeriesData {
+        /// The name, shown in the legend.
+        pub name: Option<String>,
+        /// The values, one per category; null leaves a gap. In scatter and
+        /// bubble charts these are the y values.
+        pub values: Option<Vec<Option<f64>>>,
+        /// The x values of a scatter or bubble chart.
+        pub x: Option<Vec<Option<f64>>>,
+        /// The sizes of the bubbles of a bubble chart.
+        pub sizes: Option<Vec<Option<f64>>>,
+    }
+}
+
+object! {
+    /// New data for a chart of an existing slide. The look of the chart stays.
+    pub struct ChartData {
+        /// The categories along the axis, or the slices of a pie. Left out,
+        /// they stay.
+        pub categories: Option<Vec<String>>,
+        /// The series in their order: the first takes the look of the first
+        /// one of the chart, and so on. A series of the chart that is not
+        /// listed goes; one more is drawn like the last, in another colour.
+        /// Left out, all stay.
+        pub series: Vec<SeriesData>,
+        /// Another title, where the chart has one.
+        pub title: Option<String>,
+        /// A new description for people who cannot see the chart.
+        pub alt: Option<String>,
+    }
+}
+
+object! {
+    /// New text for a table of an existing slide. A cell is a text, a list
+    /// of paragraphs, or null to leave it as it is.
+    pub struct TableData {
+        /// Rows at the top that name the columns. Left out, they stay.
+        pub header: Vec<Vec<Option<Lines>>>,
+        /// The rows between header and footer, in place of those that are
+        /// there. New rows look like the last ones. Left out, they stay.
+        pub rows: Option<Vec<Vec<Option<Lines>>>>,
+        /// Rows at the bottom, such as totals. Left out, they stay.
+        pub footer: Vec<Vec<Option<Lines>>>,
+        /// A new description for people who cannot see the table.
+        pub alt: Option<String>,
+    }
+}
+
+object! {
     /// One change to a presentation that exists. Slides are always named by
     /// the number they have in the file as it was handed over, counted from
     /// 1, whatever other changes remove, move or add.
@@ -2337,6 +2387,18 @@ object! {
         /// name of a file handed over or a `data:` address, or an object
         /// with `src` and `alt`. Place and size of the shape stay.
         pub pictures: BTreeMap<String, NewPicture>,
+        /// New data for charts, by the name of their shape. How a chart
+        /// looks stays; "Edit data" in PowerPoint shows the new data.
+        pub charts: BTreeMap<String, ChartData>,
+        /// New rows for tables, by the name of their shape.
+        pub tables: BTreeMap<String, TableData>,
+        /// Does the change on a new copy of the slide and leaves the slide
+        /// itself as it is. The copy stands behind the slide, or where
+        /// `after` says.
+        pub copy: bool,
+        /// Values by name that `fill` can use on this slide besides the
+        /// data, such as the entry of a list the slide is copied for.
+        pub with: BTreeMap<String, serde_json::Value>,
         /// New speaker notes for the slide; they take the place of the old ones.
         pub notes: Option<Content>,
         /// Comments to add to the slide; those it has stay.
@@ -2350,8 +2412,8 @@ object! {
         /// A new slide. It is laid out with the layouts, colours and fonts
         /// of the file.
         pub add: Option<Box<Slide>>,
-        /// The slide behind which a new slide is added; 0 for the start.
-        /// Left out, it is added at the end.
+        /// The slide behind which a new slide or a copy stands; 0 for the
+        /// start. Left out, a new slide is added at the end.
         pub after: Option<u32>,
     }
 }

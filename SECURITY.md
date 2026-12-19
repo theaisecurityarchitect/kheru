@@ -38,14 +38,18 @@ an AI agent that has been taken over.
     its old slides in the properties and the preview picture go.
   - What the changes may add is counted for one request: the text that
     replacing adds, the places at which text is replaced, and the
-    formatting copied for new text. One slide is held in memory at a time.
+    formatting copied for new text, the bytes of copied slides with their
+    charts, the points and series of charts, the rows and columns of tables.
+    One slide is held in memory at a time.
 - An SVG may only draw. Elements and addresses are let through by a list;
   scripts, links, animations and everything outside the picture are refused,
   and so is a picture that would keep a program drawing for very long.
 - Data that is filled into a document gives values, never parts of a
   presentation: what it contains is not read as a placeholder, not in a new
   presentation and not in a file that is changed; in a text it is text; and
-  an object of the data cannot be put into the document. Filling has a
+  an object of the data cannot be put into the document, except as a value
+  that the text of a copied or changed slide is filled with (`with`), where
+  it is data as before. Filling has a
   budget of work that every repetition, condition and calculation counts
   against, and the filled document is limited in values and bytes. A
   document that is itself not trusted can still name any file handed over
