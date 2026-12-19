@@ -31,10 +31,46 @@ fn wrong_hint<T>(message: impl Into<String>, hint: impl Into<String>) -> Result<
     Err((message.into(), Some(hint.into())))
 }
 
+/// A command whose backslash JSON took for its own: "\\frac" written with one
+/// backslash is a form feed and "rac".
+fn lost_backslash(tex: &str) -> Option<String> {
+    const TAB: &[&str] = &[
+        "ext", "heta", "imes", "ilde", "frac", "riangle", "op", "o", "au", "an", "binom",
+    ];
+    const LINE: &[&str] = &["eq", "abla", "otin", "eg", "ot", "mid"];
+    const RETURN: &[&str] = &["ight", "ho", "angle", "ceil", "floor", "m"];
+    for (i, c) in tex.char_indices() {
+        let rest = &tex[i + c.len_utf8()..];
+        let word: String = rest
+            .chars()
+            .take_while(char::is_ascii_alphabetic)
+            .take(20)
+            .collect();
+        let (letter, known) = match c {
+            '\u{8}' => ('b', !word.is_empty()),
+            '\u{c}' => ('f', !word.is_empty()),
+            '\t' => ('t', TAB.contains(&word.as_str()) || word.starts_with("ext")),
+            '\n' => ('n', LINE.contains(&word.as_str())),
+            '\r' => ('r', RETURN.contains(&word.as_str())),
+            _ => continue,
+        };
+        if known {
+            return Some(format!("{letter}{word}"));
+        }
+    }
+    None
+}
+
 /// Reads a formula.
 pub fn parse(tex: &str) -> Result<Formula> {
     if tex.len() > MAX_LENGTH {
         return wrong(format!("a formula is at most {MAX_LENGTH} bytes long"));
+    }
+    if let Some(command) = lost_backslash(tex) {
+        return wrong_hint(
+            format!("a backslash is missing before \"{command}\""),
+            format!("in JSON every backslash is written twice: \"\\\\{command}\""),
+        );
     }
     let mut inner = tex.trim();
     // Signs that set a formula apart in a text are not part of it.

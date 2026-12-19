@@ -467,3 +467,24 @@ fn a_size_asked_for_in_a_line_decides_about_limits_and_room() {
             .contains("undOvr")
     );
 }
+
+#[test]
+fn a_backslash_that_json_took_is_missed() {
+    for (tex, command) in [
+        ("\u{c}rac{a}{b}", "frac"),
+        ("a \times b", "times"),
+        ("\u{8}eta", "beta"),
+        ("a \neq b", "neq"),
+        ("\\left( x \right)", "right"),
+        ("\text{a}", "text"),
+    ] {
+        let found = problems(&equation(tex));
+        let said = found.iter().map(ToString::to_string).collect::<String>();
+        assert!(
+            said.contains(&format!("missing before \"{command}\"")) && said.contains("twice"),
+            "{tex:?}: {said}"
+        );
+    }
+    // Lines and tabs that are only there for the eye.
+    make(&equation("a\n\tb \\\\\r\n c"));
+}
