@@ -177,3 +177,111 @@ fn icons_leave_room_for_the_words() {
     assert!(warnings.is_empty(), "{warnings:?}");
     assert!(xml.contains(r#"sz="2"#), "{xml}");
 }
+
+#[test]
+fn lists_take_icons_as_marks() {
+    let (xml, warnings) = make(
+        r#"{"title": "T", "content": [
+            {"type": "list", "marker": "check", "items": ["a", "b"]},
+            {"type": "table", "header": [["h"]], "rows": [[{"type": "list", "marker": "check", "items": ["c"]}]]}]}"#,
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let marks: Vec<&str> = xml
+        .match_indices("<a:buBlip><a:blip r:embed=\"")
+        .map(|(i, m)| xml[i + m.len()..].split('"').next().unwrap())
+        .collect();
+    // Drawn once, used three times.
+    assert_eq!(marks.len(), 3);
+    assert!(marks.iter().all(|m| *m == marks[0] && m.starts_with("rId")));
+    // The size stands before the mark, as the schema wants it.
+    assert!(xml.contains(r#"<a:buSzPct val="115000"/><a:buBlip>"#));
+    let errors = check(
+        br#"{"kheru": 1, "slides": [{"title": "T", "content": {"type": "list", "marker": "chekc", "items": ["a"]}}]}"#,
+        &Assets::new(),
+        &Limits::default(),
+    )
+    .unwrap_err()
+    .problems;
+    assert!(errors[0].path.ends_with("/marker") && errors[0].message.contains("name of an icon"));
+}
+
+#[test]
+fn status_lines_and_people_take_icons() {
+    let (xml, warnings) = elements(
+        r#"{"type": "status", "x": 60, "y": 130, "width": 840, "height": 160, "items": [
+                {"label": "Budget", "state": "good", "icon": "wallet"}, {"label": "Time", "state": "bad"}]},
+            {"type": "team", "x": 60, "y": 320, "width": 840, "height": 180, "items": [
+                {"name": "Ada B", "icon": "phone"}, {"name": "Carl D"}]}"#,
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(xml.matches("<a:custGeom>").count(), 2);
+    // The initials are there for the one without an icon.
+    assert!(xml.contains("<a:t>CD</a:t>") && !xml.contains("<a:t>AB</a:t>"));
+}
+
+#[test]
+fn a_document_brings_icons_of_its_own() {
+    let deck = |icons: &str, content: &str| {
+        format!(
+            r#"{{"kheru": 1, "slides": [{{"title": "T", "content": {content}}}], "icons": {icons}}}"#
+        )
+    };
+    let sign = r#"{"Our-Sign": {"path": "M0 0 H100 V50 H0 Z", "filled": true}}"#;
+    let json = deck(sign, r#"{"type": "icon", "icon": "our sign"}"#);
+    let out = render(json.as_bytes(), &Assets::new(), &Limits::default()).unwrap();
+    assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+    let xml = text(&sound(&out.pptx), "/ppt/slides/slide1.xml");
+    // Twice as wide as high: in the middle of its square of 48 points.
+    let side = 48 * 12_700;
+    for y in [side / 4, side * 3 / 4] {
+        assert!(
+            xml.contains(&format!(r#"<a:pt x="{side}" y="{y}"/>"#)),
+            "{xml}"
+        );
+    }
+    let shape = &xml[xml.find("<a:custGeom>").unwrap()..];
+    assert!(
+        shape
+            .split("</p:spPr>")
+            .next()
+            .unwrap()
+            .contains("<a:solidFill>")
+    );
+    for (icons, content, path, said) in [
+        (
+            sign,
+            r#"{"type": "icon", "icon": "our_sing"}"#,
+            "/icon",
+            "there is no icon",
+        ),
+        (r#"{"dot": {"path": "M 1 1"}}"#, "\"a\"", "/icons/dot", ""),
+        (
+            r#"{"a b": {"path": "M0 0 L9 9"}, "a_b": {"path": "M0 0 L9 9"}}"#,
+            "\"a\"",
+            "/icons/a_b",
+            "two icons",
+        ),
+        (
+            r#"{"x": {"path": "M0 0 L9 9"}}"#,
+            "\"a\"",
+            "/icons/x",
+            "2 to 60",
+        ),
+        (r#"{"wide": {}}"#, "\"a\"", "/icons/wide", "path"),
+        ("[]", "\"a\"", "/icons", "an object"),
+    ] {
+        let problems = check(
+            deck(icons, content).as_bytes(),
+            &Assets::new(),
+            &Limits::default(),
+        )
+        .unwrap_err()
+        .problems;
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.path.ends_with(path) && p.message.contains(said)),
+            "{icons}: {problems:?}"
+        );
+    }
+}

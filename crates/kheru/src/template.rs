@@ -845,6 +845,8 @@ fn master_design(
         on_panel: Color::rgb(255, 255, 255),
         color_map,
         others: Vec::new(),
+        place: 1,
+        unusable: Vec::new(),
         // The effects of the template are its own and are not read.
         shadow: Some(Shadow::soft()),
         theme,
@@ -995,27 +997,42 @@ pub fn read(
         .flat_map(|l| l.children_named(ns::P, "sldMasterId"))
         .filter_map(|m| m.attr_ns(ns::R, "id"))
         .collect();
-    if master_ids.len() > MAX_MASTERS {
-        return Err(problem(format!(
-            "the template has more than {MAX_MASTERS} slide masters"
-        )));
-    }
-    let mut masters = Vec::new();
+    let mut masters: Vec<Design> = Vec::new();
+    let mut unusable = Vec::new();
     let mut master_set = std::collections::HashSet::new();
     let mut layouts = 0;
-    for id in master_ids {
-        let name = package
-            .target(&presentation, id)
-            .ok_or_else(|| fail("slide master"))?;
+    for (id, place) in master_ids.into_iter().zip(1..) {
+        let Some(name) = package.target(&presentation, id) else {
+            if masters.is_empty() {
+                return Err(fail("slide master"));
+            }
+            unusable.push((place, "it is missing in the file".to_owned()));
+            continue;
+        };
         // Named twice, it is still one.
-        if master_set.insert(name.clone()) {
-            let read = master_design(&package, &name, size, limits, &mut layouts, deadline)?;
-            masters.push(read);
+        if !master_set.insert(name.clone()) {
+            continue;
+        }
+        if masters.len() >= MAX_MASTERS {
+            unusable.push((place, format!("only {MAX_MASTERS} masters can be used")));
+            continue;
+        }
+        let before = layouts;
+        match master_design(&package, &name, size, limits, &mut layouts, deadline) {
+            Ok(design) => masters.push(Design { place, ..design }),
+            // The first one has to be sound. What is wrong with another
+            // matters only to a slide that names it.
+            Err(e) if masters.is_empty() || late() => return Err(e),
+            Err(e) => {
+                layouts = before;
+                unusable.push((place, e.message));
+            }
         }
     }
     let mut masters = masters.into_iter();
     let mut design = masters.next().ok_or_else(|| fail("slide master"))?;
     design.others = masters.collect();
+    design.unusable = unusable;
 
     // The slides: each entry of the list has to be a slide of its own.
     let damaged = |what: String| {

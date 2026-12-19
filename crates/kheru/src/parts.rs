@@ -1806,7 +1806,14 @@ impl Builder<'_> {
         let row_h = (frame.h / n as f64).min(58.0 * s);
         let badge_w = 104.0 * s;
         let gap = 18.0 * s;
-        let label_w = ((frame.w - badge_w - 2.0 * gap) * 0.28).max(60.0);
+        // Topics with an icon keep room for it on the left, all the same.
+        let icon_side = 20.0 * s;
+        let icon_room = if e.items.iter().any(|i| i.icon.is_some()) {
+            icon_side + 10.0 * s
+        } else {
+            0.0
+        };
+        let label_w = ((frame.w - badge_w - 2.0 * gap) * 0.28).max(60.0) + icon_room;
         let before = out.len();
         let lang = self.lang.clone();
         for (i, item) in e.items.iter().enumerate() {
@@ -1867,10 +1874,17 @@ impl Builder<'_> {
             out.push(badge);
             // Topic and explanation.
             let mut x = row.x + badge_w + gap;
+            let (topic_x, label_w) = (x + icon_room, (label_w - icon_room).max(20.0));
+            if let Some(icon) = item.icon {
+                let side = icon_side.min(row_h * 0.7);
+                let at = Rect::new(x, row.y + (row_h - side) / 2.0, side, side);
+                let color = self.accent_on(ink);
+                out.extend(self.icon(icon, at, color, None, &p));
+            }
             if !item.label.is_empty() {
                 let size = self.pt(15.0);
                 let para = self.line(&item.label, size, true, ink, Align::Left, &p);
-                let at = Rect::new(x, row.y, label_w, row_h);
+                let at = Rect::new(topic_x, row.y, label_w, row_h);
                 let mut text = Text {
                     paras: vec![para],
                     insets: [0.0; 4],
@@ -1885,7 +1899,7 @@ impl Builder<'_> {
                 }
                 out.push(shape);
             }
-            x += label_w + gap;
+            x += icon_room + label_w + gap;
             if !item.text.is_empty() {
                 let size = self.pt(13.5);
                 let para = self.line(
@@ -2184,8 +2198,12 @@ impl Builder<'_> {
                 let before = out.len();
                 let d = (cell.w * 0.6).min(cell.h * 0.48).min(120.0 * s);
                 let face = Rect::new(cell.x + (cell.w - d) / 2.0, cell.y, d, d);
-                match &item.picture {
-                    Some(pic) => {
+                match (&item.picture, item.icon) {
+                    (None, Some(icon)) => {
+                        let faint = accent.with_alpha(0.14);
+                        out.extend(self.icon_badge(icon, face, accent, faint, None, &p));
+                    }
+                    (Some(pic), _) => {
                         let mut pic = pic.clone();
                         pic.mask = Mask::Circle;
                         if pic.alt.is_none() {
@@ -2194,7 +2212,7 @@ impl Builder<'_> {
                         }
                         self.picture(&pic, face, &format!("{p}/picture"), None, out);
                     }
-                    None => {
+                    (None, None) => {
                         // Initials in a circle stand in for a portrait.
                         let name = item.name.to_plain();
                         let initials: String = name

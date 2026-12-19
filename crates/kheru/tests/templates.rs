@@ -415,3 +415,33 @@ fn every_master_of_a_template_can_be_used() {
         std::fs::write(format!("{dir}/two.pptx"), file).unwrap();
     }
 }
+
+#[test]
+fn a_master_that_cannot_be_used_matters_only_to_who_names_it() {
+    let mut pkg = Package::read(&two_masters(), &kheru_ooxml::Limits::default()).unwrap();
+    let name = "/ppt/slideMasters/slideMaster1_b.xml";
+    let kind = pkg.get(name).unwrap().content_type.clone();
+    let xml = text(&pkg, name);
+    let (a, b) = (
+        xml.find("<p:sldLayoutIdLst>").unwrap(),
+        xml.find("</p:sldLayoutIdLst>").unwrap() + "</p:sldLayoutIdLst>".len(),
+    );
+    pkg.put_xml(name, &kind, format!("{}{}", &xml[..a], &xml[b..]))
+        .unwrap();
+    let file = pkg.write().unwrap();
+    for json in [
+        r#"{"kheru": 1, "template": "company.pptx", "slides": [{"title": "a"}]}"#,
+        r#"{"kheru": 1, "edit": "company.pptx", "changes": [{"slide": 1, "title": "New"}]}"#,
+    ] {
+        render(json.as_bytes(), &with(file.clone()), &Limits::default())
+            .unwrap_or_else(|f| panic!("{f}"));
+    }
+    let json =
+        r#"{"kheru": 1, "template": "company.pptx", "slides": [{"title": "a", "master": "2"}]}"#;
+    let failure = render(json.as_bytes(), &with(file), &Limits::default()).unwrap_err();
+    let message = &failure.problems[0].message;
+    assert!(
+        message.contains("cannot be used") && message.contains("layouts"),
+        "{message}"
+    );
+}

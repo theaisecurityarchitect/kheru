@@ -11,8 +11,8 @@ use kheru_ooxml::units::{Emu, angle};
 use crate::decode::Problem;
 use crate::design::{Design, LayoutDef, PhDef};
 use crate::model::{
-    Adjust, Align, Block, Case, Comment, Content, Dir, Document, Fit, Inline, Layout, Mask, Place,
-    ShapeEl, Slide, Span, TextBox, TextStyle, VAlign,
+    Adjust, Align, Block, Case, Comment, Content, Dir, Document, Fit, Icon, Inline, Layout, Mask,
+    Place, ShapeEl, Slide, Span, TextBox, TextStyle, VAlign,
 };
 use crate::scene::{
     self, Media, Ph, PhKind, Rect, Remark, SceneSlide, Shape, ShapeKind, TextShape,
@@ -106,6 +106,10 @@ pub struct Builder<'a> {
     /// On the slide being laid out: the names that stand for an element of
     /// several shapes, of which only the first carries the name.
     pub(crate) composed: Vec<String>,
+    /// The number the last shape got that a line is attached to.
+    pub(crate) last_mark: u32,
+    /// The icons of the document: name, outline, and whether it is filled.
+    pub(crate) own_icons: Vec<(String, Vec<crate::curve::PathItem>, bool)>,
     /// How much code was measured.
     pub(crate) code_bytes: usize,
     /// Problems that found no room in the lists.
@@ -398,6 +402,8 @@ impl<'a> Builder<'a> {
             diagram_nodes: 0,
             diagrams: BTreeMap::new(),
             composed: Vec::new(),
+            last_mark: 0,
+            own_icons: Vec::new(),
             code_bytes: 0,
             dropped: 0,
             stopped: false,
@@ -406,6 +412,7 @@ impl<'a> Builder<'a> {
             ground: None,
             slide_path: None,
         };
+        builder.own_icons(&doc.icons);
         if let Some(name) = &doc.master {
             builder.usual = builder.master_named(name, "/master");
         }
@@ -973,22 +980,39 @@ impl<'a> Builder<'a> {
                     self.error(path, "lists are nested at most nine levels deep", None);
                     return;
                 }
+                let level = level_at(self, depth);
                 let (items, own_style, marker) = match block {
                     Block::List(l) => {
+                        let named = |b: &Self, m: &str| {
+                            let own = b.own_icons.iter().map(|(n, ..)| n.as_str());
+                            Icon::named(m, own)
+                        };
                         let marker = match l.marker.as_deref().map(str::trim) {
                             Some(m)
                                 if m.chars().count() == 1 && !m.chars().any(char::is_control) =>
                             {
                                 Some(Marker::Char(m.to_owned()))
                             }
-                            Some(_) => {
-                                self.error(
-                                    &format!("{path}/marker"),
-                                    "a marker is one character",
-                                    Some("for example \"•\" or \"–\""),
-                                );
-                                None
-                            }
+                            Some(m) => match named(self, m) {
+                                Some(icon) => {
+                                    let merged = style.merged(&l.style);
+                                    let color = level
+                                        .para
+                                        .marker_color
+                                        .or(merged.color.map(|c| c.0))
+                                        .unwrap_or(level.chars.color);
+                                    self.icon_mark(icon, &color, &format!("{path}/marker"))
+                                        .map(Marker::Picture)
+                                }
+                                None => {
+                                    self.error(
+                                        &format!("{path}/marker"),
+                                        "a marker is one character or the name of an icon",
+                                        Some("for example \"•\", \"–\" or \"check\""),
+                                    );
+                                    None
+                                }
+                            },
                             None => None,
                         };
                         (&l.items, &l.style, marker)
@@ -1004,7 +1028,6 @@ impl<'a> Builder<'a> {
                     _ => return,
                 };
                 let merged = style.merged(own_style);
-                let level = level_at(self, depth);
                 for (i, item) in items.iter().enumerate() {
                     let item_path = format!("{path}/items/{i}");
                     let mut first_text = true;
@@ -1518,30 +1541,37 @@ impl<'a> Builder<'a> {
                 None,
             );
         }
-        let mut list = match usual {
-            Geometry::Preset(_, list) => list,
-            custom @ Geometry::Custom(..) => return custom,
+        let Geometry::Preset(_, given) = usual else {
+            return usual;
         };
-        for (i, (value, handle)) in adjust.0.iter().zip(handles).enumerate() {
-            let Some(value) = *value else {
-                continue;
-            };
-            let most = match handle {
-                Handle::Share(_) => 20.0,
-                Handle::Angle(_) => 360.0,
-            };
-            if !(-most..=most).contains(&value) {
-                self.error(
-                    &format!("{at}/{i}"),
-                    format!("the value must lie between -{most} and {most}"),
-                    None,
-                );
-                continue;
-            }
+        // All of them are written, also those that stay: PowerPoint cannot
+        // export a shape that names only some.
+        let mut list = Vec::with_capacity(handles.len() + 2);
+        for (i, handle) in handles.iter().enumerate() {
             let name = handles::name(preset, i);
-            list.retain(|(n, _)| *n != name);
-            list.push((name, handle.stored(value)));
+            let (kind, most) = match handle {
+                Handle::Share(v) => (*v, 20.0),
+                Handle::Angle(v) => (*v, 360.0),
+            };
+            let stays = given
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map_or_else(|| handle.stored(kind), |(_, v)| *v);
+            let value = match adjust.0.get(i).copied().flatten() {
+                None => stays,
+                Some(v) if (-most..=most).contains(&v) => handle.stored(v),
+                Some(_) => {
+                    self.error(
+                        &format!("{at}/{i}"),
+                        format!("the value must lie between -{most} and {most}"),
+                        None,
+                    );
+                    stays
+                }
+            };
+            list.push((name, value));
         }
+        list.extend_from_slice(handles::fixed(preset));
         Geometry::Preset(preset, list)
     }
 
@@ -2516,18 +2546,28 @@ impl<'a> Builder<'a> {
             .iter()
             .position(|d| d.name.trim().to_lowercase() == wanted)
             .or_else(|| {
-                let n = wanted.parse::<usize>().ok()?.checked_sub(1)?;
-                (n < masters.len()).then_some(n)
+                let n = wanted.parse::<usize>().ok()?;
+                masters.iter().position(|d| d.place == n)
             });
         if let Some(found) = found {
             return found;
         }
         let names: Vec<String> = masters
             .iter()
-            .zip(1..)
             .take(30)
-            .map(|(d, i)| format!("{i} \"{}\"", d.name.chars().take(60).collect::<String>()))
+            .map(|d| {
+                let name: String = d.name.chars().take(60).collect();
+                format!("{} \"{name}\"", d.place)
+            })
             .collect();
+        let number = wanted.parse::<usize>().ok();
+        let why = self.main.unusable.iter().find(|(n, _)| Some(*n) == number);
+        if let Some((n, why)) = why {
+            let message = format!("slide master {n} cannot be used: {why}");
+            let hint = format!("there is: {}", names.join(", "));
+            self.error(path, message, Some(&hint));
+            return 0;
+        }
         let short: String = name.chars().take(80).collect();
         self.error(
             path,

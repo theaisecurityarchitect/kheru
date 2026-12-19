@@ -332,6 +332,7 @@ fn read(json: &[u8], data: Option<&serde_json::Value>, limits: &Limits) -> Resul
         });
     }
     let mut cx = Cx::new(limits.max_depth);
+    cx.icons = model::OwnIcons::names(map);
     let document = Document::decode(&value, &mut cx);
     let problems = cx.finish();
     match document {

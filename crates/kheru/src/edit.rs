@@ -292,13 +292,15 @@ fn spans(all: &str) -> Vec<(usize, usize, bool)> {
     out
 }
 
+const DIAGRAM_DATA: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramData";
+const DIAGRAM_DRAWING: &str =
+    "http://schemas.microsoft.com/office/2007/relationships/diagramDrawing";
+
 /// The parts that hold the text of the diagrams (SmartArt) of a slide: what
 /// they say, and the drawing PowerPoint made of it last.
 fn diagram_parts(package: &Package, slide: &str) -> Vec<String> {
-    const DATA: &str =
-        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramData";
-    const DRAWING: &str = "http://schemas.microsoft.com/office/2007/relationships/diagramDrawing";
-    let mut all: Vec<String> = [DATA, DRAWING]
+    let mut all: Vec<String> = [DIAGRAM_DATA, DIAGRAM_DRAWING]
         .iter()
         .flat_map(|t| package.targets_by_type(slide, t))
         .filter(|name| package.contains(name))
@@ -968,7 +970,144 @@ struct Replacing<'c> {
     found: Vec<usize>,
 }
 
-/// Where charts are kept: how many places of the file show each one.
+/// What is asked of the placeholders of a slide.
+struct Filling {
+    /// Where the first change that asks for it is, if one does.
+    at: Option<String>,
+    /// The values the changes bring along.
+    own: BTreeMap<String, serde_json::Value>,
+}
+
+impl Filling {
+    fn of(changes: &[crate::model::Change], which: &[usize]) -> Self {
+        Self {
+            at: which.first().map(|k| format!("/changes/{k}/fill")),
+            own: which
+                .iter()
+                .flat_map(|k| &changes[*k].with)
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect(),
+        }
+    }
+
+    /// Fills the placeholders in the texts of a slide or diagram. Says
+    /// whether it was changed, and how many were filled.
+    fn fill(
+        &self,
+        b: &mut Builder,
+        root: &mut Element,
+        n: usize,
+        lang: Option<&str>,
+        budget: &mut Budget,
+    ) -> (bool, usize) {
+        let mut count = 0;
+        let mut changed = false;
+        let Some(at) = &self.at else {
+            return (false, 0);
+        };
+        let Some(values) = b.values.take() else {
+            return (false, 0);
+        };
+        let mut found = BTreeSet::new();
+        if placeholders(root, &mut found, 0) {
+            let found: Vec<String> = found.into_iter().collect();
+            let mut work = b.fill_work;
+            let outcome =
+                crate::fill::texts(&values, &self.own, lang, &found, &b.limits.data, &mut work);
+            b.fill_work = work;
+            match outcome {
+                Ok(texts) => {
+                    // A value with a line end stays within its line.
+                    let values: BTreeMap<String, String> = found
+                        .into_iter()
+                        .zip(texts.into_iter().map(|t| t.replace(['\n', '\r'], " ")))
+                        .collect();
+                    changed = fill_all(root, &values, &mut count, budget, 0);
+                }
+                Err(problems) => {
+                    for p in problems.into_iter().take(20) {
+                        // The place is the number of the placeholder.
+                        let which = p
+                            .path
+                            .rsplit('/')
+                            .next()
+                            .and_then(|i| i.parse::<usize>().ok())
+                            .and_then(|i| found.get(i));
+                        let message = match which {
+                            Some(w) => {
+                                let short: String = w.chars().take(80).collect();
+                                format!("slide {n}, {short}: {}", p.message)
+                            }
+                            None => format!("slide {n}: {}", p.message),
+                        };
+                        b.error(at, message, p.hint.as_deref());
+                    }
+                }
+            }
+        } else {
+            b.error(
+                at,
+                format!(
+                    "slide {n} holds more than {MAX_PLACEHOLDERS} placeholders, or one longer than {MAX_PLACEHOLDER_BYTES} bytes"
+                ),
+                Some("write \\{{ for two braces that are meant as text"),
+            );
+        }
+        b.values = Some(values);
+        (changed, count)
+    }
+}
+
+/// Puts the text of a diagram back into the file. Where another slide shows
+/// the same diagram, this one gets its own.
+fn put_diagram(
+    package: &mut Package,
+    slide: &str,
+    name: &str,
+    diagram: Element,
+    charts: &mut Charts,
+    limits: &crate::Limits,
+) -> Result<(), String> {
+    let mut name = name.to_owned();
+    if charts.shared(package, &name) {
+        let new = copy_part(
+            package,
+            &name,
+            &mut BTreeMap::new(),
+            &mut charts.copied,
+            limits,
+            0,
+        )?;
+        let target = kheru_ooxml::opc::relative(slide, &new);
+        let ids: BTreeSet<String> = package
+            .rels(slide)
+            .into_iter()
+            .flat_map(|r| r.iter())
+            .filter(|r| !r.external && package.target(slide, &r.id).as_deref() == Some(&*name))
+            .map(|r| r.id.clone())
+            .collect();
+        for r in package
+            .rels_mut(slide)
+            .iter_mut()
+            .filter(|r| ids.contains(&r.id))
+        {
+            r.target.clone_from(&target);
+        }
+        name = new;
+    }
+    let kind = package
+        .get(&name)
+        .map(|p| p.content_type.clone())
+        .unwrap_or_default();
+    let xml = diagram.to_document();
+    drop(diagram);
+    kheru_ooxml::xml::parse(xml.as_bytes(), &limits.package)
+        .and_then(|_| package.put_xml(&name, &kind, xml))
+        .map_err(|e| e.to_string())
+}
+
+/// Where charts and the texts of diagrams are kept: how many places of the
+/// file show each one.
 #[derive(Default)]
 struct Charts {
     uses: Option<BTreeMap<String, usize>>,
@@ -983,12 +1122,18 @@ impl Charts {
         let uses = self.uses.get_or_insert_with(|| {
             let mut uses: BTreeMap<String, usize> = BTreeMap::new();
             for name in package.names() {
+                // A diagram a slide names twice is still shown by one slide.
+                let mut diagrams = BTreeSet::new();
                 for rel in package.rels(name).into_iter().flat_map(|r| r.iter()) {
-                    if !rel.external
-                        && let Some(target) = package.target(name, &rel.id)
+                    if rel.external {
+                        continue;
+                    }
+                    let diagram = [DIAGRAM_DATA, DIAGRAM_DRAWING].contains(&rel.rel_type.as_str());
+                    if let Some(target) = package.target(name, &rel.id)
                         && package
                             .get(&target)
-                            .is_some_and(|p| p.content_type == ns::ct::CHART)
+                            .is_some_and(|p| diagram || p.content_type == ns::ct::CHART)
+                        && (!diagram || diagrams.insert(target.clone()))
                     {
                         *uses.entry(target).or_default() += 1;
                     }
@@ -2142,103 +2287,70 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
         };
         let mut changed = false;
         let bound = Bound::of(&root);
-        // The text of diagrams lies in parts of their own.
-        let mut diagrams = Vec::new();
+        // Placeholders are filled first and once, in the slide as the file
+        // holds it: what the data or another change puts on the slide is
+        // never read as a placeholder.
+        let filling: Vec<usize> = ks.iter().copied().filter(|k| changes[*k].fill).collect();
+        let asked = Filling::of(changes, &filling);
+        let n = origin[index];
+        let (new, count) = asked.fill(b, &mut root, n, lang.as_deref(), &mut budget);
+        changed |= new;
+        for k in &filling {
+            filled[*k] += count;
+        }
+        // The text of diagrams lies in parts of their own, which are read,
+        // changed and put back one at a time.
         if ks
             .iter()
             .any(|k| changes[*k].fill || !changes[*k].replace.is_empty())
         {
             for name in diagram_parts(&file.package, part) {
-                match file.package.xml(&name, &b.limits.package) {
-                    Ok(root) => diagrams.push((name, root, false)),
-                    Err(e) => b.warn(
+                if b.spent() || budget.spent.is_some() {
+                    finished = false;
+                    break;
+                }
+                let mut diagram = match file.package.xml(&name, &b.limits.package) {
+                    Ok(root) => root,
+                    Err(e) => {
+                        b.warn(
+                            &first,
+                            format!(
+                                "a diagram of slide {n} cannot be read and stays as it is: {e}"
+                            ),
+                            None,
+                        );
+                        continue;
+                    }
+                };
+                let (mut new, count) = asked.fill(b, &mut diagram, n, lang.as_deref(), &mut budget);
+                for k in &filling {
+                    filled[*k] += count;
+                }
+                for k in &ks {
+                    if let Some(usable) = replacing[*k].as_mut()
+                        && !usable.pairs.is_empty()
+                    {
+                        let found = &mut usable.found;
+                        new |= replace_all(&mut diagram, &usable.pairs, found, &mut budget, 0);
+                    }
+                }
+                if new
+                    && let Err(why) = put_diagram(
+                        &mut file.package,
+                        part,
+                        &name,
+                        diagram,
+                        &mut charts,
+                        b.limits,
+                    )
+                {
+                    b.error(
                         &first,
-                        format!(
-                            "a diagram of slide {} cannot be read and stays as it is: {e}",
-                            origin[index]
-                        ),
+                        format!("a diagram of slide {n} cannot be written: {why}"),
                         None,
-                    ),
+                    );
                 }
             }
-        }
-        // Placeholders are filled first and once, in the slide as the file
-        // holds it: what the data or another change puts on the slide is
-        // never read as a placeholder.
-        let filling: Vec<usize> = ks.iter().copied().filter(|k| changes[*k].fill).collect();
-        if let Some(&k) = filling.first()
-            && let Some(values) = b.values.take()
-        {
-            let n = origin[index];
-            let at = format!("/changes/{k}/fill");
-            let own: BTreeMap<String, serde_json::Value> = filling
-                .iter()
-                .flat_map(|k| &changes[*k].with)
-                .map(|(name, value)| (name.clone(), value.clone()))
-                .collect();
-            let mut found = BTreeSet::new();
-            if placeholders(&root, &mut found, 0)
-                && diagrams
-                    .iter()
-                    .all(|(_, d, _)| placeholders(d, &mut found, 0))
-            {
-                let found: Vec<String> = found.into_iter().collect();
-                let mut work = b.fill_work;
-                let outcome = crate::fill::texts(
-                    &values,
-                    &own,
-                    lang.as_deref(),
-                    &found,
-                    &b.limits.data,
-                    &mut work,
-                );
-                b.fill_work = work;
-                match outcome {
-                    Ok(texts) => {
-                        // A value with a line end stays within its line.
-                        let values: BTreeMap<String, String> = found
-                            .into_iter()
-                            .zip(texts.into_iter().map(|t| t.replace(['\n', '\r'], " ")))
-                            .collect();
-                        let mut count = 0;
-                        changed |= fill_all(&mut root, &values, &mut count, &mut budget, 0);
-                        for (_, d, new) in &mut diagrams {
-                            *new |= fill_all(d, &values, &mut count, &mut budget, 0);
-                        }
-                        for k in &filling {
-                            filled[*k] += count;
-                        }
-                    }
-                    Err(problems) => {
-                        for p in problems.into_iter().take(20) {
-                            // The place is the number of the placeholder.
-                            let which = p
-                                .path
-                                .rsplit('/')
-                                .next()
-                                .and_then(|i| i.parse::<usize>().ok())
-                                .and_then(|i| found.get(i));
-                            let message = match which {
-                                Some(w) => {
-                                    let short: String = w.chars().take(80).collect();
-                                    format!("slide {n}, {short}: {}", p.message)
-                                }
-                                None => format!("slide {n}: {}", p.message),
-                            };
-                            b.error(&at, message, p.hint.as_deref());
-                        }
-                    }
-                }
-            } else {
-                b.error(
-                    &at,
-                    format!(
-                        "slide {n} holds more than {MAX_PLACEHOLDERS} placeholders, or one longer than {MAX_PLACEHOLDER_BYTES} bytes"
-                    ),
-                    Some("write \\{{ for two braces that are meant as text"),
-                );
-            }
-            b.values = Some(values);
         }
         for k in ks {
             if b.spent() || budget.spent.is_some() {
@@ -2251,9 +2363,6 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
                 && !usable.pairs.is_empty()
             {
                 changed |= replace_all(&mut root, &usable.pairs, &mut usable.found, &mut budget, 0);
-                for (_, d, new) in &mut diagrams {
-                    *new |= replace_all(d, &usable.pairs, &mut usable.found, &mut budget, 0);
-                }
             }
             let n = origin[index];
             if change.still {
@@ -2456,29 +2565,6 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
                     root.remove_attr("show");
                 }
                 changed = true;
-            }
-        }
-        for (name, root, new) in diagrams {
-            if !new {
-                continue;
-            }
-            let kind = file
-                .package
-                .get(&name)
-                .map(|p| p.content_type.clone())
-                .unwrap_or_default();
-            let xml = root.to_document();
-            let written = kheru_ooxml::xml::parse(xml.as_bytes(), &b.limits.package)
-                .and_then(|_| file.package.put_xml(&name, &kind, xml));
-            if let Err(e) = written {
-                b.error(
-                    &first,
-                    format!(
-                        "a diagram of slide {} cannot be written: {e}",
-                        origin[index]
-                    ),
-                    None,
-                );
             }
         }
         if !changed {

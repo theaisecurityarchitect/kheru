@@ -10,11 +10,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::curve::{self, PathItem, Point};
 use crate::layout::{Builder, fill_of, line_of};
 use crate::model::{
-    Align, Arrow, Block, Content, End, Flip, GroupEl, Icon, IconEl, LineEl, Mask, Place, Route,
-    Side, TextStyle, VAlign, View,
+    Align, Arrow, Block, Content, CurveEl, End, Flip, GroupEl, Icon, IconEl, LineEl, Mask,
+    OwnIcons, Place, Route, Side, TextStyle, VAlign, View,
 };
 use crate::scene::{Rect, Shape, ShapeKind, TextShape};
-use crate::values::{FillSpec, Finish, Length, Paint, StrokeSpec};
+use crate::values::{Dim, FillSpec, Finish, Length, Paint, StrokeSpec};
 
 /// The most levels of groups inside groups.
 const MAX_GROUP_DEPTH: usize = 8;
@@ -486,6 +486,8 @@ struct Target {
     unseen: bool,
     /// The number lines already know it by.
     mark: Option<u32>,
+    /// Whether it stays upright when its group is turned.
+    stiff: bool,
 }
 
 /// The numbers of the connection points at the top, right, bottom and left
@@ -532,6 +534,7 @@ fn targets(shapes: &[Shape], next: &mut usize, out: &mut Vec<Target>) {
                     && !matches!(shape.kind, ShapeKind::Line { .. } | ShapeKind::Group(_)),
                 unseen: shape.unseen,
                 mark: shape.mark,
+                stiff: matches!(shape.kind, ShapeKind::Table(_) | ShapeKind::Chart(..)),
             });
         }
         if let ShapeKind::Group(inner) = &shape.kind {
@@ -677,7 +680,9 @@ fn even(shape: &Shape) -> bool {
 
 /// Mirrors a shape in its own place.
 pub(crate) fn mirror(shape: &mut Shape, (h, v): (bool, bool)) {
-    if even(shape) {
+    // A line that is attached knows the sides by the shape's own numbers:
+    // they have to change places with it.
+    if even(shape) && shape.mark.is_none() {
         return;
     }
     if let ShapeKind::Line { flip_h, flip_v, .. } = &mut shape.kind {
@@ -689,39 +694,59 @@ pub(crate) fn mirror(shape: &mut Shape, (h, v): (bool, bool)) {
     }
 }
 
+/// How a group is mirrored and then turned around a point.
+#[derive(Clone, Copy)]
+struct Swing {
+    middle: Point,
+    turn: f64,
+    flip: (bool, bool),
+}
+
+impl Swing {
+    /// Around the common middle of shapes.
+    fn of(shapes: &[Shape], turn: f64, flip: (bool, bool)) -> Option<Self> {
+        let all = around(shapes)?;
+        Some(Self {
+            middle: Point::new(all.x + all.w / 2.0, all.y + all.h / 2.0),
+            turn,
+            flip,
+        })
+    }
+
+    /// Where a point comes to lie.
+    fn at(&self, p: Point) -> Point {
+        let (sin, cos) = self.turn.to_radians().sin_cos();
+        let sign = |flip: bool| if flip { -1.0 } else { 1.0 };
+        let dx = (p.x - self.middle.x) * sign(self.flip.0);
+        let dy = (p.y - self.middle.y) * sign(self.flip.1);
+        Point::new(
+            self.middle.x + dx * cos - dy * sin,
+            self.middle.y + dx * sin + dy * cos,
+        )
+    }
+}
+
 /// Mirrors shapes and then turns them, as one, around their common middle.
 ///
 /// Every shape gets its own new place, also those in groups: a group then
 /// stands upright itself, and lines and checks need to know of no turned
 /// groups. Says whether there was a table or chart, which only moves.
 pub(crate) fn carry(shapes: &mut [Shape], turn: f64, flip: (bool, bool)) -> bool {
-    let Some(all) = around(shapes) else {
-        return false;
-    };
-    let middle = Point::new(all.x + all.w / 2.0, all.y + all.h / 2.0);
-    carry_about(shapes, middle, turn, flip)
+    Swing::of(shapes, turn, flip).is_some_and(|swing| carry_about(shapes, swing))
 }
 
-fn carry_about(shapes: &mut [Shape], middle: Point, turn: f64, flip: (bool, bool)) -> bool {
-    let (sin, cos) = turn.to_radians().sin_cos();
+fn carry_about(shapes: &mut [Shape], swing: Swing) -> bool {
+    let Swing { turn, flip, .. } = swing;
     let mut stiff = false;
     for shape in shapes {
         if let ShapeKind::Group(inner) = &mut shape.kind {
-            stiff |= carry_about(inner, middle, turn, flip);
+            stiff |= carry_about(inner, swing);
             shape.frame = around(inner).unwrap_or(shape.frame);
             continue;
         }
         let f = &mut shape.frame;
-        let mut dx = f.x + f.w / 2.0 - middle.x;
-        let mut dy = f.y + f.h / 2.0 - middle.y;
-        if flip.0 {
-            dx = -dx;
-        }
-        if flip.1 {
-            dy = -dy;
-        }
-        f.x = middle.x + dx * cos - dy * sin - f.w / 2.0;
-        f.y = middle.y + dx * sin + dy * cos - f.h / 2.0;
+        let at = swing.at(Point::new(f.x + f.w / 2.0, f.y + f.h / 2.0));
+        (f.x, f.y) = (at.x - f.w / 2.0, at.y - f.h / 2.0);
         if matches!(shape.kind, ShapeKind::Table(_) | ShapeKind::Chart(..)) {
             stiff = true;
             continue;
@@ -1060,6 +1085,95 @@ impl Builder<'_> {
         .max(1.0)
     }
 
+    /// The outline of an icon in a square of [`crate::icons::SIDE`], and
+    /// whether it is filled.
+    fn icon_outline(&mut self, icon: Icon, path: &str) -> Option<(Vec<PathItem>, bool)> {
+        let drawing = match icon {
+            Icon::Kheru(drawing) => crate::icons::outline(drawing).map(|items| (items, false)),
+            Icon::Own(i) => match self.own_icons.get(i) {
+                Some((_, items, filled)) => Ok((items.clone(), *filled)),
+                None => Err("the icon is missing".to_owned()),
+            },
+        };
+        match drawing {
+            // What is wrong with an icon of the document was said at the
+            // icon itself.
+            Ok((items, _)) if items.is_empty() => None,
+            Ok(drawing) => Some(drawing),
+            Err(problem) => {
+                self.error(path, problem, None);
+                None
+            }
+        }
+    }
+
+    /// Brings the icons of the document into the square Kheru draws its own
+    /// in: whole, in their proportions, and in the middle of it.
+    pub(crate) fn own_icons(&mut self, icons: &OwnIcons) {
+        let side = crate::icons::SIDE;
+        for (name, icon) in &icons.0 {
+            let path = format!("/icons/{}", name.replace('~', "~0").replace('/', "~1"));
+            let e = CurveEl {
+                path: icon.path.clone(),
+                view: icon.view,
+                ..CurveEl::default()
+            };
+            let block = Block::Curve(Box::new(e));
+            let mut items = Vec::new();
+            if let Some((found, origin, size)) = self.pieces(&block, &path, true) {
+                let by = side / size.0.max(size.1).max(1.0e-9);
+                let shift = Point::new(
+                    (side - size.0 * by) / 2.0 - origin.x * by,
+                    (side - size.1 * by) / 2.0 - origin.y * by,
+                );
+                let to = |p: Point| Point::new(p.x * by + shift.x, p.y * by + shift.y);
+                items = found
+                    .into_iter()
+                    .map(|item| match item {
+                        PathItem::Move(p) => PathItem::Move(to(p)),
+                        PathItem::Line(p) => PathItem::Line(to(p)),
+                        PathItem::Cubic(a, b, c) => PathItem::Cubic(to(a), to(b), to(c)),
+                        PathItem::Close => PathItem::Close,
+                    })
+                    .collect();
+            }
+            self.own_icons.push((name.clone(), items, icon.filled));
+        }
+    }
+
+    /// An icon as the mark of a list: a picture, because PowerPoint takes
+    /// nothing else there.
+    pub(crate) fn icon_mark(&mut self, icon: Icon, color: &Color, path: &str) -> Option<usize> {
+        const PIXELS: usize = 160;
+        let (items, filled) = self.icon_outline(icon, path)?;
+        let [r, g, b] = self.design.rgb(color);
+        let which = match icon {
+            Icon::Kheru(drawing) => drawing.to_owned(),
+            Icon::Own(i) => format!("own {i}"),
+        };
+        let key = format!("icon {r:02x}{g:02x}{b:02x} {which}");
+        self.drawn(&key, path, || {
+            let pieces: Vec<kheru_view::Piece> = items
+                .iter()
+                .map(|item| match *item {
+                    PathItem::Move(p) => kheru_view::Piece::Move(p.x, p.y),
+                    PathItem::Line(p) => kheru_view::Piece::Line(p.x, p.y),
+                    PathItem::Cubic(a, b, c) => {
+                        kheru_view::Piece::Cubic([a.x, a.y, b.x, b.y, c.x, c.y])
+                    }
+                    PathItem::Close => kheru_view::Piece::Close,
+                })
+                .collect();
+            // Small as it is seen, the lines are a little stronger.
+            let line = (!filled).then_some(2.6);
+            let side = crate::icons::SIDE;
+            let cover = kheru_view::outline_cover(&pieces, side, line, PIXELS);
+            kheru_ooxml::image::draw_png(PIXELS as u32, PIXELS as u32, |x, y| {
+                [r, g, b, cover[y as usize * PIXELS + x as usize]]
+            })
+        })
+    }
+
     /// The lines of an icon in a square. They are one shape, so that a
     /// click recolours all of them.
     pub(crate) fn icon(
@@ -1070,13 +1184,7 @@ impl Builder<'_> {
         thickness: Option<f64>,
         path: &str,
     ) -> Option<Shape> {
-        let items = match crate::icons::outline(icon.0) {
-            Ok(items) => items,
-            Err(problem) => {
-                self.error(path, problem, None);
-                return None;
-            }
-        };
+        let (items, filled) = self.icon_outline(icon, path)?;
         self.outline_pieces = self.outline_pieces.saturating_add(items.len());
         if self.outline_pieces > self.limits.max_outline_pieces {
             self.stop(
@@ -1094,7 +1202,7 @@ impl Builder<'_> {
             *sites = MID_SITES;
         }
         let mut shape = Shape::block("Icon", square, geometry, color);
-        if let ShapeKind::Text(t) = &mut shape.kind {
+        if !filled && let ShapeKind::Text(t) = &mut shape.kind {
             let width = thickness.unwrap_or(square.w / 12.0).clamp(0.25, 100.0);
             t.fill = Some(Fill::None);
             t.line = Some(Line {
@@ -1272,7 +1380,7 @@ impl Builder<'_> {
         let turn = e.rotate.filter(|r| r.is_finite()).unwrap_or(0.0);
         let flip = e.flip.map_or((false, false), Flip::ways);
         if turn != 0.0 || flip != (false, false) {
-            self.attach_within(&mut inner);
+            self.attach_within(&mut inner, turn, flip);
             if carry(&mut inner, turn, flip) {
                 self.warn(
                     path,
@@ -1380,18 +1488,20 @@ impl Builder<'_> {
     }
 
     /// Leads the lines of a group that stay inside it, before the group is
-    /// turned: they then turn with it, corners and all.
-    fn attach_within(&mut self, shapes: &mut [Shape]) {
+    /// turned: they then turn with it, corners and all. Of the others only
+    /// the ends that are points of the group come along.
+    fn attach_within(&mut self, shapes: &mut [Shape], turn: f64, flip: (bool, bool)) {
         if self.pending.is_empty() {
             return;
         }
         let mut known = Vec::new();
         targets(shapes, &mut 0, &mut known);
-        let names: BTreeSet<&str> = known
-            .iter()
-            .filter(|t| t.joins)
-            .map(|t| t.name.as_str())
-            .collect();
+        // The first one of a name counts. A chart or table stays upright, so
+        // a line to it is led when everything has its place.
+        let mut names: BTreeMap<&str, bool> = BTreeMap::new();
+        for t in known.iter().filter(|t| t.joins) {
+            names.entry(&t.name).or_insert(!t.stiff);
+        }
         let mut flat = Vec::new();
         crate::scene::flat(shapes, &mut flat);
         let paths: BTreeSet<&str> = flat
@@ -1401,12 +1511,27 @@ impl Builder<'_> {
             .collect();
         let inside = |end: &End| match end {
             End::At(..) => true,
-            End::Shape(name, _) => names.contains(name.as_str()),
+            End::Shape(name, _) => names.get(name.as_str()) == Some(&true),
         };
-        let (own, rest) = std::mem::take(&mut self.pending)
-            .into_iter()
-            .partition(|p| paths.contains(p.path.as_str()) && inside(&p.from) && inside(&p.to));
-        self.pending = rest;
+        let swing = Swing::of(shapes, turn, flip);
+        let (sw, sh) = (self.design.size.width, self.design.size.height);
+        let mut own = Vec::new();
+        for mut p in std::mem::take(&mut self.pending) {
+            let here = paths.contains(p.path.as_str());
+            if here && inside(&p.from) && inside(&p.to) {
+                own.push(p);
+                continue;
+            }
+            if let Some(swing) = swing.filter(|_| here) {
+                for end in [&mut p.from, &mut p.to] {
+                    if let End::At(x, y) = end {
+                        let at = swing.at(Point::new(x.resolve(sw), y.resolve(sh)));
+                        *end = End::At(Dim::Pt(at.x), Dim::Pt(at.y));
+                    }
+                }
+            }
+            self.pending.push(p);
+        }
         let composed = self.composed.clone();
         self.join(shapes, &composed, &own);
     }
@@ -1427,12 +1552,6 @@ impl Builder<'_> {
             .iter()
             .filter_map(|t| Some((t.order, t.mark?)))
             .collect();
-        let mut last = marks
-            .values()
-            .copied()
-            .filter(|m| *m < crate::diagram::FIRST_MARK)
-            .max()
-            .unwrap_or(0);
         // What was said about a name once is not said again.
         let mut told: BTreeSet<&str> = BTreeSet::new();
         for line in pending {
@@ -1528,8 +1647,8 @@ impl Builder<'_> {
                 let index = side_index(side);
                 if let Some(number) = t.sites[index] {
                     let mark = *marks.entry(t.order).or_insert_with(|| {
-                        last += 1;
-                        last
+                        self.last_mark += 1;
+                        self.last_mark
                     });
                     ends[i] = Some((mark, number));
                 } else {

@@ -79,6 +79,62 @@ impl Default for Options {
     }
 }
 
+/// A piece of an outline for [`outline_cover`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Piece {
+    /// Starts a new figure at a point.
+    Move(f64, f64),
+    /// A straight line to a point.
+    Line(f64, f64),
+    /// A curve: two control points and the end.
+    Cubic([f64; 6]),
+    /// Back to the start of the figure.
+    Close,
+}
+
+/// How much of each pixel of a square an outline covers, row by row: 0 for
+/// nothing, 255 for all of it. The outline is drawn in a square whose sides
+/// are `units` long, with round lines of the width `line`, or filled if
+/// there is none.
+pub fn outline_cover(pieces: &[Piece], units: f64, line: Option<f64>, side: usize) -> Vec<u8> {
+    use canvas::{Canvas, Matrix, Outline, Pen, Step};
+    use zeno::{Cap, Join};
+    let side = side.clamp(1, 4096);
+    let mut out = vec![0; side * side];
+    let outline = Outline(
+        pieces
+            .iter()
+            .map(|p| match *p {
+                Piece::Move(x, y) => Step::Move(x, y),
+                Piece::Line(x, y) => Step::Line(x, y),
+                Piece::Cubic([a, b, c, d, x, y]) => Step::Cubic(a, b, c, d, x, y),
+                Piece::Close => Step::Close,
+            })
+            .collect(),
+    );
+    let by = side as f64 / units.max(1.0e-6);
+    let pen = line.map(|width| Pen {
+        width,
+        dash: Vec::new(),
+        cap: Cap::Round,
+        join: Join::Round,
+    });
+    // Only its size counts: a cover is measured against a canvas.
+    let canvas = Canvas::new(side, side);
+    let Some(cover) = canvas.cover(&outline, &Matrix::scale(by, by), pen.as_ref()) else {
+        return out;
+    };
+    for (y, row) in cover.alpha.chunks_exact(cover.width.max(1)).enumerate() {
+        for (x, a) in row.iter().enumerate() {
+            let (x, y) = (cover.left + x as i64, cover.top + y as i64);
+            if (0..side as i64).contains(&x) && (0..side as i64).contains(&y) {
+                out[y as usize * side + x as usize] = *a;
+            }
+        }
+    }
+    out
+}
+
 /// A slide as a picture.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Picture {

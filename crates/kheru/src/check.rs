@@ -128,7 +128,22 @@ pub fn slide(design: &Design, slide: &SceneSlide, out: &mut Vec<Problem>) {
         };
         let f = shape.frame;
 
-        // Rotated shapes reach further than their frame says; leave them be.
+        // Turned shapes reach further than their frame says, and some are
+        // meant to run over the edge; one that has its middle beyond it is
+        // lost.
+        let middle = (f.x + f.w / 2.0, f.y + f.h / 2.0);
+        if shape.rotate != 0.0
+            && (!shape.decorative || shape.icon)
+            && !((0.0..=width).contains(&middle.0) && (0.0..=height).contains(&middle.1))
+            && beyond.insert(path)
+        {
+            push(
+                out,
+                path,
+                format!("\"{}\" was turned out of the slide", shape.name),
+                "move it, or what it was turned with, towards the middle",
+            );
+        }
         if shape.rotate == 0.0
             && (!shape.decorative || shape.icon)
             && (f.x < -0.5 || f.y < -0.5 || f.right() > width + 0.5 || f.bottom() > height + 0.5)
@@ -171,7 +186,16 @@ pub fn slide(design: &Design, slide: &SceneSlide, out: &mut Vec<Problem>) {
             continue;
         };
         if shape.icon
-            && let Some(Fill::Solid(color)) = t.line.as_ref().and_then(|l| l.fill.as_ref())
+            && let Some(color) = [
+                t.line.as_ref().and_then(|l| l.fill.as_ref()),
+                t.fill.as_ref(),
+            ]
+            .into_iter()
+            .flatten()
+            .find_map(|f| match f {
+                Fill::Solid(c) => Some(c),
+                _ => None,
+            })
             && let Some(back) = backdrop(design, slide, &shapes[..i], None, f, &work)
         {
             let ratio = contrast(design.rgb_over(color, back), back);

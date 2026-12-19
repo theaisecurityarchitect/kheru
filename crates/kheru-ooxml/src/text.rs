@@ -148,6 +148,8 @@ pub enum Bullet {
     /// Numbering by a scheme such as `arabicPeriod`, `alphaLcParenR` or
     /// `romanUcPeriod`, starting at a number.
     Number(&'static str, u32),
+    /// A picture: the relationship to it.
+    Picture(String),
 }
 
 /// Space between lines or paragraphs.
@@ -258,6 +260,11 @@ impl ParaProps {
                 if *start != 1 {
                     w.attr("startAt", (*start).clamp(1, 32_767));
                 }
+                w.end();
+            }
+            Some(Bullet::Picture(rel_id)) => {
+                w.start("a:buBlip");
+                w.start("a:blip").attr("r:embed", rel_id).end();
                 w.end();
             }
         }

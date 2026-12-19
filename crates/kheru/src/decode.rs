@@ -84,6 +84,9 @@ pub struct Cx {
     /// The deepest nesting of elements allowed.
     pub max_depth: usize,
     depth: usize,
+    /// The names of the icons the document brings along, in their order:
+    /// they may be used before they are read.
+    pub icons: Vec<String>,
 }
 
 impl Cx {

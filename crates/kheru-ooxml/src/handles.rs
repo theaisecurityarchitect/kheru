@@ -44,6 +44,20 @@ pub fn name(preset: &str, index: usize) -> &'static str {
     NAMES.get(index).copied().unwrap_or("adj")
 }
 
+/// What a file says about a shape besides its handles, when it names them at
+/// all: how much the points of a star reach beyond a circle. PowerPoint
+/// wants the list whole; it cannot export slides with a part of it.
+pub fn fixed(preset: &str) -> &'static [(&'static str, i64)] {
+    match preset {
+        "star5" => &[("hf", 105_146), ("vf", 110_557)],
+        "star6" => &[("hf", 115_470)],
+        "star7" => &[("hf", 102_572), ("vf", 105_210)],
+        "star10" => &[("hf", 105_146)],
+        "hexagon" => &[("vf", 115_470)],
+        _ => &[],
+    }
+}
+
 /// Shapes with one handle that is called by a number all the same.
 const NUMBERED: &[&str] = &[
     "bentConnector3",
@@ -316,7 +330,7 @@ const HANDLES: &[(&str, &[Handle])] = &[
     ("round1Rect", &[Share(0.16667)]),
     ("round2DiagRect", &[Share(0.16667), Share(0.0)]),
     ("round2SameRect", &[Share(0.16667), Share(0.0)]),
-    ("roundRect", &[Share(0.13333)]),
+    ("roundRect", &[Share(0.16667)]),
     ("smileyFace", &[Share(0.04653)]),
     ("snip1Rect", &[Share(0.16667)]),
     ("snip2DiagRect", &[Share(0.0), Share(0.16667)]),

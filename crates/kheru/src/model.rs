@@ -371,7 +371,8 @@ object! {
     pub struct List {
         /// The items. An item may hold further lists.
         pub items: Vec<Content>,
-        /// The marker, one character such as "•" or "–". The theme's by default.
+        /// The marker: one character such as "•" or "–", or the name of an
+        /// icon such as "check". The theme's by default.
         pub marker: Option<String>,
     }
     flatten(style: TextStyle)
@@ -769,9 +770,98 @@ impl Decode for View {
     }
 }
 
-/// The name of one of the icons Kheru brings along.
+/// An icon, by its name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Icon(pub &'static str);
+pub enum Icon {
+    /// One Kheru brings along: its drawing.
+    Kheru(&'static str),
+    /// One of the document: its place in [`Document::icons`].
+    Own(usize),
+}
+
+impl Icon {
+    /// The icon of a name, one of the document's own first.
+    pub fn named<'n>(name: &str, own: impl IntoIterator<Item = &'n str>) -> Option<Self> {
+        let key = icon_key(name);
+        own.into_iter()
+            .position(|n| n == key)
+            .map(Self::Own)
+            .or_else(|| crate::icons::find(name).map(Self::Kheru))
+    }
+}
+
+/// Names of icons are the same with `_`, `-` and spaces, in large and small
+/// letters.
+fn icon_key(name: &str) -> String {
+    name.trim().to_lowercase().replace(['-', ' '], "_")
+}
+
+object! {
+    /// An icon of the author's own, drawn from an outline.
+    pub struct OwnIcon {
+        /// The outline, as for a `curve`: steps, or a string in the notation
+        /// of SVG paths.
+        pub path: CurvePath,
+        /// The size of the area the outline was drawn in, such as [24, 24].
+        /// Without it the icon is as large as its points reach.
+        pub view: Option<View>,
+        /// Whether the outline is filled, as in most signs of companies.
+        /// Otherwise it is drawn with lines.
+        pub filled: bool,
+    }
+    required(path)
+}
+
+/// The icons a document brings along, by name.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct OwnIcons(pub Vec<(String, OwnIcon)>);
+
+impl OwnIcons {
+    /// The most icons of a document's own.
+    const MOST: usize = 500;
+
+    /// The names, in their order, before the rest of the document is read.
+    pub fn names(document: &Map<String, Value>) -> Vec<String> {
+        match document.get("icons") {
+            Some(Value::Object(m)) => m.keys().take(Self::MOST).map(|n| icon_key(n)).collect(),
+            _ => Vec::new(),
+        }
+    }
+}
+
+impl Decode for OwnIcons {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        let Value::Object(m) = v else {
+            cx.expected("an object with a drawing for each name", v);
+            return None;
+        };
+        if m.len() > Self::MOST {
+            cx.error(
+                format!("a presentation has at most {} icons of its own", Self::MOST),
+                None,
+            );
+            return None;
+        }
+        let mut out: Vec<(String, OwnIcon)> = Vec::new();
+        for (name, drawing) in m {
+            let key = icon_key(name);
+            cx.key(name, |cx| {
+                // One character is a mark of its own in a list.
+                if key.chars().count() < 2 || key.len() > 60 {
+                    cx.error("the name of an icon has 2 to 60 characters", None);
+                } else if out.iter().any(|(n, _)| *n == key) {
+                    cx.error("two icons have this name", None);
+                }
+                let icon = OwnIcon::decode(drawing, cx).unwrap_or_default();
+                out.push((key, icon));
+            });
+        }
+        Some(Self(out))
+    }
+    fn schema(defs: &mut Defs) -> Value {
+        json!({ "type": "object", "additionalProperties": OwnIcon::schema(defs) })
+    }
+}
 
 impl Decode for Icon {
     fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
@@ -779,11 +869,13 @@ impl Decode for Icon {
             cx.expected("the name of an icon, such as \"chart\"", v);
             return None;
         };
-        if let Some(drawing) = crate::icons::find(name) {
-            return Some(Self(drawing));
+        if let Some(icon) = Self::named(name, cx.icons.iter().map(String::as_str)) {
+            return Some(icon);
         }
         let shown: String = name.chars().take(60).collect();
-        let hint = crate::decode::closest(&shown, crate::icons::names()).map_or_else(
+        let own = cx.icons.iter().map(String::as_str);
+        let known = crate::icons::names().map(|n| -> &str { n }).chain(own);
+        let hint = crate::decode::closest(&shown, known).map_or_else(
             || "the format description lists the names".to_owned(),
             |c| format!("did you mean \"{c}\"?"),
         );
@@ -793,9 +885,11 @@ impl Decode for Icon {
     fn schema(defs: &mut Defs) -> Value {
         defs.named("Icon", |_| {
             json!({
-                "description": "The name of an icon. The program also takes - and spaces for the _ in it.",
-                "type": "string",
-                "enum": crate::icons::names().collect::<Vec<_>>()
+                "description": "The name of an icon: one of these, or one of the document's own under \"icons\". The program also takes - and spaces for the _ in it.",
+                "anyOf": [
+                    { "type": "string", "enum": crate::icons::names().collect::<Vec<_>>() },
+                    { "type": "string" },
+                ]
             })
         })
     }
@@ -1464,6 +1558,8 @@ object! {
         pub text: Inline,
         /// A short word shown in the state's badge. By default the state itself.
         pub badge: Option<String>,
+        /// An icon before the topic.
+        pub icon: Option<Icon>,
     }
 }
 
@@ -1520,6 +1616,9 @@ object! {
         pub text: Inline,
         /// A portrait, shown as a circle.
         pub picture: Option<Picture>,
+        /// An icon in the circle, where there is no portrait. The initials
+        /// of the name by default.
+        pub icon: Option<Icon>,
     }
 }
 
@@ -2524,6 +2623,8 @@ object! {
         pub fit: Fit,
         /// How every slide appears that does not say it for itself.
         pub transition: Option<Transition>,
+        /// Icons of your own, by name: they are used like those of Kheru.
+        pub icons: OwnIcons,
         /// The slides. Required unless a file is changed with `edit`.
         pub slides: Vec<Slide>,
         /// The name of a PPTX among the files handed over that is changed

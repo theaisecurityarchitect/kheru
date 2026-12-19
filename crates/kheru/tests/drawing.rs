@@ -822,7 +822,10 @@ fn the_handles_of_a_shape_can_be_set() {
     ));
     assert_eq!(warnings, Vec::new());
     let a = shape(&slides[0], "A");
-    assert!(a.contains(r#"<a:gd name="adj2" fmla="val 120000"/>"#) && !a.contains("adj1"));
+    // The one that stays is named as well: PowerPoint wants all of them.
+    assert!(
+        a.contains(r#"<a:gd name="adj1" fmla="val 50000"/><a:gd name="adj2" fmla="val 120000"/>"#)
+    );
     let b = shape(&slides[0], "B");
     for part in [
         r#""adj1" fmla="val 12000000""#,
@@ -831,7 +834,9 @@ fn the_handles_of_a_shape_can_be_set() {
     ] {
         assert!(b.contains(part), "{b}");
     }
-    assert!(shape(&slides[0], "S").contains(r#"<a:gd name="adj" fmla="val 40000"/>"#));
+    assert!(shape(&slides[0], "S").contains(
+        r#"<a:gd name="adj" fmla="val 40000"/><a:gd name="hf" fmla="val 105146"/><a:gd name="vf" fmla="val 110557"/>"#
+    ));
 }
 
 #[test]
@@ -934,5 +939,62 @@ fn a_turned_picture_takes_its_caption_along() {
     assert!(
         caption[1] + caption[3] <= picture[1],
         "{caption:?} {picture:?}"
+    );
+}
+
+#[test]
+fn lines_of_turned_groups_hold_on_to_their_own_elements() {
+    let group = |a: &str, b: &str, x: u32, more: &str| {
+        format!(
+            r#"{{"type": "group", {more}, "elements": [
+                {{"type": "shape", "name": "{a}", "x": {x}, "y": 250, "width": 100, "height": 60}},
+                {{"type": "shape", "name": "{b}", "x": {}, "y": 250, "width": 100, "height": 60}},
+                {{"type": "line", "name": "{a}{b}", "from": "{a}", "to": "{b}"}}]}}"#,
+            x + 200
+        )
+    };
+    let (slides, warnings) = make(&slide(&format!(
+        "{}, {}",
+        group("A", "B", 100, r#""rotate": 10"#),
+        group("C", "D", 550, r#""flip": "horizontal""#)
+    )));
+    assert_eq!(warnings, Vec::new());
+    for (a, b) in [("A", "B"), ("C", "D")] {
+        let line = shape(&slides[0], &format!("{a}{b}"));
+        for (end, name) in [("<a:stCxn ", a), ("<a:endCxn ", b)] {
+            let marker = format!("name=\"{name}\"");
+            let at = slides[0].find(&marker).unwrap();
+            let tag = &slides[0][slides[0][..at].rfind('<').unwrap()..];
+            assert_eq!(after(line, end, "id"), after(tag, "<p:cNvPr", "id"));
+        }
+        // It leaves at the right of the first, which a mirror puts on the
+        // left: the shape is mirrored with it.
+        assert_eq!(after(line, "<a:stCxn ", "idx"), "3");
+    }
+    assert!(shape(&slides[0], "C").contains(r#"flipH="1""#));
+}
+
+#[test]
+fn what_leaves_a_turned_group_starts_where_the_group_is() {
+    let (slides, _) = make(&slide(
+        r#"{"type": "group", "rotate": 180, "elements": [
+                {"type": "shape", "name": "A", "x": 100, "y": 200, "width": 100, "height": 60},
+                {"type": "shape", "name": "B", "x": 300, "y": 300, "width": 100, "height": 60},
+                {"type": "line", "name": "L", "from": [100, 200], "to": "O"}]},
+            {"type": "shape", "name": "O", "x": 700, "y": 330, "width": 100, "height": 60}"#,
+    ));
+    assert_eq!(way(shape(&slides[0], "L"))[0], (400, 360));
+    let (_, warnings) = make(&slide(
+        r#"{"type": "group", "rotate": 90, "elements": [
+                {"type": "shape", "x": 60, "y": 200, "width": 40, "height": 40},
+                {"type": "shape", "x": 860, "y": 200, "width": 40, "height": 40}]}"#,
+    ));
+    assert_eq!(
+        warnings
+            .iter()
+            .filter(|w| w.message.contains("turned out of the slide"))
+            .count(),
+        2,
+        "{warnings:?}"
     );
 }

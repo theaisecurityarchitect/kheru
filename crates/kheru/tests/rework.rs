@@ -840,3 +840,58 @@ fn slides_that_stay_appear_in_another_way() {
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert_eq!(problems[0].path, "/changes/0/transition/from");
 }
+
+#[test]
+fn a_diagram_two_slides_show_changes_on_one_of_them() {
+    let mut pkg = Package::read(&with_diagram(), &kheru_ooxml::Limits::default()).unwrap();
+    let all = slides(&pkg);
+    let theirs: Vec<(String, String, String)> = pkg
+        .rels(&all[1])
+        .unwrap()
+        .iter()
+        .filter(|r| r.rel_type.contains("/diagram"))
+        .map(|r| {
+            let target = pkg.target(&all[1], &r.id).unwrap();
+            (r.id.clone(), r.rel_type.clone(), target)
+        })
+        .collect();
+    // The third slide shows the very same parts.
+    let xml = text(&pkg, &all[1]);
+    let at = xml.rfind("<p:graphicFrame>").unwrap();
+    let mut frame = xml[at..].split("</p:spTree>").next().unwrap().to_owned();
+    for (id, rel, target) in &theirs {
+        let new = pkg.relate(&all[2], rel, target);
+        frame = frame.replace(&format!("=\"{id}\""), &format!("=\"@{new}\""));
+    }
+    let kind = pkg.get(&all[2]).unwrap().content_type.clone();
+    let xml = text(&pkg, &all[2]).replace(
+        "</p:spTree>",
+        &format!("{}</p:spTree>", frame.replace("=\"@", "=\"")),
+    );
+    pkg.put_xml(&all[2], &kind, xml).unwrap();
+    let file = pkg.write().unwrap();
+    let words = |pkg: &Package, slide: &str| -> String {
+        ["Data", "Drawing"]
+            .iter()
+            .flat_map(|n| {
+                let rels = pkg.rels(slide).unwrap();
+                rels.iter()
+                    .filter(|r| r.rel_type.ends_with(&format!("diagram{n}")))
+                    .map(|r| text(pkg, &pkg.target(slide, &r.id).unwrap()))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    let change = doc(json!([{"slide": 2, "replace": {"Build": "Ship"}}]));
+    let (done, _) = run(file.clone(), &change).unwrap_or_else(|p| panic!("{p:?}"));
+    assert!(words(&done, &all[1]).contains(">Ship<") && !words(&done, &all[1]).contains(">Build<"));
+    assert!(words(&done, &all[2]).contains(">Build<") && !words(&done, &all[2]).contains(">Ship<"));
+    // What the data puts into one is no placeholder for the other.
+    let change = json!({"kheru": 1, "edit": "file.pptx",
+        "data": {"r": {"name": "{{secret}}"}, "secret": "SECRET"}, "changes": [{"fill": true}]});
+    let (done, _) = run(file, &change).unwrap_or_else(|p| panic!("{p:?}"));
+    for slide in &all[1..3] {
+        let words = words(&done, slide);
+        assert!(words.contains("{{secret}}") && !words.contains("SECRET"));
+    }
+}

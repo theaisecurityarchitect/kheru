@@ -8,7 +8,7 @@ use kheru_ooxml::opc::{Package, ROOT};
 use kheru_ooxml::table as dml_table;
 use kheru_ooxml::text as dml;
 use kheru_ooxml::units::{Emu, angle};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use kheru_ooxml::xml::{Attr, Element, Node, XmlWriter};
@@ -267,6 +267,8 @@ struct People {
     read: bool,
     /// How many comments and answers were written.
     count: u64,
+    /// The numbers the comments of the file have.
+    taken: BTreeSet<String>,
 }
 
 impl People {
@@ -289,13 +291,17 @@ impl People {
                 self.list.len() - 1
             }
         };
-        self.count += 1;
         let date = remark.date.as_deref().unwrap_or("2000-01-01T00:00:00Z");
-        let count = self.count.to_string();
-        w.attr(
-            "id",
-            guid(&[&count, &remark.author, date, &remark.text, "comment"]),
-        );
+        // The same remark may stand in the file already.
+        let id = loop {
+            self.count += 1;
+            let count = self.count.to_string();
+            let id = guid(&[&count, &remark.author, date, &remark.text, "comment"]);
+            if self.taken.insert(id.clone()) {
+                break id;
+            }
+        };
+        w.attr("id", id);
         w.attr("authorId", &self.list[at].id);
         w.attr("created", format!("{}.000", date.trim_end_matches('Z')));
         Ok(())
@@ -676,7 +682,18 @@ impl Writer<'_> {
         Ok((bitmap, Some(rel)))
     }
 
-    fn body(&mut self, text: &Text, part: &str) -> dml::TextBody {
+    fn body(&mut self, text: &Text, part: &str) -> Result<dml::TextBody, Error> {
+        let mut body = self.plain_body(text, part);
+        for p in &mut body.paragraphs {
+            if let Some(dml::Bullet::Picture(id)) = &mut p.props.bullet {
+                let media = id.parse().unwrap_or(usize::MAX);
+                *id = self.picture_rels(part, media, None)?.0;
+            }
+        }
+        Ok(body)
+    }
+
+    fn plain_body(&mut self, text: &Text, part: &str) -> dml::TextBody {
         let pkg = &mut self.pkg;
         let slide_parts = &self.slide_parts;
         let mut link = |target: &LinkTarget, tip: Option<&str>| -> Option<dml::Hyperlink> {
@@ -804,7 +821,14 @@ impl Writer<'_> {
         }
     }
 
-    fn text_shape(&mut self, w: &mut XmlWriter, shape: &Shape, t: &TextShape, id: u32, part: &str) {
+    fn text_shape(
+        &mut self,
+        w: &mut XmlWriter,
+        shape: &Shape,
+        t: &TextShape,
+        id: u32,
+        part: &str,
+    ) -> Result<(), Error> {
         let plain_box = t.ph.is_none()
             && t.fill.is_none()
             && t.line.is_none()
@@ -847,7 +871,7 @@ impl Writer<'_> {
         if themed {
             write_theme_effect(w);
         }
-        let mut body = self.body(&t.text, part);
+        let mut body = self.body(&t.text, part)?;
         // PowerPoint turns the text of a shape that is upside down; turned
         // once more it can be read.
         if shape.flip.1 && !t.text.is_blank() {
@@ -855,6 +879,7 @@ impl Writer<'_> {
         }
         body.write(w, "p:txBody");
         w.end();
+        Ok(())
     }
 
     fn picture(
@@ -950,7 +975,14 @@ impl Writer<'_> {
         .write(w, "p:xfrm");
     }
 
-    fn table(&mut self, w: &mut XmlWriter, shape: &Shape, t: &TableShape, id: u32, part: &str) {
+    fn table(
+        &mut self,
+        w: &mut XmlWriter,
+        shape: &Shape,
+        t: &TableShape,
+        id: u32,
+        part: &str,
+    ) -> Result<(), Error> {
         let anchor = |a: VAlign| match a {
             VAlign::Top => "t",
             VAlign::Middle => "ctr",
@@ -959,14 +991,13 @@ impl Writer<'_> {
         let rows = t
             .rows
             .iter()
-            .map(|(height, cells)| dml_table::Row {
-                height: Emu::from_pt(*height),
-                cells: cells
+            .map(|(height, cells)| {
+                let cells = cells
                     .iter()
                     .map(|cell| {
-                        let mut text = self.body(&cell.text, part);
+                        let mut text = self.body(&cell.text, part)?;
                         text.props = dml::BodyProps::default();
-                        dml_table::Cell {
+                        Ok(dml_table::Cell {
                             text,
                             col_span: cell.colspan,
                             row_span: cell.rowspan,
@@ -976,11 +1007,15 @@ impl Writer<'_> {
                             anchor: Some(anchor(cell.text.anchor)),
                             fill: cell.fill.clone(),
                             borders: cell.borders.clone(),
-                        }
+                        })
                     })
-                    .collect(),
+                    .collect::<Result<_, Error>>()?;
+                Ok(dml_table::Row {
+                    height: Emu::from_pt(*height),
+                    cells,
+                })
             })
-            .collect();
+            .collect::<Result<_, Error>>()?;
         let table = dml_table::Table {
             columns: t.columns.iter().map(|c| Emu::from_pt(*c)).collect(),
             rows,
@@ -995,6 +1030,7 @@ impl Writer<'_> {
         w.end();
         w.end();
         w.end();
+        Ok(())
     }
 
     fn one_shape(
@@ -1005,9 +1041,9 @@ impl Writer<'_> {
         part: &str,
     ) -> Result<(), Error> {
         match &shape.kind {
-            ShapeKind::Text(t) => self.text_shape(w, shape, t, id, part),
+            ShapeKind::Text(t) => self.text_shape(w, shape, t, id, part)?,
             ShapeKind::Picture(p) => self.picture(w, shape, p, id, part)?,
-            ShapeKind::Table(t) => self.table(w, shape, t, id, part),
+            ShapeKind::Table(t) => self.table(w, shape, t, id, part)?,
             ShapeKind::Chart(chart, ph) => {
                 let chart_part = chart.add_to(&mut self.pkg, "/ppt")?;
                 let rel = self.pkg.relate(part, ns::rel::CHART, &chart_part);
@@ -1580,6 +1616,29 @@ impl Writer<'_> {
             return Ok(());
         }
         self.people.read = true;
+        let written: Vec<String> = self
+            .pkg
+            .names()
+            .filter(|n| {
+                self.pkg
+                    .get(n)
+                    .is_some_and(|p| p.content_type.eq_ignore_ascii_case(CT_MODERN_COMMENTS))
+            })
+            .map(|n| n.to_string())
+            .collect();
+        for name in written {
+            // One that cannot be read has no numbers anybody could meet.
+            let Ok(root) = self.pkg.xml(&name, self.scene.limits) else {
+                continue;
+            };
+            root.walk(&mut |e| {
+                if matches!(e.local(), "cm" | "reply")
+                    && let Some(id) = e.attr("id")
+                {
+                    self.people.taken.insert(id.to_uppercase());
+                }
+            });
+        }
         let Some(name) = self.people_part() else {
             return Ok(());
         };
@@ -1750,7 +1809,7 @@ impl Writer<'_> {
         w.end();
         w.end();
         w.start("p:spPr").end();
-        let mut body = self.body(notes, notes_part);
+        let mut body = self.body(notes, notes_part)?;
         body.props = dml::BodyProps::default();
         body.write(&mut w, "p:txBody");
         w.end();

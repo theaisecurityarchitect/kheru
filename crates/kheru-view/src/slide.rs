@@ -292,6 +292,8 @@ struct Styles<'e> {
     /// What an automatic fit makes of sizes and line spacing.
     scale: f64,
     less: f64,
+    /// The part the text is in, whose pictures mark its lists.
+    part: &'e str,
 }
 
 const LEVELS: [&str; 9] = [
@@ -667,6 +669,7 @@ impl<'d, 'a> Page<'d, 'a> {
         });
         let mut styles = Styles {
             scale: 1.0,
+            part: source.part,
             ..Styles::default()
         };
         styles
@@ -697,11 +700,17 @@ impl<'d, 'a> Page<'d, 'a> {
                 _ => None,
             };
         }
-        let inner = room.unwrap_or_else(|| text_frame(name, &adjust, w, h));
+        let mut inner = room.unwrap_or_else(|| text_frame(name, &adjust, w, h));
         // Text is never mirrored, and stands on its head if the shape does.
         let mut tm = self.zoom.then_inner(space.m).then_inner(frame.upright());
         let [a, b, c, d, ..] = tm.0;
-        if a * d - b * c < 0.0 {
+        let mirrored = a * d - b * c < 0.0;
+        // The room for it is mirrored with the shape. Standing on its head
+        // it has changed sides already.
+        if (frame.flip_h != frame.flip_v) != mirrored {
+            inner.0 = w - inner.0 - inner.2;
+        }
+        if mirrored {
             tm = tm
                 .then_inner(Matrix::shift(w, 0.0))
                 .then_inner(Matrix::scale(-1.0, 1.0));
@@ -1169,9 +1178,20 @@ impl<'d, 'a> Page<'d, 'a> {
             let end = self.span("", p.child(ns::A, "endParaRPr"), &chars);
             let first = spans.first().unwrap_or(&end).clone();
             let shows = spans.iter().any(|s| !s.text.trim().is_empty());
-            let bullet = shows
+            let mut bullet = shows
                 .then(|| self.bullet(&all, &first, &mut counts, level, styles.scale))
                 .flatten();
+            // A picture the paragraph itself names; one of a layout or
+            // master is drawn as a dot.
+            if let Some(b) = &mut bullet
+                && let Some(blip) = own.and_then(|o| o.path(ns::A, &["buBlip", "blip"]))
+            {
+                let shown = (self.canvas.width * self.canvas.height) as u64;
+                b.picture = blip
+                    .attr_ns(ns::R, "embed")
+                    .and_then(|id| self.deck.package.target(styles.part, id))
+                    .and_then(|n| self.deck.picture(&n, shown).ok());
+            }
             if shows && bullet.is_none() {
                 counts[level] = Default::default();
             }
@@ -1304,6 +1324,7 @@ impl<'d, 'a> Page<'d, 'a> {
             face: Face::of(&face),
             edge,
             formula: None,
+            picture: None,
         }
     }
 
@@ -1342,6 +1363,7 @@ impl<'d, 'a> Page<'d, 'a> {
             self.formulas.set(left.saturating_sub(steps));
             out.push(Span {
                 formula: Some(formula),
+                picture: None,
                 ..base.clone()
             });
         }
@@ -1467,6 +1489,7 @@ impl<'d, 'a> Page<'d, 'a> {
             face: if numbered { first.face } else { Face::ARIAL },
             edge: first.edge.filter(|_| numbered),
             formula: None,
+            picture: None,
         })
     }
 
@@ -1719,6 +1742,7 @@ impl<'d, 'a> Page<'d, 'a> {
                     .collect();
                 let mut styles = Styles {
                     scale: 1.0,
+                    part: source.part,
                     ..Styles::default()
                 };
                 let master = self.master.clone();
@@ -2080,13 +2104,30 @@ fn text_frame(name: &str, adjust: &[(String, f64)], w: f64, h: f64) -> (f64, f64
             (
                 0.0,
                 h * (1.0 - a) / 2.0,
-                w - ss * adj("adj2", 50_000.0) * (1.0 - a),
+                w - ss * adj("adj2", 50_000.0) * a,
                 h * a,
+            )
+        }
+        "leftRightArrow" => {
+            let a = adj("adj1", 50_000.0);
+            let d = (ss * adj("adj2", 50_000.0)).min(w / 2.0) * a;
+            (d, h * (1.0 - a) / 2.0, w - 2.0 * d, h * a)
+        }
+        "downArrow" | "upArrow" | "upDownArrow" => {
+            let a = adj("adj1", 50_000.0);
+            let d = ss * adj("adj2", 50_000.0) * a;
+            let above = if name == "downArrow" { 0.0 } else { d };
+            let below = if name == "upArrow" { 0.0 } else { d };
+            (
+                w * (1.0 - a) / 2.0,
+                above,
+                w * a,
+                (h - above - below).max(0.0),
             )
         }
         "leftArrow" => {
             let a = adj("adj1", 50_000.0);
-            let d = ss * adj("adj2", 50_000.0) * (1.0 - a);
+            let d = ss * adj("adj2", 50_000.0) * a;
             (d, h * (1.0 - a) / 2.0, w - d, h * a)
         }
         "cloud" | "cloudCallout" => inset(w * 0.14, h * 0.15),
@@ -2136,7 +2177,20 @@ fn text_apart(shape: &mut Element) -> Option<Element> {
             .and_then(|p| p.child(ns::A, "xfrm"))
             .is_some_and(|x| of(x) == of(&place))
     };
-    if same("off", "x") && same("off", "y") && same("ext", "cx") && same("ext", "cy") {
+    // Its turn comes on top of that of the shape: diagrams turn the text
+    // back that stands in a turned shape. Known from files, not measured.
+    let turn = |x: &Element| number(x, "rot").unwrap_or(0.0);
+    let of_shape = shape
+        .path(ns::P, &["spPr"])
+        .and_then(|p| p.child(ns::A, "xfrm"))
+        .map_or(0.0, turn);
+    let of_text = turn(&place);
+    if of_text == 0.0
+        && same("off", "x")
+        && same("off", "y")
+        && same("ext", "cx")
+        && same("ext", "cy")
+    {
         return None;
     }
     let mut text = shape.clone();
@@ -2146,6 +2200,8 @@ fn text_apart(shape: &mut Element) -> Option<Element> {
     let mut xfrm = place;
     xfrm.ns = ns::A.into();
     xfrm.name = "a:xfrm".into();
+    let turned = (of_shape + of_text).rem_euclid(21_600_000.0);
+    xfrm.set_attr("rot", format!("{turned:.0}"));
     let mut props = Element::new("p:spPr", ns::P);
     props.children = vec![
         kheru_ooxml::xml::Node::Element(xfrm),

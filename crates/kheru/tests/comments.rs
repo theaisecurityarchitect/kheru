@@ -423,3 +423,25 @@ fn comments_are_added_in_the_form_the_file_has() {
     let p = problems(json, &assets);
     assert!(p[0].message.contains("older form"), "{p:?}");
 }
+
+#[test]
+fn the_same_comment_added_again_gets_a_number_of_its_own() {
+    let json = r#"{"kheru": 1, "edit": "deck.pptx", "info": {"date": "2026-12-19"}, "changes": [
+        {"slide": 1, "comments": [{"comment": "More", "author": "Ada Lovelace"}]}]}"#;
+    let mut file = make(NEWER, &Assets::new()).pptx;
+    for _ in 0..2 {
+        let mut assets = Assets::new();
+        assets.insert("deck.pptx".into(), file);
+        file = make(json, &assets).pptx;
+    }
+    let all = newer(&sound(&file), "/ppt/slides/slide1.xml").concat();
+    let mut ids: Vec<&str> = all
+        .split(" id=\"")
+        .skip(1)
+        .map(|s| s.split('"').next().unwrap())
+        .collect();
+    assert_eq!(ids.len(), 5);
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), 5);
+}

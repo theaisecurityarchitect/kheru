@@ -12,6 +12,7 @@ use zeno::{Cap, Join};
 
 use crate::canvas::{Canvas, Matrix, Outline, Paint, Pen, Rgba, Step};
 use crate::math::Formula;
+use crate::pixels::Pixels;
 
 /// Stands in the text where a formula is.
 pub const OBJECT: &str = "\u{FFFC}";
@@ -40,6 +41,9 @@ pub struct Span {
     pub edge: Option<(f64, Rgba)>,
     /// A formula instead of the text, which is [`OBJECT`] then.
     pub formula: Option<Rc<Formula>>,
+    /// A picture instead of the text, as high as the letters are large: the
+    /// mark of a list.
+    pub picture: Option<Rc<Pixels>>,
 }
 
 /// What is known of a typeface.
@@ -183,6 +187,9 @@ fn is_silent(c: char) -> bool {
 fn width_of(span: &Span, text: &str) -> f64 {
     if let Some(f) = &span.formula {
         return if text.is_empty() { 0.0 } else { f.width };
+    }
+    if let Some(p) = &span.picture {
+        return PICTURE * span.size * p.width as f64 / p.height.max(1) as f64;
     }
     let count = text.chars().filter(|c| !is_silent(*c)).count() as f64;
     let natural = if let Some(w) = span.face.mono {
@@ -595,6 +602,10 @@ pub fn outline(span: &Span, text: &str, x: f64, y: f64, extra: f64) -> (Outline,
     (out, whole)
 }
 
+/// How high a picture that marks a list is, in sizes of the mark. It stands
+/// on the line the letters stand on. Measured in PowerPoint.
+const PICTURE: f64 = 0.695;
+
 /// Draws one stretch of text from a point on its baseline. Returns whether
 /// every character was there.
 pub fn draw_span(
@@ -612,6 +623,21 @@ pub fn draw_span(
             canvas.fill_text(outline, &m, &Paint::Solid(*color));
         }
         return !f.missing;
+    }
+    if let Some(p) = &span.picture {
+        let (w, h) = (width_of(span, text), PICTURE * span.size);
+        let top = y - h;
+        let mut pixels = Rc::clone(p);
+        while pixels.height > 2 && pixels.height as f64 > 2.0 * h * m.size() {
+            pixels = Rc::new(pixels.halved());
+        }
+        let paint = Paint::Picture {
+            pixels: &pixels,
+            frame: (x, top, w, h),
+            opacity: 1.0,
+        };
+        canvas.fill(&Outline::rect(x, top, w, h), m, &paint);
+        return true;
     }
     // A very long line is drawn piece by piece.
     if let Some((i, _)) = text.char_indices().nth(MAX_RUN) {
@@ -808,6 +834,7 @@ pub(crate) mod tests {
             face: Face::ARIAL,
             edge: None,
             formula: None,
+            picture: None,
         }
     }
 

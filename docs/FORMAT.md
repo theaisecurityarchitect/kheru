@@ -34,6 +34,7 @@ documents, are spelled the same: `type`, `text`, `content`, `items`, `size`,
 | `footer` | `text`, `date` (shown as given) and `number` (slide numbers) at the bottom of the slides. |
 | `fit` | What happens to text that does not fit its box: `shrink` makes it smaller down to a readable size, `report` leaves it and warns, `grow` lets the box grow. |
 | `transition` | How every slide appears that does not say it for itself, see [Movement](#movement). |
+| `icons` | Icons of your own by name, see [Icons](#icons). |
 | `template` | A .pptx or .potx whose design is used, see [Templates](#templates). |
 | `master` | Which slide master of the template slides use that name none. |
 | `edit`, `changes` | A .pptx that is changed, see [Changing a file](#changing-a-file). |
@@ -170,7 +171,7 @@ one paragraph made of pieces.
 |---|---|
 | `paragraph` | Text with its own settings: `text`. |
 | `heading` | A heading inside the body: `text`, `level`. |
-| `list` | A bulleted list: `items`, `marker` (one character). An item may hold further lists, up to nine levels. |
+| `list` | A bulleted list: `items`, `marker` (one character, or the name of an [icon](#icons)). An item may hold further lists, up to nine levels. |
 | `enum` | A numbered list: `items`, `numbering` (`1.`, `1)`, `a.`, `a)`, `A.`, `i.`, `I.`), `start`. |
 | `text` | A box of text: `content`, `fill`, `stroke`, `radius`, `inset`, `shadow`, `valign`, `columns` (text flows through up to four), `fit`. |
 | `picture` | See [Pictures](#pictures). |
@@ -188,9 +189,9 @@ one paragraph made of pieces.
 | `group` | Elements that PowerPoint moves and sizes as one: `elements`, `name`, `alt`. See [Drawings](#drawings). |
 | `numbers` | Key figures, up to six: `items` with `value`, `label`, `detail`, `trend` (`up`, `down`, `flat`), `state`, `color`, `icon`; `cards`. |
 | `timeline` | Steps along a line, up to eight: `items` with `when`, `title`, `text`, `state`, `icon`. |
-| `status` | One line per topic with a coloured badge, up to ten: `items` with `label`, `state`, `text`, `badge`. |
+| `status` | One line per topic with a coloured badge, up to ten: `items` with `label`, `state`, `text`, `badge`, `icon`. |
 | `cards` | Boxes side by side, up to twelve: `items` with `kicker`, `title`, `text`, `picture`, `icon`, `color` (of the icon and the kicker); `columns`. |
-| `team` | People, up to twelve: `items` with `name`, `role`, `text`, `picture`; `columns`. |
+| `team` | People, up to twelve: `items` with `name`, `role`, `text`, `picture` or `icon`; `columns`. |
 | `quote` | A quotation: `text`, `by`, `role`. |
 | `columns` | Content side by side: `columns` (up to six, each takes content), `widths`, `gap`. |
 
@@ -357,7 +358,36 @@ size.
 
 `cards`, `numbers` and `timeline` take an `icon` for each of their items.
 Cards that stand one below the other (`"columns": 1`) have it beside the
-text, others above it.
+text, others above it. In a `status` it stands before the topic, in a
+`team` in the circle of a person without a portrait.
+
+The `marker` of a list may be an icon as well:
+
+```json
+{"type": "list", "marker": "check", "items": ["Contract signed", "Room booked"]}
+```
+
+PowerPoint takes only pictures there, so Kheru draws one in the colour the
+markers of the list have. Unlike the other icons it keeps that colour when
+the theme is changed in PowerPoint.
+
+**Icons of your own**, such as the sign of a company, are given once for the
+whole presentation, under `icons`, and then used by their name wherever an
+icon can stand:
+
+```json
+{"kheru": 1,
+ "icons": {
+   "our_sign": {"path": "M0 0 H100 V60 H0 Z M20 15 V45 H80 V15 Z", "filled": true},
+   "wave": {"path": "M2 12 Q7 2 12 12 T22 12", "view": [24, 24]}
+ },
+ "slides": [{"title": "We", "content": {"type": "icon", "icon": "our_sign"}}]}
+```
+
+`path` and `view` are those of a `curve` (see [Drawings](#drawings)). The
+outline is drawn with lines, or filled with `"filled": true`; it is fitted
+into the square of an icon in its own proportions. A name has 2 to 60
+characters; one that Kheru has as well means yours. There are at most 500.
 
 The names; those in brackets mean the same icon:
 
@@ -909,8 +939,10 @@ A template is not trusted:
 - Nothing of its old slides stays: not their notes or comments, the names
   of those who commented, custom properties, or buttons on the master that
   jumped to a slide.
-- It may hold up to 50 masters and 200 layouts, 100 placeholders on each,
-  and 10 000 slides.
+- Up to 50 masters and 200 layouts of it can be used; further ones are left
+  alone. It may hold 100 placeholders on each and 10 000 slides.
+- A further master that cannot be used, because it has no layouts for
+  example, matters only to a slide that names it: the error says why.
 
 ## Changing a file
 

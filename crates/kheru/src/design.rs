@@ -162,6 +162,10 @@ pub struct Design {
     pub shadow: Option<Shadow>,
     /// The designs of the further slide masters a template has.
     pub others: Vec<Design>,
+    /// Which of the masters of the file this is, counted from 1.
+    pub place: usize,
+    /// The slide masters of the file that cannot be used, and why.
+    pub unusable: Vec<(usize, String)>,
 }
 
 fn hex(v: u32) -> Rgb {
@@ -1007,6 +1011,8 @@ impl Design {
             on_panel,
             color_map: Vec::new(),
             others: Vec::new(),
+            place: 1,
+            unusable: Vec::new(),
         }
     }
 }

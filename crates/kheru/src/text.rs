@@ -85,6 +85,8 @@ pub enum Marker {
     Char(String),
     /// A number by a DrawingML scheme, starting at a value.
     Number(&'static str, u32),
+    /// A picture, as an index into the scene's media.
+    Picture(usize),
 }
 
 /// The complete style of a paragraph.
@@ -720,6 +722,8 @@ pub fn para_props(style: &ParaStyle, level: u8, base: &ParaStyle) -> dml::ParaPr
             Marker::None => dml::Bullet::None,
             Marker::Char(c) => dml::Bullet::Char(c.clone()),
             Marker::Number(scheme, start) => dml::Bullet::Number(scheme, *start),
+            // Which one it is, is known to the part that holds the text.
+            Marker::Picture(media) => dml::Bullet::Picture(media.to_string()),
         });
         if matches!(style.marker, Marker::Number(..)) {
             // Plain numbers count lines of code.
@@ -733,6 +737,10 @@ pub fn para_props(style: &ParaStyle, level: u8, base: &ParaStyle) -> dml::ParaPr
             );
         } else if matches!(style.marker, Marker::Char(_)) {
             p.bullet_font = Some("Arial".into());
+        } else if matches!(style.marker, Marker::Picture(_)) {
+            // PowerPoint makes it 0.7 times as high as this says: a little
+            // higher than the capital letters.
+            p.bullet_size = Some(115_000);
         }
     }
     p

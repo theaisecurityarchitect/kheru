@@ -1,6 +1,9 @@
 {
   "kheru": 1,
   "info": {"title": "Icons"},
+  "icons": {
+    "our_sign": {"path": "M0 0 H60 L80 20 V60 H0 Z M14 14 V46 H66 V26 L54 14 Z", "filled": true}
+  },
   "slides": [
     {
       "title": "What customers get",
@@ -166,6 +169,48 @@
         },
         {"type": "line", "from": "Shop", "to": "Server", "end": "arrow"},
         {"type": "line", "from": "Server", "to": "Database", "end": "arrow"}
+      ]
+    },
+    {
+      "title": "Marks, states and people",
+      "layout": "title_only",
+      "elements": [
+        {"type": "icon", "icon": "our_sign", "x": 830, "y": 40, "width": 64},
+        {
+          "type": "text",
+          "x": 60,
+          "y": 130,
+          "width": 300,
+          "height": 180,
+          "content": [
+            {"type": "list", "marker": "check", "items": ["Contract signed", "Room booked"]},
+            {"type": "list", "marker": "our_sign", "items": ["Our own sign as a mark"]}
+          ]
+        },
+        {
+          "type": "status",
+          "x": 380,
+          "y": 130,
+          "width": 520,
+          "height": 170,
+          "items": [
+            {"label": "Budget", "state": "good", "text": "Within the plan", "icon": "wallet"},
+            {"label": "Delivery", "state": "warning", "text": "A week late", "icon": "truck"},
+            {"label": "Safety", "state": "done", "text": "Checked in May", "icon": "shield_check"}
+          ]
+        },
+        {
+          "type": "team",
+          "x": 60,
+          "y": 330,
+          "width": 840,
+          "height": 170,
+          "items": [
+            {"name": "Support", "role": "Day and night", "icon": "headphones"},
+            {"name": "Workshop", "role": "Repairs", "icon": "tools"},
+            {"name": "Ada Example", "role": "Leads both"}
+          ]
+        }
       ]
     }
   ]
