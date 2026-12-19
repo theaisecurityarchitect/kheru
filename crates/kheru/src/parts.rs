@@ -397,7 +397,7 @@ impl Builder<'_> {
         let mut shape = Shape::new(
             name,
             area,
-            ShapeKind::Picture(PictureShape {
+            ShapeKind::Picture(Box::new(PictureShape {
                 media: index,
                 fallback,
                 crop,
@@ -410,7 +410,7 @@ impl Builder<'_> {
                 effects: self.finish(&e.finish, area, path),
                 ph,
                 play: play.map(|p| Box::new(p.0)),
-            }),
+            })),
         );
         shape.path = path.to_owned();
         match self.described(e.alt.as_deref(), path) {
@@ -834,6 +834,15 @@ impl Builder<'_> {
             "Table",
             Rect::new(frame.x, frame.y, frame.w, height),
             ShapeKind::Table(table),
+        );
+        shape.finish = self.finish(
+            &crate::values::Finish {
+                shadow: t.shadow.clone(),
+                reflection: t.reflection.clone(),
+                ..crate::values::Finish::default()
+            },
+            shape.frame,
+            path,
         );
         shape.path = path.to_owned();
         // A table is never decoration: an empty description is none.

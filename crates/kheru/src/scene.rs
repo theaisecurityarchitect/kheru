@@ -234,7 +234,7 @@ pub enum ShapeKind {
     /// Text, a filled shape, or both.
     Text(Box<TextShape>),
     /// A picture.
-    Picture(PictureShape),
+    Picture(Box<PictureShape>),
     /// A table.
     Table(TableShape),
     /// A chart, and the placeholder it fills, if any.
@@ -243,7 +243,7 @@ pub enum ShapeKind {
     /// mirrored.
     Line {
         /// The line.
-        line: Line,
+        line: Box<Line>,
         /// The way it takes: a preset such as `line` or `bentConnector3`.
         preset: &'static str,
         /// Runs from the right to the left.
@@ -430,6 +430,9 @@ pub struct Shape {
     pub item: Option<u32>,
     /// Whether the shape is the lines of an icon.
     pub icon: bool,
+    /// Shadow, glow and the like of a line, a group or a table. What is
+    /// text or a picture has its own.
+    pub finish: Option<Effects>,
 }
 
 impl Shape {
@@ -486,6 +489,7 @@ impl Shape {
             effects: Vec::new(),
             item: None,
             icon: false,
+            finish: None,
         }
     }
 

@@ -15,7 +15,8 @@ use crate::diagram::{DiagramShort, DiagramSource};
 use crate::equation::{EquationEl, EquationShort, MathEl, Read};
 use crate::motion::{Animate, EffectSpec, Transition};
 use crate::values::{
-    Dim, Factor, FillSpec, Finish, Length, OneOrMany, Paint, ShadowSpec, StrokeSpec, Weight,
+    Dim, Factor, FillSpec, Finish, GlowSpec, Length, OneOrMany, Paint, ReflectionSpec, ShadowSpec,
+    StrokeSpec, Weight,
 };
 
 words! {
@@ -706,6 +707,12 @@ object! {
         pub start: Arrow,
         /// What the end looks like.
         pub end: Arrow,
+        /// A shadow: `true` for the one of the theme, or one of its own.
+        pub shadow: Option<ShadowSpec>,
+        /// A glow around the line.
+        pub glow: Option<GlowSpec>,
+        /// A reflection below the line: `true`, or how it looks.
+        pub reflection: Option<ReflectionSpec>,
         /// A description for people who cannot see the line, if it means
         /// something. Without one the line is decoration.
         pub alt: Option<String>,
@@ -982,6 +989,7 @@ object! {
         /// inside a group cannot be animated by themselves.
         pub animate: Animate,
     }
+    flatten(finish: Finish)
     required(elements)
 }
 
@@ -1251,6 +1259,10 @@ object! {
         pub column_align: Vec<Align>,
         /// Whether the first column is emphasised.
         pub first_column: bool,
+        /// A shadow: `true` for the one of the theme, or one of its own.
+        pub shadow: Option<ShadowSpec>,
+        /// A reflection below the table: `true`, or how it looks.
+        pub reflection: Option<ReflectionSpec>,
         /// A description for people who cannot see the table.
         pub alt: Option<String>,
     }

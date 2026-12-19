@@ -1021,6 +1021,7 @@ impl Writer<'_> {
             rows,
             first_row: t.header,
             last_row: t.footer,
+            effects: shape.finish.clone(),
             ..dml_table::Table::default()
         };
         self.frame_start(w, shape, t.ph, id, part);
@@ -1090,8 +1091,8 @@ impl Writer<'_> {
                         bend.map(|b| ("adj1", b)).into_iter().collect(),
                     )),
                     fill: None,
-                    line: Some(line.clone()),
-                    effects: None,
+                    line: Some((**line).clone()),
+                    effects: shape.finish.clone(),
                 }
                 .write(w, "p:spPr");
                 w.end();
@@ -1139,6 +1140,9 @@ impl Writer<'_> {
                     .end();
             }
             w.end();
+            if let Some(effects) = &shape.finish {
+                effects.write(w);
+            }
             w.end();
             self.in_group += 1;
             let done = self.shapes(w, inner, next, part);

@@ -21,7 +21,7 @@ use crate::text::{
     CharStyle, FontRef, Fonts, LevelStyle, LinkTarget, Marker, Para, ParaStyle, Run, RunKind, Text,
     measure,
 };
-use crate::values::{FillSpec, Finish, GlowSpec, StrokeSpec, shadow_of};
+use crate::values::{FillSpec, Finish, GlowSpec, StrokeSpec, reflection_of, shadow_of};
 use crate::{Assets, Limits};
 
 /// The smallest factor text is shrunk by to make it fit.
@@ -1473,6 +1473,7 @@ impl<'a> Builder<'a> {
         let effects = Effects {
             shadow,
             glow,
+            reflection: finish.reflection.as_ref().and_then(reflection_of),
             soft_edge,
         };
         (effects != Effects::default()).then_some(effects)

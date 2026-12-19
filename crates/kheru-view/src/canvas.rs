@@ -774,13 +774,35 @@ impl Cover {
         Self { alpha, ..*self }
     }
 
-    /// The edges moved inwards and softened, with nothing left at them.
+    /// The edges moved inwards by a distance and softened around there, as
+    /// PowerPoint does it.
     pub fn softened(&self, radius: f64) -> Self {
-        let mut soft = self.blurred(radius * 2.0);
-        for a in &mut soft.alpha {
-            *a = u8::try_from((u32::from(*a).saturating_sub(128)) * 2).unwrap_or(255);
+        let r = (radius.round() as usize).min(MAX_BLUR);
+        let mut out = self.padded(0);
+        let mut spare = vec![0u8; out.alpha.len()];
+        shrink(&out.alpha, &mut spare, out.width, out.height, r);
+        shrink(&spare, &mut out.alpha, out.height, out.width, r);
+        out.blurred(radius)
+    }
+}
+
+/// Keeps what has so many covered pixels on both sides in its row, and
+/// writes the rows as columns.
+fn shrink(from: &[u8], to: &mut [u8], w: usize, h: usize, r: usize) {
+    for y in 0..h {
+        let row = &from[y * w..(y + 1) * w];
+        // How many covered pixels come one after the other up to here.
+        let mut run = 0;
+        for x in 0..w + r {
+            run = if row.get(x).is_some_and(|a| *a >= 128) {
+                run + 1
+            } else {
+                0
+            };
+            if x >= r {
+                to[(x - r) * h + y] = if run > 2 * r { 255 } else { 0 };
+            }
         }
-        soft
     }
 }
 
@@ -798,6 +820,136 @@ fn blur(from: &[u8], to: &mut [u8], w: usize, h: usize, r: usize) {
             if x >= r {
                 sum -= u32::from(row[x - r]);
             }
+        }
+    }
+}
+
+/// Something drawn by itself: the colour of each pixel, already weakened by
+/// how much it covers, and that.
+pub struct Layer {
+    color: Vec<[u8; 3]>,
+    pub alpha: Vec<u8>,
+    width: usize,
+}
+
+impl Layer {
+    /// From the same thing drawn on black and on white: where the two
+    /// differ, what was there before shines through.
+    pub fn between(black: &[u8], white: &[u8], width: usize) -> Self {
+        let mut color = Vec::with_capacity(black.len() / 4);
+        let mut alpha = Vec::with_capacity(black.len() / 4);
+        for (b, w) in black
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(white.as_chunks::<4>().0)
+        {
+            let through = (0..3).map(|i| w[i].saturating_sub(b[i])).max().unwrap_or(0);
+            alpha.push(255 - through);
+            color.push([b[0], b[1], b[2]]);
+        }
+        Self {
+            color,
+            alpha,
+            width: width.max(1),
+        }
+    }
+
+    /// What it covers.
+    pub fn cover(&self) -> Cover {
+        Cover {
+            alpha: self.alpha.clone(),
+            left: 0,
+            top: 0,
+            width: self.width,
+            height: self.alpha.len() / self.width,
+        }
+    }
+
+    /// The same with the alpha of something that covers less, such as
+    /// softened edges.
+    pub fn within(mut self, cover: &Cover) -> Self {
+        for i in 0..self.alpha.len() {
+            let x = (i % self.width) as i64 - cover.left;
+            let y = (i / self.width) as i64 - cover.top;
+            let new =
+                if (0..cover.width as i64).contains(&x) && (0..cover.height as i64).contains(&y) {
+                    cover.alpha[y as usize * cover.width + x as usize].min(self.alpha[i])
+                } else {
+                    0
+                };
+            let old = u32::from(self.alpha[i]).max(1);
+            for c in &mut self.color[i] {
+                *c = (u32::from(*c) * u32::from(new) / old).min(255) as u8;
+            }
+            self.alpha[i] = new;
+        }
+        self
+    }
+
+    /// The mirror image below a line: `share` says how much is left so many
+    /// rows below it.
+    pub fn mirrored(&self, bottom: f64, gap: f64, share: impl Fn(f64) -> f64) -> Self {
+        let height = self.alpha.len() / self.width;
+        let mut out = Self {
+            color: vec![[0; 3]; self.color.len()],
+            alpha: vec![0; self.alpha.len()],
+            width: self.width,
+        };
+        for y in 0..height {
+            let below = y as f64 + 0.5 - bottom - gap;
+            let from = (bottom - below).floor();
+            if below <= 0.0 || from < 0.0 || from >= height as f64 {
+                continue;
+            }
+            let part = (share(below).clamp(0.0, 1.0) * 256.0) as u32;
+            if part == 0 {
+                continue;
+            }
+            let (to, from) = (y * self.width, from as usize * self.width);
+            for x in 0..self.width {
+                out.alpha[to + x] = (u32::from(self.alpha[from + x]) * part / 256) as u8;
+                out.color[to + x] = self.color[from + x].map(|c| (u32::from(c) * part / 256) as u8);
+            }
+        }
+        out
+    }
+
+    /// Blurred as a whole.
+    pub fn blurred(self, radius: f64) -> Self {
+        if radius < 1.0 {
+            return self;
+        }
+        let height = self.alpha.len() / self.width;
+        let soft = |values: Vec<u8>| -> Vec<u8> {
+            let all = Cover {
+                alpha: values,
+                left: 0,
+                top: 0,
+                width: self.width,
+                height,
+            };
+            let wide = all.blurred(radius);
+            let by = all.left.abs_diff(wide.left) as usize;
+            (0..height)
+                .flat_map(|y| {
+                    let at = (y + by) * wide.width + by;
+                    wide.alpha[at..at + all.width].to_vec()
+                })
+                .collect()
+        };
+        let one = |i: usize| soft(self.color.iter().map(|c| c[i]).collect());
+        let (r, g, b) = (one(0), one(1), one(2));
+        let alpha = soft(self.alpha.clone());
+        Self {
+            color: r
+                .into_iter()
+                .zip(g)
+                .zip(b)
+                .map(|((r, g), b)| [r, g, b])
+                .collect(),
+            alpha,
+            width: self.width,
         }
     }
 }
@@ -964,6 +1116,17 @@ impl Canvas {
                         u32::from(from) * alpha + u32::from(*to) * (65_025 - alpha) + 32_512;
                     *to = (mixed / 65_025) as u8;
                 }
+            }
+        }
+    }
+
+    /// Lays something drawn by itself over the picture.
+    pub fn lay(&mut self, layer: &Layer) {
+        let pixels = self.data.as_chunks_mut::<4>().0.iter_mut();
+        for ((to, color), alpha) in pixels.zip(&layer.color).zip(&layer.alpha) {
+            for (to, c) in to.iter_mut().zip(color) {
+                let rest = u32::from(*to) * (255 - u32::from(*alpha)) / 255;
+                *to = (rest + u32::from(*c)).min(255) as u8;
             }
         }
     }

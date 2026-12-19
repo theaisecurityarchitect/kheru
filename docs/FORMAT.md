@@ -51,7 +51,7 @@ The colours of a theme are `background`, `text`, `background2`, `text2`,
 `accent1` to `accent6` and `link`. Fonts are named, not shipped: the file
 asks for the font, and the computer that shows it has to have it.
 `effects` holds the `shadow` that `"shadow": true` gives an element, see
-[Shadows, glows and soft edges](#shadows-glows-and-soft-edges), and `cards`:
+[Shadows, glows, reflections and soft edges](#shadows-glows-reflections-and-soft-edges), and `cards`:
 whether the cards of numbers cast it.
 
 ## Slides
@@ -543,15 +543,20 @@ A stroke is a colour, a width, `"none"`, or `{"paint": "text",
 "thickness": 2, "dash": "dashed"}` (`solid`, `dotted`, `dashed`,
 `dash_dotted`, `long_dashed`).
 
-### Shadows, glows and soft edges
+### Shadows, glows, reflections and soft edges
 
-Boxes of text, shapes, curves, polygons and pictures take:
+Boxes of text, shapes, curves, polygons, pictures and groups take:
 
 | Field | Meaning |
 |---|---|
 | `shadow` | `true` for the shadow of the theme, `false` for none, or an object: `paint`, `blur` (up to 100 points), `distance` (up to 200), `angle` (0 to the right, 90 down), `inner` (the shadow falls into the element). What is left out is as in the theme. |
 | `glow` | A colour, or `{"paint": "accent2", "radius": 12}` with up to 100 points; `false` or `"none"` for none. |
+| `reflection` | `true`, `false`, or an object: `size` (how much of the element is seen in it, 0 to 1), `opacity` (how strong it begins, 0 to 1), `distance` and `blur` (up to 100 points each). It lies below the element; nothing keeps that place free. |
 | `soft_edge` | Edges that fade out over this distance, up to 100 points. |
+
+A line takes `shadow`, `glow` and `reflection`, a table `shadow` and
+`reflection`; the words of a table cast none. A group has its effects as a
+whole, also where its elements lie over each other.
 
 ```json
 {"type": "shape", "content": "New", "shadow": {"paint": {"base": "black", "opacity": 0.3}, "blur": 8, "distance": 4, "angle": 45}}
@@ -559,7 +564,8 @@ Boxes of text, shapes, curves, polygons and pictures take:
 
 An element with the shadow of the theme refers to it, so it follows when the
 theme is changed in PowerPoint. With a template, whose effects are its own,
-`true` gives a soft shadow downwards instead.
+`true` gives a soft shadow downwards instead. Lines, groups and
+tables hold the shadow themselves and do not follow.
 
 ## Pictures
 
@@ -1193,8 +1199,8 @@ slide. They are for looking a deck over, not a replacement for PowerPoint:
   boxes; Arabic is not joined.
 - A slide is shown as it is when every effect has played, without movement.
 - Pictures that are only an SVG, or EMF and WMF, are grey boxes; so is what
-  an object of another program shows. Reflections, bevels and 3-D, shadows
-  of whole groups, bent text, artistic effects and some rare changes to
+  an object of another program shows. Reflections that are turned or lean,
+  the effects of a group within such a group, bevels and 3-D, bent text, artistic effects and some rare changes to
   the colours of pictures, error bars,
   curved trend lines and data tables of charts are left out.
 

@@ -129,6 +129,19 @@ pub struct Effects {
     /// Shadows that fall into the shape.
     pub inner: Vec<Soft>,
     pub edge: f64,
+    pub mirror: Option<Mirror>,
+}
+
+/// A reflection, as a program draws it below a shape.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Mirror {
+    /// How strong it is at the shape and where it ends, from 0 to 1.
+    pub strong: (f64, f64),
+    /// Where between the bottom and the top of the shape the fading begins
+    /// and ends.
+    pub reach: (f64, f64),
+    pub gap: f64,
+    pub blur: f64,
 }
 
 /// The theme of a slide and how its names are mapped.
@@ -765,7 +778,24 @@ impl Look {
                     });
                 }
                 "softEdge" => out.edge = length(e, "rad").unwrap_or(0.0),
-                "reflection" => self.note("reflections are not drawn"),
+                // Others are turned or leaning, which is rare.
+                "reflection" => {
+                    let of = |n: &str, usual: f64| {
+                        number(e, n)
+                            .map_or(usual, |v| v / 100_000.0)
+                            .clamp(0.0, 1.0)
+                    };
+                    if number(e, "sy").is_some_and(|v| v < 0.0) {
+                        out.mirror = Some(Mirror {
+                            strong: (of("stA", 1.0), of("endA", 0.0)),
+                            reach: (of("stPos", 0.0), of("endPos", 1.0)),
+                            gap: length(e, "dist").unwrap_or(0.0),
+                            blur: length(e, "blurRad").unwrap_or(0.0),
+                        });
+                    } else {
+                        self.note("a reflection that is no mirror image is not drawn");
+                    }
+                }
                 "prstShdw" => self.note("a shadow of an old kind is not drawn"),
                 _ => {}
             }

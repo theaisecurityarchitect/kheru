@@ -2,7 +2,7 @@
   "kheru": 1,
   "lang": "en-US",
   "theme": {"base": "kheru", "effects": {"shadow": {"paint": {"base": "text", "opacity": 0.28}, "blur": 14, "distance": 5, "angle": 60}, "cards": true}},
-  "info": {"title": "Shadows, glows and soft edges"},
+  "info": {"title": "Shadows, glows, reflections and soft edges"},
   "footer": {"number": true},
   "slides": [
     {"title": "The theme decides how cards stand out", "numbers": [
@@ -18,6 +18,17 @@
       {"type": "picture", "src": "hills.png", "alt": "Hills", "x": 60, "y": 290, "width": 260, "height": 160, "fit": "cover", "shadow": true},
       {"type": "picture", "src": "hills.png", "alt": "Hills with soft edges", "x": 360, "y": 290, "width": 260, "height": 160, "fit": "cover", "soft_edge": 18},
       {"type": "polygon", "points": [[0, 100], [50, 0], [100, 100]], "x": 700, "y": 290, "width": 180, "height": 160, "fill": "accent1", "alt": "A glowing triangle", "glow": "accent4"}
+    ]},
+    {"layout": "title_only", "title": "Groups, lines and tables too", "elements": [
+      {"type": "picture", "src": "hills.png", "alt": "Hills with a reflection", "x": 60, "y": 130, "width": 260, "height": 150, "fit": "cover", "mask": "rounded", "reflection": true},
+      {"type": "group", "alt": "Two shapes with one shadow", "shadow": {"paint": {"base": "black", "opacity": 0.4}, "blur": 10, "distance": 8, "angle": 45}, "elements": [
+        {"type": "shape", "shape": "ellipse", "x": 380, "y": 130, "width": 130, "height": 100, "fill": "accent2", "alt": ""},
+        {"type": "shape", "x": 460, "y": 170, "width": 140, "height": 100, "fill": "accent1", "content": "One shadow"}]},
+      {"type": "text", "content": "Mirrored", "size": 44, "weight": "bold", "color": "accent1", "x": 660, "y": 150, "width": 250, "height": 60, "reflection": {"size": 0.9, "opacity": 0.4}},
+      {"type": "line", "from": [380, 330], "to": [600, 330], "end": "arrow", "stroke": {"paint": "accent1", "thickness": 6}, "alt": "", "shadow": {"blur": 6, "distance": 8, "paint": {"base": "black", "opacity": 0.4}}},
+      {"type": "line", "from": [660, 330], "to": [900, 330], "stroke": {"paint": "accent1", "thickness": 6}, "alt": "", "glow": {"paint": "accent4", "radius": 8}},
+      {"type": "table", "x": 60, "y": 400, "width": 840, "look": "striped", "shadow": true, "alt": "Two regions",
+       "header": [["Region", "2025", "2026"]], "rows": [["North", "18.2", "19.6"]]}
     ]}
   ]
 }

@@ -60,6 +60,8 @@ pub struct Table {
     pub band_cols: bool,
     /// Whether the table runs right to left.
     pub rtl: bool,
+    /// Shadow and reflection.
+    pub effects: Option<crate::drawing::Effects>,
 }
 
 /// The URI that marks a table inside `a:graphicData`.
@@ -83,6 +85,9 @@ impl Table {
             if on {
                 w.attr(name, 1);
             }
+        }
+        if let Some(effects) = &self.effects {
+            effects.write(w);
         }
         if let Some(id) = &self.style_id {
             w.text_elem("a:tableStyleId", id);

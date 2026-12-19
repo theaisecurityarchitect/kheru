@@ -112,6 +112,15 @@ pub struct Page<'d, 'a> {
     shapes: usize,
     /// What is remembered about the shapes, if anybody asked for it.
     watch: Option<Watch>,
+    /// Whether something is being drawn by itself, to be laid over the rest.
+    /// What is inside it is not taken apart once more, which would double
+    /// the work with every level.
+    layered: bool,
+    /// Whether text is left out, as in the shadow of a table.
+    wordless: bool,
+    /// Whether the line at hand is drawn without its effects, which are
+    /// made of all of it, with its ends.
+    bare: bool,
     /// How many steps the outlines of formulas may still have.
     formulas: std::cell::Cell<usize>,
 }
@@ -424,6 +433,9 @@ impl<'d, 'a> Page<'d, 'a> {
             master: master.clone(),
             shapes: 0,
             watch: only.is_some().then(Watch::default),
+            layered: false,
+            wordless: false,
+            bare: false,
             formulas: std::cell::Cell::new(MAX_FORMULAS),
         };
         page.canvas.deadline = Some(deck.deadline.get());
@@ -697,11 +709,12 @@ impl<'d, 'a> Page<'d, 'a> {
             }),
             None => None,
         };
-        if props
-            .child(ns::A, "effectLst")
-            .is_some_and(|e| e.elements().next().is_some())
-        {
-            self.look.note("the shadow of a group is not drawn");
+        let effects = self.look.effects(props.child(ns::A, "effectLst"), None);
+        if self.layers(&effects, "a group") {
+            let m = self.zoom.then_inner(space.m).then_inner(frame.matrix());
+            return self.layer(&effects, &m, &frame, |page| {
+                page.group(el, source, space, depth);
+            });
         }
         let source = Source {
             group_fill: fill.as_ref(),
@@ -807,6 +820,33 @@ impl<'d, 'a> Page<'d, 'a> {
             props.iter().find_map(|p| p.child(ns::A, "effectLst")),
             styled(&self.look, "effectRef"),
         );
+        let effects = if self.bare {
+            Effects::default()
+        } else {
+            effects
+        };
+        let ends = fill == Fill::None
+            && line
+                .as_ref()
+                .is_some_and(|l| l.head.is_some() || l.tail.is_some());
+        let mut apart = if ends && !effects.soft.is_empty() {
+            effects.clone()
+        } else {
+            Effects {
+                mirror: effects.mirror,
+                ..Effects::default()
+            }
+        };
+        if let (Some(mirror), Some(l)) = (&mut apart.mirror, &line) {
+            // The outline reaches out of the shape by half its width.
+            mirror.gap += l.pen.width;
+        }
+        if self.layers(&apart, "a shape") {
+            self.bare = ends;
+            self.layer(&apart, &m, &frame, |page| page.single(el, source, space));
+            self.bare = false;
+            return;
+        }
         if props.iter().any(|p| {
             p.child(ns::A, "sp3d")
                 .is_some_and(|s| s.elements().next().is_some())
@@ -910,6 +950,82 @@ impl<'d, 'a> Page<'d, 'a> {
         self.body(body, &bodies, styles, inner, &tm);
     }
 
+    /// Whether something has to be drawn by itself because of its effects.
+    fn layers(&mut self, effects: &Effects, what: &str) -> bool {
+        if *effects == Effects::default() || self.layered {
+            return false;
+        }
+        if self.watch.is_some() {
+            self.look
+                .note(format!("the effects of {what} of the layout are not drawn"));
+            return false;
+        }
+        if !effects.inner.is_empty() {
+            self.look
+                .note(format!("the shadow inside {what} is not drawn"));
+        }
+        true
+    }
+
+    /// Draws something by itself, and then its shadows, its reflection and
+    /// it over what is there.
+    fn layer(&mut self, effects: &Effects, m: &Matrix, frame: &Frame, draw: impl Fn(&mut Self)) {
+        self.layered = true;
+        let below = std::mem::take(&mut self.canvas.data);
+        let [black, white] = [0u8, 255].map(|ground| {
+            self.canvas.data = vec![ground; below.len()];
+            draw(self);
+            std::mem::take(&mut self.canvas.data)
+        });
+        self.canvas.data = below;
+        self.layered = false;
+        let mut layer = crate::canvas::Layer::between(&black, &white, self.canvas.width);
+        let zoom = self.zoom.0;
+        let size = self.zoom.size();
+        for soft in &effects.soft {
+            let mut cover = layer.cover().blurred((soft.blur + soft.grow * 2.0) * size);
+            if soft.grow > 0.0 {
+                // A glow is still strong some way from the edge.
+                for a in &mut cover.alpha {
+                    *a = a.saturating_mul(4);
+                }
+            }
+            cover.left += (soft.dx * zoom[0]).round() as i64;
+            cover.top += (soft.dy * zoom[3]).round() as i64;
+            self.canvas
+                .paint(&cover, &Paint::Solid(soft.color), &Matrix::ONE);
+        }
+        if effects.edge > 0.0 {
+            let cover = layer.cover().softened(effects.edge * size);
+            layer = layer.within(&cover);
+        }
+        if let Some(mirror) = effects.mirror {
+            let corners = [
+                (0.0, 0.0),
+                (frame.w, 0.0),
+                (0.0, frame.h),
+                (frame.w, frame.h),
+            ]
+            .map(|(x, y)| m.apply(x, y).1);
+            let top = corners.into_iter().fold(f64::INFINITY, f64::min);
+            let bottom = corners.into_iter().fold(f64::NEG_INFINITY, f64::max);
+            let high = (bottom - top).max(1.0);
+            let ((from, to), (start, end)) = (mirror.strong, mirror.reach);
+            let image = layer.mirrored(bottom, mirror.gap * zoom[3], |below| {
+                let at = below / high;
+                if at > end.max(start) {
+                    return 0.0;
+                }
+                let done = ((at - start) / (end - start).max(1e-6)).clamp(0.0, 1.0);
+                from + (to - from) * done
+            });
+            self.canvas.lay(&image.blurred(mirror.blur * size));
+        }
+        if !self.wordless {
+            self.canvas.lay(&layer);
+        }
+    }
+
     /// Draws the parts of a shape.
     #[allow(clippy::too_many_arguments)]
     fn parts(
@@ -944,6 +1060,15 @@ impl<'d, 'a> Page<'d, 'a> {
                     && let Some(l) = line
                 {
                     covers.extend(self.canvas.cover(&part.outline, &at, Some(&l.pen)));
+                }
+                if soft.grow > 0.0
+                    && part.stroke
+                    && !filled
+                    && let Some(l) = line
+                {
+                    let mut pen = l.pen.clone();
+                    pen.width += soft.grow * 2.0;
+                    covers.extend(self.canvas.cover(&part.outline, &at, Some(&pen)));
                 }
                 if soft.grow > 0.0 && part.fill && filled {
                     let pen = crate::canvas::Pen {
@@ -1710,6 +1835,22 @@ impl<'d, 'a> Page<'d, 'a> {
             return;
         };
         if let Some(table) = data.child(ns::A, "tbl") {
+            let list = table
+                .child(ns::A, "tblPr")
+                .and_then(|p| p.child(ns::A, "effectLst"));
+            let effects = self.look.effects(list, None);
+            if self.layers(&effects, "a table") {
+                // The words of a table have no shadow and no reflection.
+                self.wordless = true;
+                self.layer(&effects, &m, &frame, |page| {
+                    page.graphic(el, source, space);
+                });
+                self.wordless = false;
+                self.layered = true;
+                self.graphic(el, source, space);
+                self.layered = false;
+                return;
+            }
             self.table(table, &m, source);
             return;
         }
@@ -2143,7 +2284,7 @@ impl<'d, 'a> Page<'d, 'a> {
             let (x, y, w, h) = place(cell);
             let [l, t, r, b] = cell.insets;
             let width = (w - l - r).max(1.0);
-            if self.canvas.late() {
+            if self.canvas.late() || self.wordless {
                 return;
             }
             let laid = text::lay(&cell.paras, Some(width), 1.0, 0.0);

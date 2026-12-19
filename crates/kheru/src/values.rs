@@ -1,7 +1,7 @@
 //! How lengths, colours, fills and lines are written in JSON.
 
 use kheru_ooxml::color::{Color, SchemeColor};
-use kheru_ooxml::drawing::Shadow;
+use kheru_ooxml::drawing::{Reflection, Shadow};
 use kheru_ooxml::units::Emu;
 use serde_json::{Value, json};
 
@@ -643,12 +643,85 @@ impl Decode for GlowSpec {
 }
 
 object! {
+    /// How a reflection looks.
+    pub struct ReflectionParts {
+        /// How much of the element is seen in it, from 0 to 1. 0.35 by
+        /// default.
+        pub size: Option<f64>,
+        /// How strong it begins, from 0 to 1. 0.5 by default.
+        pub opacity: Option<f64>,
+        /// The gap between the element and its reflection, up to 100
+        /// points. None by default.
+        pub distance: Option<Length>,
+        /// How soft it is, up to 100 points. 0.5 by default.
+        pub blur: Option<Length>,
+    }
+}
+
+/// A reflection below an element.
+///
+/// In JSON: `true`, `false`, or an object `{"size": 0.35, "opacity": 0.5}`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReflectionSpec(pub Option<ReflectionParts>);
+
+impl Decode for ReflectionSpec {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        match v {
+            Value::Bool(true) => Some(Self(Some(ReflectionParts::default()))),
+            Value::Bool(false) => Some(Self(None)),
+            Value::String(s) if s.trim().eq_ignore_ascii_case("none") => Some(Self(None)),
+            Value::Object(m) => {
+                let p: ReflectionParts = decode_map(m, cx, &[]);
+                let mut ok = within(p.distance, "distance", MAX_SOFT, cx);
+                ok &= within(p.blur, "blur", MAX_SOFT, cx);
+                for (key, v) in [("size", p.size), ("opacity", p.opacity)] {
+                    if v.is_some_and(|v| !(0.0..=1.0).contains(&v)) {
+                        cx.key(key, |cx| cx.error("a share goes from 0 to 1", None));
+                        ok = false;
+                    }
+                }
+                ok.then_some(Self(Some(p)))
+            }
+            other => {
+                cx.expected("true, false or a reflection", other);
+                None
+            }
+        }
+    }
+    fn schema(defs: &mut Defs) -> Value {
+        let parts = ReflectionParts::schema(defs);
+        defs.named("Reflection", |_| {
+            json!({
+                "description": "A reflection below the element: true, false or \"none\", or an object with size, opacity, distance and blur.",
+                "anyOf": [{ "type": "boolean" }, { "const": "none" }, parts]
+            })
+        })
+    }
+}
+
+/// The reflection meant by `spec`; none if nothing of it would be seen.
+pub(crate) fn reflection_of(spec: &ReflectionSpec) -> Option<Reflection> {
+    let p = spec.0.as_ref()?;
+    let share = |v: Option<f64>, usual: f64| (v.unwrap_or(usual) * 100_000.0).round() as i32;
+    let length = |v: Option<Length>, usual: f64| Emu::from_pt(v.map_or(usual, |l| l.0));
+    let made = Reflection {
+        size: share(p.size, 0.35),
+        opacity: share(p.opacity, 0.5),
+        distance: length(p.distance, 0.0),
+        blur: length(p.blur, 0.5),
+    };
+    (made.size > 0 && made.opacity > 0).then_some(made)
+}
+
+object! {
     /// How an element stands out from what is behind it.
     pub struct Finish {
         /// A shadow: `true` for the one of the theme, or one of its own.
         pub shadow: Option<ShadowSpec>,
         /// A glow around the element.
         pub glow: Option<GlowSpec>,
+        /// A reflection below the element: `true`, or how it looks.
+        pub reflection: Option<ReflectionSpec>,
         /// Edges that fade out over this distance, up to 100 points.
         pub soft_edge: Option<Length>,
     }

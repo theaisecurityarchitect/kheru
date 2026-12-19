@@ -697,6 +697,19 @@ impl Shadow {
     }
 }
 
+/// A reflection below a shape, as on a polished table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reflection {
+    /// How much of the shape is seen in it, in 1000ths of a percent.
+    pub size: i32,
+    /// How strong it begins, in 1000ths of a percent. It fades to nothing.
+    pub opacity: i32,
+    /// The gap between the shape and its reflection.
+    pub distance: Emu,
+    /// How soft it is.
+    pub blur: Emu,
+}
+
 /// Effects of a shape.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Effects {
@@ -704,6 +717,8 @@ pub struct Effects {
     pub shadow: Option<Shadow>,
     /// A glow of this radius and colour.
     pub glow: Option<(Emu, Color)>,
+    /// A reflection.
+    pub reflection: Option<Reflection>,
     /// Edges that fade out over this distance.
     pub soft_edge: Option<Emu>,
 }
@@ -731,6 +746,19 @@ impl Effects {
             }
             s.color.write(w);
             w.end();
+        }
+        if let Some(r) = &self.reflection {
+            w.start("a:reflection")
+                .attr("blurRad", r.blur.0.clamp(0, Emu::MAX))
+                .attr("stA", r.opacity.clamp(0, 100_000))
+                .attr("endA", 0)
+                .attr("endPos", r.size.clamp(0, 100_000))
+                .attr("dist", r.distance.0.clamp(0, Emu::MAX))
+                .attr("dir", 5_400_000)
+                .attr("sy", -100_000)
+                .attr("algn", "bl")
+                .attr("rotWithShape", 0)
+                .end();
         }
         if let Some(r) = self.soft_edge {
             w.start("a:softEdge")

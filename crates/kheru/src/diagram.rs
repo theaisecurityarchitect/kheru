@@ -468,7 +468,7 @@ impl Drawing<'_> {
             "Line",
             r.frame,
             ShapeKind::Line {
-                line,
+                line: Box::new(line),
                 preset: r.preset,
                 flip_h: r.flip_h,
                 flip_v: r.flip_v,

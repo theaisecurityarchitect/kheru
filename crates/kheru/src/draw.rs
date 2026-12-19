@@ -1440,7 +1440,9 @@ impl Builder<'_> {
             }
         }
         let frame = around(&inner).unwrap_or_default();
+        let effects = self.finish(&e.finish, frame, path);
         let mut shape = Shape::new("Group", frame, ShapeKind::Group(inner));
+        shape.finish = effects;
         shape.path = path.to_owned();
         shape.alt = self
             .described(e.alt.as_deref(), path)
@@ -1508,7 +1510,7 @@ impl Builder<'_> {
             "Line",
             routed.frame,
             ShapeKind::Line {
-                line,
+                line: Box::new(line),
                 preset: routed.preset,
                 flip_h: routed.flip_h,
                 flip_v: routed.flip_v,
@@ -1517,6 +1519,16 @@ impl Builder<'_> {
             },
         );
         shape.rotate = routed.rotate;
+        shape.finish = self.finish(
+            &Finish {
+                shadow: e.shadow.clone(),
+                glow: e.glow.clone(),
+                reflection: e.reflection.clone(),
+                soft_edge: None,
+            },
+            routed.frame,
+            path,
+        );
         shape.path = path.to_owned();
         // A line is decoration unless it is described: an arrow that
         // means something can say what.

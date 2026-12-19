@@ -17,7 +17,7 @@ brackets say how far an open item is.
 
 ## 2. Design
 - [x] Themes with colours, fonts and effects; masters and layouts as real PowerPoint layouts
-      (six themes, a master and twelve layouts with placeholders; the shadow of the theme, which cards and elements refer to; shadows, also inner ones, glows and soft edges on elements, looked at in PowerPoint with `examples/effects.json`. Not yet: reflections, bevels and other 3-D effects; effects on lines, groups, tables and charts)
+      (six themes, a master and twelve layouts with placeholders; the shadow of the theme, which cards and elements refer to; shadows, also inner ones, glows and soft edges on elements, looked at in PowerPoint with `examples/effects.json`. The same and reflections on lines, groups and tables, as PowerPoint draws them. Not yet: bevels and other 3-D effects; effects on charts)
 - [x] A layout for every common purpose: title, section, text, two columns, picture, comparison, quote, numbers, timeline, table, chart, team, closing
 - [x] Placement by layout, by grid or exact
       (tested in `tests/placement.rs`, described in `docs/FORMAT.md`)
@@ -67,6 +67,6 @@ brackets say how far an open item is.
 - [x] Accessibility: titles, reading order, alternative text, language
       (a title on every slide, unseen where the layout shows none; warnings for a missing title, picture description or table header; text-less shapes marked as decoration; the language on every piece of text of slides and notes, and once in every chart. An independent review found thirteen things, which are fixed and tested. Checked in the file and after PowerPoint saved it again. Not yet: listening with a screen reader)
 - [x] Slides as pictures, to check them without PowerPoint
-      (crate `kheru-view`: draws the finished file, also of other programs: text, shapes, pictures, tables, charts, diagrams, formulas, shadows; single slides or all on one sheet. All twelve examples compared with PowerPoint slide by slide. What cannot be drawn is said. All preset shapes, with their handles and shades, were laid beside PowerPoint's, and the room for text in each was measured there. Backgrounds of the theme, pictures in changed colours or laid side by side, and shapes that show the background were compared with twelve designs of PowerPoint. Not yet: other fonts than Liberation Sans, joined Arabic, SVG without a bitmap, EMF and WMF, reflections and 3-D)
+      (crate `kheru-view`: draws the finished file, also of other programs: text, shapes, pictures, tables, charts, diagrams, formulas, shadows; single slides or all on one sheet. All twelve examples compared with PowerPoint slide by slide. What cannot be drawn is said. All preset shapes, with their handles and shades, were laid beside PowerPoint's, and the room for text in each was measured there. Backgrounds of the theme, pictures in changed colours or laid side by side, and shapes that show the background were compared with twelve designs of PowerPoint. Not yet: other fonts than Liberation Sans, joined Arabic, SVG without a bitmap, EMF and WMF, 3-D)
 - [x] Encryption with a password
       (AES-256 as a current Office writes it, with the crate `office-lock` of Heseb; a template or a file to change that is encrypted is opened with it. PowerPoint for Mac asked for the password and opened the file)
