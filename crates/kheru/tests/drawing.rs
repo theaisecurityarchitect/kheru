@@ -256,10 +256,35 @@ fn what_is_wrong_with_a_drawing_is_said() {
         ),
         (
             r#"{"type": "polygon", "points": [[0, 0], [1]]}"#,
-            "/points",
-            "pairs",
+            "/points/1",
+            "a point as [x, y]",
         ),
-        (r#"{"type": "polygon", "points": []}"#, "", "draws nothing"),
+        (r#"{"type": "polygon", "points": []}"#, "", "needs"),
+        (
+            r#"{"type": "polygon", "points": [[0, 0], [9, 9]]}"#,
+            "/points",
+            "three corners",
+        ),
+        (
+            r#"{"type": "polygon", "points": [[0, 0], [9, 9], [9, 0]], "sides": 3}"#,
+            "",
+            "either",
+        ),
+        (
+            r#"{"type": "curve", "path": "M 5 5 L 5 5"}"#,
+            "",
+            "draws nothing",
+        ),
+        (
+            r#"{"type": "curve", "path": "M 0 0 L 300 0", "view": [24, 24]}"#,
+            "",
+            "far beyond its",
+        ),
+        (
+            r#"{"type": "curve", "path": "M 0 0 l 90000 0 l 90000 0"}"#,
+            "",
+            "too far",
+        ),
         (
             r#"{"type": "line", "from": [0, 0], "to": [1]}"#,
             "/to",
@@ -290,11 +315,14 @@ fn what_is_wrong_with_a_drawing_is_said() {
         );
     }
     // An outline has a limit.
-    let many: String = (0..20_001).map(|i| format!("L {i} {} ", i % 7)).collect();
+    let many: String = (0..5001).map(|i| format!("L {i} {} ", i % 7)).collect();
     let found = problems(&slide(&format!(
         r#"{{"type": "curve", "path": "M 0 0 {many}"}}"#
     )));
-    assert!(found[0].message.contains("at most 5000 steps"), "{found:?}");
+    assert!(
+        found[0].message.contains("at most 5000 pieces"),
+        "{found:?}"
+    );
     let many: Vec<String> = (0..5001)
         .map(|i| format!(r#"{{"line": [{i}, 1]}}"#))
         .collect();
@@ -302,7 +330,10 @@ fn what_is_wrong_with_a_drawing_is_said() {
         r#"{{"type": "curve", "path": [{}]}}"#,
         many.join(",")
     )));
-    assert!(found[0].message.contains("at most 5000 steps"), "{found:?}");
+    assert!(
+        found[0].message.contains("at most 5000 pieces"),
+        "{found:?}"
+    );
 }
 
 #[test]
@@ -589,4 +620,195 @@ fn what_a_group_cannot_hold_is_said() {
             .any(|p| p.message.contains("20 is the most")),
         "{err}"
     );
+}
+
+/// The start and the end of a connector on the slide, read from the file:
+/// mirrored and turned as PowerPoint does it.
+fn way(line: &str) -> [(i64, i64); 2] {
+    let [x, y, w, h] = frame(line);
+    let head = &line[line.find("<a:xfrm").unwrap()..];
+    let head = &head[..head.find('>').unwrap()];
+    let sign = |attr: &str| if head.contains(attr) { -1.0 } else { 1.0 };
+    let quarter = head.contains("rot=\"5400000\"");
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    [-1.0, 1.0].map(|k| {
+        let (u, v) = (k * sign("flipH") * w / 2.0, k * sign("flipV") * h / 2.0);
+        let (u, v) = if quarter { (-v, u) } else { (u, v) };
+        ((cx + u).round() as i64, (cy + v).round() as i64)
+    })
+}
+
+#[test]
+fn a_line_finds_the_side_of_a_turned_element() {
+    let (slides, warnings) = make(&slide(
+        r#"{"type": "shape", "name": "A", "x": 100, "y": 300, "width": 100, "height": 60, "rotate": 180},
+            {"type": "shape", "name": "Q", "x": 300, "y": 160, "width": 100, "height": 60, "rotate": 90},
+            {"type": "shape", "name": "B", "x": 600, "y": 300, "width": 100, "height": 60},
+            {"type": "line", "name": "L", "from": "A", "to": "B"},
+            {"type": "line", "name": "M", "from": "Q", "to": "B", "route": "elbow"}"#,
+    ));
+    assert_eq!(warnings, Vec::new());
+    // Upside down, the left side of the shape is the one on the right.
+    let l = shape(&slides[0], "L");
+    assert_eq!(after(l, "<a:stCxn ", "idx"), "1");
+    assert_eq!(way(l), [(200, 330), (600, 330)]);
+    // On its side, the top looks to the right, and the line leaves level.
+    let m = shape(&slides[0], "M");
+    assert_eq!(after(m, "<a:stCxn ", "idx"), "0");
+    assert_eq!(way(m)[0], (380, 190));
+    assert!(!m.contains("rot="));
+}
+
+#[test]
+fn a_line_goes_round_or_says_that_it_cannot() {
+    let two = |line: &str| {
+        make(&slide(&format!(
+            r#"{{"type": "shape", "name": "A", "x": 100, "y": 300, "width": 100, "height": 60}},
+               {{"type": "shape", "name": "B", "x": 600, "y": 300, "width": 100, "height": 60}},
+               {{"type": "line", "name": "L", {line}}}"#
+        )))
+    };
+    // From top to top: up, across and down again.
+    let (slides, warnings) = two(
+        r#""from": {"shape": "A", "side": "top"}, "to": {"shape": "B", "side": "top"}, "route": "elbow""#,
+    );
+    assert_eq!(warnings, Vec::new());
+    let l = shape(&slides[0], "L");
+    // The way up is 24 points, the box one point high.
+    assert!(
+        l.contains(r#"<a:gd name="adj1" fmla="val -2400000"/>"#),
+        "{l}"
+    );
+    assert_eq!(way(l)[0], (150, 300));
+    for line in [
+        r#""from": {"shape": "A", "side": "left"}, "to": {"shape": "B", "side": "right"}, "route": "elbow""#,
+        r#""from": {"shape": "A", "side": "left"}, "to": "B""#,
+    ] {
+        let (_, warnings) = two(line);
+        assert!(
+            warnings.iter().any(|w| w.message.contains("runs through")),
+            "{line}: {warnings:?}"
+        );
+    }
+    let found = problems(&slide(
+        r#"{"type": "shape", "name": "A", "x": 100, "y": 300, "width": 100, "height": 60},
+            {"type": "line", "from": "A", "to": "A"}"#,
+    ));
+    assert!(found[0].message.contains("two different"), "{found:?}");
+}
+
+#[test]
+fn a_line_ends_on_the_outline_not_on_its_box() {
+    let (slides, warnings) = make(&slide(
+        r#"{"type": "polygon", "name": "P", "points": [[600, 400], [700, 400], [650, 300]]},
+            {"type": "line", "name": "L", "from": {"shape": "P", "side": "right"}, "to": [900, 350]}"#,
+    ));
+    assert_eq!(warnings, Vec::new());
+    // Half way up, the side of the triangle is a quarter of the width in.
+    assert_eq!(way(shape(&slides[0], "L")), [(675, 350), (900, 350)]);
+    assert!(shape(&slides[0], "P").contains(r#"<a:gd name="sx3" fmla="*/ w 75000 100000"/>"#));
+}
+
+#[test]
+fn a_name_stands_for_the_first_element_that_a_line_can_join() {
+    let (slides, warnings) = make(&slide(
+        r#"{"type": "group", "name": "A", "elements": [{"type": "shape", "x": 60, "y": 200, "width": 50, "height": 50}]},
+            {"type": "shape", "name": "A", "x": 300, "y": 200, "width": 50, "height": 50},
+            {"type": "line", "name": "L", "from": "A", "to": [600, 225]},
+            {"type": "line", "from": "A", "to": [600, 425]},
+            {"type": "cards", "name": "C", "x": 60, "y": 400, "width": 300, "height": 100, "items": [{"title": "a"}, {"title": "b"}]},
+            {"type": "line", "from": "C", "to": [600, 450]}"#,
+    ));
+    assert_eq!(way(shape(&slides[0], "L"))[0], (350, 225));
+    let said = |words: &str| {
+        warnings
+            .iter()
+            .filter(|w| w.message.contains(words))
+            .count()
+    };
+    // Said once, not for every line.
+    assert_eq!(said("several elements are named"), 1, "{warnings:?}");
+    assert_eq!(said("made of several shapes"), 1, "{warnings:?}");
+}
+
+#[test]
+fn a_group_is_as_large_as_what_is_seen_of_it() {
+    let (slides, _) = make(&slide(
+        r#"{"type": "group", "name": "G", "elements": [
+            {"type": "line", "from": [400, 100], "to": [300, 300], "route": "elbow"}]},
+           {"type": "group", "name": "H", "elements": [
+            {"type": "shape", "x": 500, "y": 200, "width": 100, "height": 50, "rotate": 90}]}"#,
+    ));
+    assert_eq!(frame(shape(&slides[0], "G")), [300.0, 100.0, 100.0, 200.0]);
+    assert_eq!(frame(shape(&slides[0], "H")), [525.0, 175.0, 50.0, 100.0]);
+}
+
+#[test]
+fn a_curve_is_seen_on_a_dark_slide_and_keeps_its_proportions_on_the_grid() {
+    let (slides, _) = make(
+        r#"{"kheru": 1, "slides": [{"layout": "section", "title": "T", "elements": [
+            {"type": "curve", "name": "C", "path": "M 100 100 L 300 200"},
+            {"type": "line", "name": "L", "from": [100, 300], "to": [300, 300]}]},
+          {"title": "U", "elements": [
+            {"type": "curve", "name": "I", "view": [24, 24], "area": [1, 1, 6, 6], "path": "M 0 0 L 24 24"}]}]}"#,
+    );
+    let ink = |name: &str| {
+        let s = shape(&slides[0], name);
+        let line = &s[s.find("<a:ln ").unwrap()..];
+        line[line.find("<a:solidFill>").unwrap()..line.find("</a:solidFill>").unwrap()].to_owned()
+    };
+    assert_eq!(ink("C"), ink("L"));
+    let [_, _, w, h] = frame(shape(&slides[1], "I"));
+    assert!((w - h).abs() < 0.01 && w > 200.0, "{w} {h}");
+}
+
+#[test]
+fn outlines_and_the_search_for_names_stay_within_their_limits() {
+    let arcs = "a 5 5 0 1 1 1 0 ".repeat(1200);
+    let one = format!(r#"{{"type": "curve", "path": "M 100 100 {arcs}"}}"#);
+    let limits = Limits {
+        max_outline_pieces: 10_000,
+        ..Limits::default()
+    };
+    let deck = slide(&[one.as_str(); 4].join(","));
+    let found = check(deck.as_bytes(), &Assets::new(), &limits).unwrap_err();
+    assert!(
+        found
+            .problems
+            .iter()
+            .any(|p| p.message.contains("more than 10000 pieces")),
+        "{found}"
+    );
+
+    // Hundreds of long names that match nothing.
+    let name = |i: usize| format!("{}{i:04}", "x".repeat(110));
+    let many: Vec<String> = (0..600)
+        .flat_map(|i| {
+            [
+                format!(
+                    r#"{{"type": "shape", "name": "{}", "x": 9, "y": 9, "width": 9, "height": 9}}"#,
+                    name(i)
+                ),
+                format!(
+                    r#"{{"type": "line", "from": "{}", "to": "{}"}}"#,
+                    name(i + 2000),
+                    name(i + 4000)
+                ),
+            ]
+        })
+        .collect();
+    let start = std::time::Instant::now();
+    assert!(!problems(&slide(&many.join(","))).is_empty());
+    assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
+}
+
+#[test]
+fn a_chart_in_a_group_may_be_grouped() {
+    let chart = r#"{"type": "chart", "name": "C", "kind": "column", "x": 100, "y": 160, "width": 260, "height": 200, "categories": ["a"], "series": [{"name": "s", "values": [1]}], "alt": "One"}"#;
+    let (slides, _) = make(&slide(&format!(
+        r#"{{"type": "group", "elements": [{chart}]}}"#
+    )));
+    assert!(!shape(&slides[0], "C").contains("noGrp"));
+    let (slides, _) = make(&slide(chart));
+    assert!(shape(&slides[0], "C").contains("noGrp"));
 }

@@ -2,13 +2,16 @@
 //! that stay attached to the elements they join.
 
 use kheru_ooxml::color::{Color, SchemeColor};
-use kheru_ooxml::drawing::{Fill, Geometry, Line, LineEnd, Path, PathCommand};
+use kheru_ooxml::drawing::{Fill, Geometry, Line, LineEnd, MID_SITES, Path, PathCommand, Sites};
 use kheru_ooxml::units::Emu;
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::curve::{self, PathItem, Point};
 use crate::layout::{Builder, fill_of, line_of};
 use crate::model::{
-    Align, Arrow, Block, Content, End, GroupEl, LineEl, Mask, Place, Route, Side, TextStyle, VAlign,
+    Align, Arrow, Block, Content, End, GroupEl, LineEl, Mask, Place, Route, Side, TextStyle,
+    VAlign, View,
 };
 use crate::scene::{Rect, Shape, ShapeKind, TextShape};
 use crate::values::{FillSpec, Length, StrokeSpec};
@@ -39,6 +42,8 @@ pub(crate) struct Look<'e> {
     pub alt: Option<&'e str>,
     pub place: &'e Place,
     pub style: &'e TextStyle,
+    /// The colour of text and lines where the outline is not filled.
+    pub ink: Color,
     /// Whether the outline is filled when the author says nothing. One
     /// that is not gets a line instead, to be seen at all.
     pub filled: bool,
@@ -50,7 +55,7 @@ pub(crate) struct Look<'e> {
 fn sites(geometry: &Geometry) -> [Option<u32>; 4] {
     match geometry {
         // Written by Kheru in the order of a rectangle.
-        Geometry::Custom(_) => [Some(0), Some(3), Some(2), Some(1)],
+        Geometry::Custom(..) => [Some(0), Some(3), Some(2), Some(1)],
         Geometry::Preset(name, _) => SITES
             .binary_search_by(|(n, _)| n.cmp(name))
             .map_or([None; 4], |i| SITES[i].1),
@@ -198,7 +203,7 @@ const SITES: &[(&str, [Option<u32>; 4])] = &[
     ("nonIsoscelesTrapezoid", [Some(3), None, Some(1), None]),
     ("notchedRightArrow", [None, Some(3), None, None]),
     ("parallelogram", [Some(0), None, Some(4), None]),
-    ("pentagon", [None, Some(3), None, Some(1)]),
+    ("pentagon", [Some(0), None, Some(3), None]),
     ("pie", [Some(3), Some(0), Some(1), Some(2)]),
     ("pieWedge", [None, Some(0), Some(1), None]),
     ("plaque", [Some(0), Some(3), Some(2), Some(1)]),
@@ -277,6 +282,31 @@ struct Routed {
     preset: &'static str,
     flip_h: bool,
     flip_v: bool,
+    /// Where the way turns, if not in the middle.
+    bend: Option<i64>,
+    /// Whether the line keeps clear of the elements it joins: it leaves
+    /// and arrives from outside.
+    clear: bool,
+}
+
+/// How far a line that has to turn back reaches beyond its ends, in points.
+const DETOUR: f64 = 24.0;
+
+/// The direction a side looks in.
+fn outward(side: Side) -> (f64, f64) {
+    match side {
+        Side::Top => (0.0, -1.0),
+        Side::Bottom => (0.0, 1.0),
+        Side::Left => (-1.0, 0.0),
+        Side::Right | Side::Auto => (1.0, 0.0),
+    }
+}
+
+/// The side of the slide a side of a turned element looks to.
+fn turned(side: Side, rotate: f64) -> Side {
+    const ROUND: [Side; 4] = [Side::Top, Side::Right, Side::Bottom, Side::Left];
+    let quarters = (rotate / 90.0).round().rem_euclid(4.0) as usize;
+    ROUND[(side_index(side) + quarters) % 4]
 }
 
 fn is_level(side: Side) -> bool {
@@ -288,6 +318,14 @@ fn is_level(side: Side) -> bool {
 fn route(a: Anchor, b: Anchor, way: Route, attached: bool) -> Routed {
     let (dx, dy) = (b.at.x - a.at.x, b.at.y - a.at.y);
     let boxed = Rect::new(a.at.x.min(b.at.x), a.at.y.min(b.at.y), dx.abs(), dy.abs());
+    // A side looks towards a way if it does not look back along it.
+    let looks = |side: Option<Side>, dx: f64, dy: f64| {
+        side.is_none_or(|s| {
+            let (ox, oy) = outward(s);
+            // A straight line may come in at a slant.
+            ox * dx + oy * dy >= -0.01 - 0.5 * dx.hypot(dy)
+        })
+    };
     if way == Route::Straight {
         return Routed {
             frame: boxed,
@@ -299,6 +337,8 @@ fn route(a: Anchor, b: Anchor, way: Route, attached: bool) -> Routed {
             },
             flip_h: dx < 0.0,
             flip_v: dy < 0.0,
+            bend: None,
+            clear: looks(a.side, dx, dy) && looks(b.side, -dx, -dy),
         };
     }
     // A free end leaves along the longer way; the other end arrives as the
@@ -311,46 +351,90 @@ fn route(a: Anchor, b: Anchor, way: Route, attached: bool) -> Routed {
         (_, true) => "bentConnector3",
         (_, false) => "bentConnector2",
     };
+    // The way along the direction the line leaves in.
+    let along = if start_level { dx } else { dy };
+    let sense = |side: Option<Side>| {
+        side.map(|s| {
+            let (ox, oy) = outward(s);
+            ox + oy
+        })
+    };
+    // Two sides that look the same way: the line goes out beyond both of
+    // them and comes back.
+    let same = match (sense(a.side), sense(b.side)) {
+        (Some(s), Some(e)) if start_level == end_level && s == e => Some(s),
+        _ => None,
+    };
+    // The way is then a share of the box, which must not be empty.
+    let length = if same.is_some() {
+        along.abs().max(1.0)
+    } else {
+        along.abs()
+    };
+    let bend = same.map(|s| {
+        let sign = if along < 0.0 { -1.0 } else { 1.0 };
+        // How far beyond the start the turn lies, seen along the box.
+        let turn = if s > 0.0 {
+            along.max(0.0) + DETOUR
+        } else {
+            along.min(0.0) - DETOUR
+        };
+        (turn * sign / length * 100_000.0).round() as i64
+    });
+    let clear = bend.is_some()
+        || if start_level == end_level {
+            let (x, y) = if start_level { (dx, 0.0) } else { (0.0, dy) };
+            looks(a.side, x, y) && looks(b.side, -x, -y)
+        } else {
+            let (x, y) = if start_level { (dx, 0.0) } else { (0.0, dy) };
+            let (u, v) = if end_level { (dx, 0.0) } else { (0.0, dy) };
+            looks(a.side, x, y) && looks(b.side, -u, -v)
+        };
     if start_level {
         Routed {
-            frame: boxed,
+            frame: Rect::new(boxed.x, boxed.y, length, boxed.h),
             rotate: 0.0,
             preset,
             flip_h: dx < 0.0,
             flip_v: dy < 0.0,
+            bend,
+            clear,
         }
     } else {
         // The connector leaves to the right; turned by a quarter it leaves
         // downwards. Its box is then as wide as the way is high.
-        let (cx, cy) = (boxed.x + boxed.w / 2.0, boxed.y + boxed.h / 2.0);
+        let (cx, cy) = (boxed.x + boxed.w / 2.0, boxed.y + length / 2.0);
         Routed {
-            frame: Rect::new(cx - boxed.h / 2.0, cy - boxed.w / 2.0, boxed.h, boxed.w),
+            frame: Rect::new(cx - length / 2.0, cy - boxed.w / 2.0, length, boxed.w),
             rotate: 90.0,
             preset,
             flip_h: dy < 0.0,
             flip_v: dx > 0.0,
+            bend,
+            clear,
         }
     }
 }
 
-/// The middle of a side of a frame that may be turned.
-fn side_point(frame: Rect, rotate: f64, side: Side) -> Point {
+/// A point given as shares of a frame that may be turned.
+fn point_on(frame: Rect, rotate: f64, share: (f64, f64)) -> Point {
     let (cx, cy) = (frame.x + frame.w / 2.0, frame.y + frame.h / 2.0);
-    let (ox, oy) = match side {
-        Side::Top => (0.0, -frame.h / 2.0),
-        Side::Bottom => (0.0, frame.h / 2.0),
-        Side::Left => (-frame.w / 2.0, 0.0),
-        Side::Right | Side::Auto => (frame.w / 2.0, 0.0),
-    };
+    let (ox, oy) = ((share.0 - 0.5) * frame.w, (share.1 - 0.5) * frame.h);
     let (sin, cos) = rotate.to_radians().sin_cos();
     Point::new(cx + ox * cos - oy * sin, cy + ox * sin + oy * cos)
 }
 
+/// The middles of the top, right, bottom and left side.
+const MIDDLES: [(f64, f64); 4] = [(0.5, 0.0), (1.0, 0.5), (0.5, 1.0), (0.0, 0.5)];
+
 /// The sides of a frame, the one that faces a point first and the one
-/// that looks away from it last.
-fn facing(frame: Rect, towards: Point) -> [Side; 4] {
+/// that looks away from it last. The sides turn with the frame.
+fn facing(frame: Rect, rotate: f64, towards: Point) -> [Side; 4] {
     let (cx, cy) = (frame.x + frame.w / 2.0, frame.y + frame.h / 2.0);
     let (dx, dy) = (towards.x - cx, towards.y - cy);
+    // Seen from the element, as if it stood upright.
+    let (sin, cos) = rotate.to_radians().sin_cos();
+    let (dx, dy) = (dx * cos + dy * sin, dy * cos - dx * sin);
     // Measured in halves of the frame, so that a wide box is left at its
     // short sides only by what lies clearly beside it.
     let (rx, ry) = (
@@ -391,6 +475,9 @@ struct Target {
     frame: Rect,
     rotate: f64,
     sites: [Option<u32>; 4],
+    /// Where the top, right, bottom and left point lie, as shares of the
+    /// frame.
+    points: [(f64, f64); 4],
     /// The place among all shapes of the slide, groups included.
     order: usize,
     /// Whether a line can end here at all.
@@ -408,6 +495,13 @@ fn targets(shapes: &[Shape], next: &mut usize, out: &mut Vec<Target>) {
                 frame: shape.frame,
                 rotate: shape.rotate,
                 sites: outline.as_ref().map_or([None; 4], sites),
+                points: match &outline {
+                    // Written in the order of a rectangle: top, left,
+                    // bottom, right.
+                    Some(Geometry::Custom(_, s)) => [s[0], s[3], s[2], s[1]]
+                        .map(|(x, y)| (f64::from(x) / 1.0e5, f64::from(y) / 1.0e5)),
+                    _ => MIDDLES,
+                },
                 order,
                 joins: !matches!(shape.kind, ShapeKind::Line { .. } | ShapeKind::Group(_)),
             });
@@ -420,16 +514,20 @@ fn targets(shapes: &[Shape], next: &mut usize, out: &mut Vec<Target>) {
 
 /// What the second walk over the shapes of a slide writes back.
 struct Joined {
-    path: String,
     routed: Routed,
     ends: [Option<(u32, u32)>; 2],
 }
 
-fn write_back(shapes: &mut [Shape], next: &mut usize, joined: &[Joined], marks: &[(usize, u32)]) {
+fn write_back(
+    shapes: &mut [Shape],
+    next: &mut usize,
+    joined: &BTreeMap<String, Joined>,
+    marks: &BTreeMap<usize, u32>,
+) {
     for shape in shapes {
         let order = *next;
         *next += 1;
-        if let Some((_, mark)) = marks.iter().find(|(o, _)| *o == order) {
+        if let Some(mark) = marks.get(&order) {
             shape.mark = Some(*mark);
         }
         match &mut shape.kind {
@@ -437,15 +535,17 @@ fn write_back(shapes: &mut [Shape], next: &mut usize, joined: &[Joined], marks: 
                 preset,
                 flip_h,
                 flip_v,
+                bend,
                 ends,
                 ..
             } => {
-                if let Some(j) = joined.iter().find(|j| j.path == shape.path) {
+                if let Some(j) = joined.get(&shape.path) {
                     shape.frame = j.routed.frame;
                     shape.rotate = j.routed.rotate;
                     *preset = j.routed.preset;
                     *flip_h = j.routed.flip_h;
                     *flip_v = j.routed.flip_v;
+                    *bend = j.routed.bend;
                     *ends = j.ends;
                 }
             }
@@ -460,31 +560,22 @@ fn write_back(shapes: &mut [Shape], next: &mut usize, joined: &[Joined], marks: 
     }
 }
 
-/// The smallest frame around shapes.
+/// The smallest frame around shapes, as they lie on the slide.
 fn around(shapes: &[Shape]) -> Option<Rect> {
     let mut flat = Vec::new();
     crate::scene::flat(shapes, &mut flat);
-    let first = flat.first()?.frame;
-    let (mut l, mut t, mut r, mut b) = (first.x, first.y, first.right(), first.bottom());
-    for s in &flat[1..] {
-        // A turned connector reaches as far as its frame turned back.
-        let f = if matches!(s.kind, ShapeKind::Line { .. }) && s.rotate != 0.0 {
-            let (cx, cy) = (s.frame.x + s.frame.w / 2.0, s.frame.y + s.frame.h / 2.0);
-            Rect::new(
-                cx - s.frame.h / 2.0,
-                cy - s.frame.w / 2.0,
-                s.frame.h,
-                s.frame.w,
-            )
-        } else {
-            s.frame
-        };
-        l = l.min(f.x);
-        t = t.min(f.y);
-        r = r.max(f.right());
-        b = b.max(f.bottom());
-    }
-    Some(Rect::new(l, t, r - l, b - t))
+    flat.iter()
+        .map(|s| {
+            // A turned frame reaches as far as its corners.
+            let f = s.frame;
+            let (sin, cos) = s.rotate.to_radians().sin_cos();
+            let (sin, cos) = (sin.abs(), cos.abs());
+            let (w, h) = (f.w * cos + f.h * sin, f.w * sin + f.h * cos);
+            let (cx, cy) = (f.x + f.w / 2.0, f.y + f.h / 2.0);
+            (cx - w / 2.0, cy - h / 2.0, cx + w / 2.0, cy + h / 2.0)
+        })
+        .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
+        .map(|(l, t, r, b)| Rect::new(l, t, r - l, b - t))
 }
 
 fn set_part(shapes: &mut [Shape], part: usize) {
@@ -504,8 +595,11 @@ fn geometry_of(items: &[PathItem], origin: Point, size: (f64, f64), frame: Rect)
     );
     let fx = if size.0 > 0.0 { w as f64 / size.0 } else { 0.0 };
     let fy = if size.1 > 0.0 { h as f64 / size.1 } else { 0.0 };
-    let x = |p: Point| ((p.x - origin.x) * fx).round() as i64;
-    let y = |p: Point| ((p.y - origin.y) * fy).round() as i64;
+    // A line without a height lies in the middle of its frame.
+    let dx = if size.0 > 0.0 { 0.0 } else { w as f64 / 2.0 };
+    let dy = if size.1 > 0.0 { 0.0 } else { h as f64 / 2.0 };
+    let x = |p: Point| ((p.x - origin.x) * fx + dx).round() as i64;
+    let y = |p: Point| ((p.y - origin.y) * fy + dy).round() as i64;
     let commands = items
         .iter()
         .map(|item| match *item {
@@ -515,13 +609,20 @@ fn geometry_of(items: &[PathItem], origin: Point, size: (f64, f64), frame: Rect)
             PathItem::Close => PathCommand::Close,
         })
         .collect();
-    Geometry::Custom(vec![Path {
+    let path = Path {
         w,
         h,
         fill: true,
         stroke: true,
         commands,
-    }])
+    };
+    let sites: Sites = if size.0 > 0.0 && size.1 > 0.0 {
+        curve::holds(items, origin, size)
+            .map(|(x, y)| ((x * 1.0e5).round() as u32, (y * 1.0e5).round() as u32))
+    } else {
+        MID_SITES
+    };
+    Geometry::Custom(vec![path], sites)
 }
 
 impl Builder<'_> {
@@ -553,6 +654,7 @@ impl Builder<'_> {
                     Color::scheme(SchemeColor::Bg1)
                 }
             }
+            Fill::None => look.ink,
             _ => dark,
         };
         let blocks: Vec<(&Block, usize)> = look.content.0.iter().zip(0..).collect();
@@ -572,7 +674,7 @@ impl Builder<'_> {
             Some(s) => line_of(s, ink, 1.0),
             // A curve without a fill would not be seen without a line.
             None if !look.filled && matches!(fill, Fill::None) => {
-                Line::solid(dark, Emu::from_pt(1.5))
+                Line::solid(ink, Emu::from_pt(1.5))
             }
             None => Line::none(),
         };
@@ -614,63 +716,40 @@ impl Builder<'_> {
     ) -> Option<(Vec<PathItem>, Point, (f64, f64))> {
         let (items, view) = match block {
             Block::Curve(e) => {
-                let view = match e.view.as_deref() {
-                    None => None,
-                    Some([w, h]) if *w > 0.0 && *h > 0.0 && *w <= 1.0e5 && *h <= 1.0e5 => {
-                        Some((*w, *h))
-                    }
-                    Some(_) => {
-                        if report {
-                            self.error(
-                                &format!("{path}/view"),
-                                "\"view\" is the width and height the outline was drawn in",
-                                Some("for example [24, 24]"),
-                            );
-                        }
-                        return None;
-                    }
-                };
+                let view = e.view.map(|View(w, h)| (w, h));
                 (e.path.build(), view)
             }
             Block::Polygon(e) => {
+                let wrong = match (e.sides, e.points.len()) {
+                    (Some(_), 1..) => {
+                        Some(("", "a polygon has either \"points\" or \"sides\"".into()))
+                    }
+                    (None, 0) => Some(("", "a polygon needs \"points\" or \"sides\"".into())),
+                    (None, 1 | 2) => {
+                        Some(("/points", "a polygon has at least three corners".into()))
+                    }
+                    (None, n) if n > curve::MAX_STEPS => Some((
+                        "/points",
+                        format!("a polygon has at most {} corners", curve::MAX_STEPS),
+                    )),
+                    _ => None,
+                };
+                if let Some((key, message)) = wrong {
+                    if report {
+                        self.error(&format!("{path}{key}"), message, None);
+                    }
+                    return None;
+                }
                 let items = match e.sides {
-                    Some(n) if !(3..=100).contains(&n) => {
-                        if report {
-                            self.error(
-                                &format!("{path}/sides"),
-                                "a polygon has 3 to 100 sides",
-                                None,
-                            );
-                        }
-                        return None;
-                    }
-                    Some(n) => curve::regular_polygon(n, 100.0),
-                    None => {
-                        let sound = e.points.len() <= curve::MAX_STEPS
-                            && e.points
-                                .iter()
-                                .all(|p| p.len() == 2 && p.iter().all(|v| v.abs() <= 1.0e5));
-                        if !sound {
-                            if report {
-                                self.error(
-                                    &format!("{path}/points"),
-                                    format!(
-                                        "the points of a polygon are at most {} pairs [x, y]",
-                                        curve::MAX_STEPS
-                                    ),
-                                    None,
-                                );
-                            }
-                            return None;
-                        }
-                        curve::closed(e.points.iter().map(|p| Point::new(p[0], p[1])))
-                    }
+                    Some(n) => curve::regular_polygon(n.0, 100.0),
+                    None => curve::closed(e.points.iter().map(|p| Point::new(p.0, p.1))),
                 };
                 (items, None)
             }
             _ => return None,
         };
-        let bounds = curve::bounds(&items);
+        // A single spot is not an outline.
+        let bounds = curve::bounds(&items).filter(|(min, max)| max.x > min.x || max.y > min.y);
         let Some((min, max)) = bounds else {
             if report {
                 self.error(
@@ -681,6 +760,26 @@ impl Builder<'_> {
             }
             return None;
         };
+        // Relative steps add up, so the sum is looked at as well; and an
+        // outline that has a view lies in it or near it.
+        let (least, most, says) = match view {
+            Some((w, h)) => (
+                Point::new(-10.0 * w, -10.0 * h),
+                Point::new(11.0 * w, 11.0 * h),
+                "the outline reaches far beyond its \"view\"",
+            ),
+            None => (
+                Point::new(-curve::MAX_NUMBER, -curve::MAX_NUMBER),
+                Point::new(curve::MAX_NUMBER, curve::MAX_NUMBER),
+                "the outline reaches too far",
+            ),
+        };
+        if !(min.x >= least.x && min.y >= least.y && max.x <= most.x && max.y <= most.y) {
+            if report {
+                self.error(path, says, None);
+            }
+            return None;
+        }
         Some(match view {
             Some(size) => (items, Point::ZERO, size),
             None => (items, min, (max.x - min.x, max.y - min.y)),
@@ -719,19 +818,37 @@ impl Builder<'_> {
         &mut self,
         block: &Block,
         frame: Option<Rect>,
+        ink: Color,
         path: &str,
     ) -> Option<Shape> {
         let (items, origin, size) = self.pieces(block, path, true)?;
+        self.outline_pieces = self.outline_pieces.saturating_add(items.len());
+        if self.outline_pieces > self.limits.max_outline_pieces {
+            self.stop(
+                path,
+                format!(
+                    "all curves and polygons together have more than {} pieces",
+                    self.limits.max_outline_pieces
+                ),
+            );
+            return None;
+        }
         let frame = match frame {
             None => Rect::new(origin.x, origin.y, size.0, size.1),
             Some(room) => {
                 // As large as asked for, but not larger than the room, and
                 // in the middle of it.
-                if block.place().is_some_and(Place::is_explicit) {
+                let place = block.place();
+                // A place on the grid is filled as far as the proportions
+                // allow.
+                let grid = place
+                    .is_some_and(|p| p.area.is_some() && p.width.is_none() && p.height.is_none());
+                if place.is_some_and(Place::is_explicit) && !grid {
                     room
                 } else {
                     let (w, h) = self.drawing_size(block, path);
-                    let fit = [room.w / w.max(1.0e-9), room.h / h.max(1.0e-9), 1.0]
+                    let most = if grid { f64::INFINITY } else { 1.0 };
+                    let fit = [room.w / w.max(1.0e-9), room.h / h.max(1.0e-9), most]
                         .into_iter()
                         .fold(f64::INFINITY, f64::min);
                     let (w, h) = (w * fit, h * fit);
@@ -758,6 +875,7 @@ impl Builder<'_> {
                     alt: e.alt.as_deref(),
                     place: &e.place,
                     style: &e.style,
+                    ink,
                     filled: false,
                 },
                 geometry,
@@ -776,6 +894,7 @@ impl Builder<'_> {
                     alt: e.alt.as_deref(),
                     place: &e.place,
                     style: &e.style,
+                    ink,
                     filled: true,
                 },
                 geometry,
@@ -784,12 +903,34 @@ impl Builder<'_> {
             ),
             _ => return None,
         };
-        if frame.right() < 0.0
-            || frame.bottom() < 0.0
-            || frame.x > self.design.size.width
-            || frame.y > self.design.size.height
-        {
-            self.warn(path, "the element lies outside the slide", None);
+        // Where the outline itself lies: with a view it may reach beyond
+        // its frame, which is all the other checks see.
+        if let Some((min, max)) = curve::bounds(&items) {
+            let on = |p: Point| {
+                let share = |v: f64, from: f64, size: f64| {
+                    if size > 0.0 { (v - from) / size } else { 0.5 }
+                };
+                Point::new(
+                    frame.x + share(p.x, origin.x, size.0) * frame.w,
+                    frame.y + share(p.y, origin.y, size.1) * frame.h,
+                )
+            };
+            let (min, max) = (on(min), on(max));
+            let (sw, sh) = (self.design.size.width, self.design.size.height);
+            if max.x < 0.0 || max.y < 0.0 || min.x > sw || min.y > sh {
+                self.warn(path, "the element lies outside the slide", None);
+            } else if shape.rotate == 0.0
+                && (min.x < frame.x.min(0.0) - 0.5
+                    || min.y < frame.y.min(0.0) - 0.5
+                    || max.x > frame.right().max(sw) + 0.5
+                    || max.y > frame.bottom().max(sh) + 0.5)
+            {
+                self.warn(
+                    path,
+                    "the outline reaches beyond its \"view\" and beyond the slide",
+                    None,
+                );
+            }
         }
         Some(shape)
     }
@@ -895,6 +1036,8 @@ impl Builder<'_> {
                     preset: "line",
                     flip_h: false,
                     flip_v: false,
+                    bend: None,
+                    clear: true,
                 }
             }
         };
@@ -906,6 +1049,7 @@ impl Builder<'_> {
                 preset: routed.preset,
                 flip_h: routed.flip_h,
                 flip_v: routed.flip_v,
+                bend: routed.bend,
                 ends: [None, None],
             },
         );
@@ -923,27 +1067,44 @@ impl Builder<'_> {
     }
 
     /// Lets the lines that name elements find them, now that every shape
-    /// of the slide has its place.
-    pub(crate) fn attach(&mut self, shapes: &mut [Shape]) {
+    /// of the slide has its place. `composed` are the names of elements
+    /// made of several shapes.
+    pub(crate) fn attach(&mut self, shapes: &mut [Shape], composed: &[String]) {
         let pending = std::mem::take(&mut self.pending);
-        if pending.is_empty() {
+        if pending.is_empty() || self.spent() {
             return;
         }
         let mut known = Vec::new();
         targets(shapes, &mut 0, &mut known);
+        let mut by_name: BTreeMap<&str, Vec<&Target>> = BTreeMap::new();
+        for t in &known {
+            by_name.entry(&t.name).or_default().push(t);
+        }
         let (sw, sh) = (self.design.size.width, self.design.size.height);
-        let mut joined = Vec::new();
-        let mut marks: Vec<(usize, u32)> = Vec::new();
+        let mut joined = BTreeMap::new();
+        let mut marks: BTreeMap<usize, u32> = BTreeMap::new();
+        // What was said about a name once is not said again.
+        let mut told: BTreeSet<&str> = BTreeSet::new();
         for line in &pending {
+            if self.spent() {
+                return;
+            }
             // Where each end is, roughly: the middle of its element.
             let mut found: [Option<&Target>; 2] = [None, None];
             let mut sound = true;
             for (i, (end, key)) in [(&line.from, "from"), (&line.to, "to")].iter().enumerate() {
                 let End::Shape(name, _) = end else { continue };
                 let at = format!("{}/{key}", line.path);
-                let mut same = known.iter().filter(|t| t.name == *name);
-                match same.next() {
-                    Some(t) if !t.joins => {
+                let same = by_name.get(name.as_str()).map_or(&[][..], Vec::as_slice);
+                let Some(t) = same.iter().find(|t| t.joins) else {
+                    if same.is_empty() {
+                        let hint = self.name_hint(name, &by_name);
+                        self.error(
+                            &at,
+                            format!("no element of the slide is named \"{name}\""),
+                            Some(&hint),
+                        );
+                    } else {
                         self.error(
                             &at,
                             format!(
@@ -951,42 +1112,37 @@ impl Builder<'_> {
                             ),
                             None,
                         );
-                        sound = false;
                     }
-                    Some(t) => {
-                        if same.next().is_some() {
-                            self.warn(
-                                &at,
-                                format!("several elements are named \"{name}\"; the line goes to the first"),
-                                Some("give every element a name of its own"),
-                            );
-                        }
-                        found[i] = Some(t);
-                    }
-                    None => {
-                        let hint =
-                            crate::decode::closest(name, known.iter().map(|t| t.name.as_str()))
-                                .map(|c| format!("did you mean \"{c}\"?"))
-                                .unwrap_or_else(|| {
-                                    "give the element a \"name\" and use it here".to_owned()
-                                });
-                        self.error(
-                            &at,
-                            format!("no element of the slide is named \"{name}\""),
-                            Some(&hint),
-                        );
-                        sound = false;
-                    }
+                    sound = false;
+                    continue;
+                };
+                found[i] = Some(t);
+                if same.len() > 1 && told.insert(name) {
+                    self.warn(
+                        &at,
+                        format!("several elements are named \"{name}\"; the line goes to the first it can be attached to"),
+                        Some("give every element a name of its own"),
+                    );
+                } else if composed.contains(name) && told.insert(name) {
+                    self.warn(
+                        &at,
+                        format!("\"{name}\" is made of several shapes; the line goes to the first of them"),
+                        Some("place the parts as shapes of their own to join them by lines"),
+                    );
                 }
             }
             if !sound {
                 continue;
             }
+            if let [Some(a), Some(b)] = found
+                && a.order == b.order
+            {
+                self.error(&line.path, "a line joins two different elements", None);
+                continue;
+            }
             let middle = |end: &End, t: Option<&Target>| match (end, t) {
                 (End::At(x, y), _) => Point::new(x.resolve(sw), y.resolve(sh)),
-                (_, Some(t)) => {
-                    Point::new(t.frame.x + t.frame.w / 2.0, t.frame.y + t.frame.h / 2.0)
-                }
+                (_, Some(t)) => point_on(t.frame, 0.0, (0.5, 0.5)),
                 _ => Point::ZERO,
             };
             let rough = [middle(&line.from, found[0]), middle(&line.to, found[1])];
@@ -996,61 +1152,71 @@ impl Builder<'_> {
             }; 2];
             let mut ends = [None, None];
             for (i, end) in [&line.from, &line.to].into_iter().enumerate() {
-                anchors[i] = match (end, found[i]) {
-                    (End::Shape(_, side), Some(t)) => {
-                        // Left to itself the line takes the side that
-                        // faces the other end, or the next best one that
-                        // has a point to hold on to.
-                        let side = match side {
-                            Side::Auto => {
-                                let order = facing(t.frame, rough[1 - i]);
-                                order
-                                    .into_iter()
-                                    .find(|s| t.sites[side_index(*s)].is_some())
-                                    .unwrap_or(order[0])
-                            }
-                            s => *s,
-                        };
-                        match t.sites[side_index(side)] {
-                            Some(number) => {
-                                let mark = match marks.iter().find(|(o, _)| *o == t.order) {
-                                    Some((_, m)) => *m,
-                                    None => {
-                                        let m = marks.len() as u32 + 1;
-                                        marks.push((t.order, m));
-                                        m
-                                    }
-                                };
-                                ends[i] = Some((mark, number));
-                            }
-                            None => self.warn(
-                                &line.path,
-                                format!(
-                                    "the line ends at \"{}\" but is not attached to it: this kind of element has no point to hold on to in the middle of that side",
-                                    t.name
-                                ),
-                                Some("the line does not follow when the element is moved in PowerPoint"),
-                            ),
-                        }
-                        Anchor {
-                            at: side_point(t.frame, t.rotate, side),
-                            side: Some(side),
-                        }
+                let (End::Shape(_, side), Some(t)) = (end, found[i]) else {
+                    anchors[i].at = rough[i];
+                    continue;
+                };
+                // Left to itself the line takes the side that faces the
+                // other end, or the next best one that has a point to hold
+                // on to.
+                let side = match side {
+                    Side::Auto => {
+                        let order = facing(t.frame, t.rotate, rough[1 - i]);
+                        order
+                            .into_iter()
+                            .find(|s| t.sites[side_index(*s)].is_some())
+                            .unwrap_or(order[0])
                     }
-                    _ => Anchor {
-                        at: rough[i],
-                        side: None,
-                    },
+                    s => *s,
+                };
+                let index = side_index(side);
+                if let Some(number) = t.sites[index] {
+                    let next = marks.len() as u32 + 1;
+                    let mark = *marks.entry(t.order).or_insert(next);
+                    ends[i] = Some((mark, number));
+                } else {
+                    self.warn(
+                        &line.path,
+                        format!(
+                            "the line ends at \"{}\" but is not attached to it: this kind of element has no point to hold on to in the middle of that side",
+                            t.name
+                        ),
+                        Some("the line does not follow when the element is moved in PowerPoint"),
+                    );
+                }
+                anchors[i] = Anchor {
+                    at: point_on(t.frame, t.rotate, t.points[index]),
+                    side: Some(turned(side, t.rotate)),
                 };
             }
             let attached = ends.iter().any(Option::is_some);
-            joined.push(Joined {
-                path: line.path.clone(),
-                routed: route(anchors[0], anchors[1], line.route, attached),
-                ends,
-            });
+            let routed = route(anchors[0], anchors[1], line.route, attached);
+            if !routed.clear {
+                self.warn(
+                    &line.path,
+                    "the line runs through an element it joins: it leaves or arrives at a side that looks away",
+                    Some("name other sides, or leave the sides to Kheru"),
+                );
+            }
+            joined.insert(line.path.clone(), Joined { routed, ends });
         }
         write_back(shapes, &mut 0, &joined, &marks);
+    }
+
+    /// What may have been meant by a name that no element has. Only looked
+    /// for while there is room to say it, and among not too many names.
+    fn name_hint(&self, name: &str, known: &BTreeMap<&str, Vec<&Target>>) -> String {
+        const MOST: usize = 200;
+        let near = (self.errors.len() < crate::decode::MAX_PROBLEMS && name.len() <= 60)
+            .then(|| {
+                let short = known.keys().copied().filter(|n| n.len() <= 60);
+                crate::decode::closest(name, short.take(MOST))
+            })
+            .flatten();
+        near.map_or_else(
+            || "give the element a \"name\" and use it here".to_owned(),
+            |c| format!("did you mean \"{c}\"?"),
+        )
     }
 }
 
@@ -1135,19 +1301,19 @@ mod tests {
     fn the_side_that_faces_a_point_is_found() {
         let f = Rect::new(100.0, 100.0, 200.0, 50.0);
         assert_eq!(
-            facing(f, Point::new(500.0, 130.0)),
+            facing(f, 0.0, Point::new(500.0, 130.0)),
             [Side::Right, Side::Bottom, Side::Top, Side::Left]
         );
-        assert_eq!(facing(f, Point::new(0.0, 130.0))[0], Side::Left);
+        assert_eq!(facing(f, 0.0, Point::new(0.0, 130.0))[0], Side::Left);
         assert_eq!(
-            facing(f, Point::new(220.0, 400.0)),
+            facing(f, 0.0, Point::new(220.0, 400.0)),
             [Side::Bottom, Side::Right, Side::Left, Side::Top]
         );
-        assert_eq!(facing(f, Point::new(180.0, 0.0))[0], Side::Top);
-        let p = side_point(f, 0.0, Side::Bottom);
+        assert_eq!(facing(f, 0.0, Point::new(180.0, 0.0))[0], Side::Top);
+        let p = point_on(f, 0.0, MIDDLES[2]);
         assert_eq!((p.x, p.y), (200.0, 150.0));
         // Turned by a quarter, the bottom points to the left.
-        let p = side_point(f, 90.0, Side::Bottom);
+        let p = point_on(f, 90.0, MIDDLES[2]);
         assert_eq!((p.x.round(), p.y.round()), (175.0, 125.0));
     }
 

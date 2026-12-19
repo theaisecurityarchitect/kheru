@@ -297,9 +297,22 @@ pub struct Path {
 pub enum Geometry {
     /// A preset shape with optional adjustments by name, such as `adj`.
     Preset(&'static str, Vec<(&'static str, i64)>),
-    /// Own paths.
-    Custom(Vec<Path>),
+    /// Own paths, and where lines can be attached.
+    Custom(Vec<Path>, Sites),
 }
+
+/// The four points of an own outline that lines can be attached to, at
+/// the top, the left, the bottom and the right, each as hundred-thousandths
+/// of the width and of the height of the shape.
+pub type Sites = [(u32, u32); 4];
+
+/// The middles of the four sides.
+pub const MID_SITES: Sites = [
+    (50_000, 0),
+    (0, 50_000),
+    (50_000, 100_000),
+    (100_000, 50_000),
+];
 
 impl Geometry {
     /// A rectangle.
@@ -322,26 +335,40 @@ impl Geometry {
                 w.end();
                 w.end();
             }
-            Self::Custom(paths) => {
+            Self::Custom(paths, sites) => {
                 let c = |v: i64| v.clamp(-Emu::MAX, Emu::MAX);
                 let pt = |w: &mut XmlWriter, x: i64, y: i64| {
                     w.start("a:pt").attr("x", c(x)).attr("y", c(y)).end();
                 };
                 w.start("a:custGeom");
                 w.start("a:avLst").end();
-                w.start("a:gdLst").end();
+                // Lines can be attached at four points, in the order of a
+                // rectangle: top, left, bottom, right. Each is a share of
+                // the width and the height, so that it stays on the
+                // outline when the shape is resized.
+                w.start("a:gdLst");
+                for (i, (x, y)) in sites.iter().enumerate() {
+                    w.start("a:gd")
+                        .attr("name", format_args!("sx{i}"))
+                        .attr("fmla", format_args!("*/ w {} 100000", (*x).min(100_000)))
+                        .end();
+                    w.start("a:gd")
+                        .attr("name", format_args!("sy{i}"))
+                        .attr("fmla", format_args!("*/ h {} 100000", (*y).min(100_000)))
+                        .end();
+                }
+                w.end();
                 w.start("a:ahLst").end();
-                // Lines can be attached to the middle of each side, in
-                // the order of a rectangle: top, left, bottom, right.
                 w.start("a:cxnLst");
-                for (ang, x, y) in [
-                    (16_200_000, "hc", "t"),
-                    (10_800_000, "l", "vc"),
-                    (5_400_000, "hc", "b"),
-                    (0, "r", "vc"),
-                ] {
+                for (i, ang) in [16_200_000, 10_800_000, 5_400_000, 0]
+                    .into_iter()
+                    .enumerate()
+                {
                     w.start("a:cxn").attr("ang", ang);
-                    w.start("a:pos").attr("x", x).attr("y", y).end();
+                    w.start("a:pos")
+                        .attr("x", format_args!("sx{i}"))
+                        .attr("y", format_args!("sy{i}"))
+                        .end();
                     w.end();
                 }
                 w.end();

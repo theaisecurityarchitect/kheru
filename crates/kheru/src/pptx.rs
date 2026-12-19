@@ -447,6 +447,8 @@ struct Writer<'a> {
     /// On the slide being written: the mark of a shape that lines are
     /// attached to, and the number the shape has in the file.
     marks: Vec<(u32, u32)>,
+    /// How deep in groups the shape being written lies.
+    in_group: usize,
 }
 
 impl Writer<'_> {
@@ -641,7 +643,12 @@ impl Writer<'_> {
         w.start("p:nvGraphicFramePr");
         self.c_nv_pr(w, shape, id, part);
         w.start("p:cNvGraphicFramePr");
-        w.start("a:graphicFrameLocks").attr("noGrp", 1).end();
+        w.start("a:graphicFrameLocks");
+        // What lies in a group cannot say that it must not be grouped.
+        if self.in_group == 0 {
+            w.attr("noGrp", 1);
+        }
+        w.end();
         w.end();
         w.start("p:nvPr");
         if let Some(ph) = ph {
@@ -732,6 +739,7 @@ impl Writer<'_> {
                 preset,
                 flip_h,
                 flip_v,
+                bend,
                 ends,
             } => {
                 w.start("p:cxnSp");
@@ -755,7 +763,10 @@ impl Writer<'_> {
                         flip_v: *flip_v,
                         ..transform(shape.frame, shape.rotate)
                     }),
-                    geometry: Some(Geometry::Preset(preset, Vec::new())),
+                    geometry: Some(Geometry::Preset(
+                        preset,
+                        bend.map(|b| ("adj1", b)).into_iter().collect(),
+                    )),
                     fill: None,
                     line: Some(line.clone()),
                     effects: None,
@@ -804,7 +815,10 @@ impl Writer<'_> {
             }
             w.end();
             w.end();
-            self.shapes(w, inner, next, part)?;
+            self.in_group += 1;
+            let done = self.shapes(w, inner, next, part);
+            self.in_group -= 1;
+            done?;
             w.end();
         }
         Ok(())
@@ -1542,6 +1556,7 @@ pub fn write(scene: &Scene, package: Option<Package>) -> Result<Vec<u8>, Error> 
         fresh: true,
         authors: Authors::default(),
         marks: Vec::new(),
+        in_group: 0,
     };
     let has_notes = scene.slides.iter().any(|s| s.notes.is_some());
     wr.pkg.relate(ROOT, ns::rel::OFFICE_DOCUMENT, PRESENTATION);
@@ -2108,6 +2123,7 @@ fn write_into(
         fresh: false,
         authors,
         marks: Vec::new(),
+        in_group: 0,
     };
 
     let p = pres

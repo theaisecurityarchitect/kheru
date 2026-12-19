@@ -92,6 +92,8 @@ pub struct Limits {
     pub max_time: Option<std::time::Duration>,
     /// The most series of a chart.
     pub max_chart_series: usize,
+    /// The most pieces of all outlines (curves and polygons) together.
+    pub max_outline_pieces: usize,
     /// The most comments and answers of a presentation.
     pub max_comments: usize,
     /// The limits of the file that is written or read.
@@ -123,6 +125,7 @@ impl Default for Limits {
             max_chart_label_chars: 255,
             max_time: Some(std::time::Duration::from_secs(60)),
             max_chart_series: 60,
+            max_outline_pieces: 200_000,
             max_comments: 2000,
             package: kheru_ooxml::Limits::default(),
             data: fill::FillLimits {

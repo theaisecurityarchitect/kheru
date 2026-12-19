@@ -166,7 +166,7 @@ one paragraph made of pieces.
 | `picture` | See [Pictures](#pictures). |
 | `table` | See [Tables](#tables). |
 | `chart` | See [Charts](#charts). |
-| `shape` | A shape, optionally with text: `shape`, `content`, `fill`, `stroke`, `radius`, `shadow`, `alt`. Shapes: `rect`, `rounded`, `ellipse`, `triangle`, `diamond`, `arrow_right`, `arrow_left`, `arrow_up`, `arrow_down`, `chevron`, `pentagon`, `star`, `hexagon`, `cloud`, `callout`, `heart`, `plus`, `pill`, or a preset name of DrawingML such as `flowChartDecision`. |
+| `shape` | A shape, optionally with text: `shape`, `content`, `fill`, `stroke`, `radius`, `shadow`, `alt`. Shapes: `rect`, `rounded`, `ellipse`, `triangle`, `diamond`, `arrow_right`, `arrow_left`, `arrow_up`, `arrow_down`, `chevron`, `pentagon`, `tag` (a pentagon that points to the right), `star`, `hexagon`, `cloud`, `callout`, `heart`, `plus`, `pill`, or a preset name of DrawingML such as `flowChartDecision`. |
 | `line` | A line or arrow: `from` and `to`, each a point `[x, y]` or the name of an element; `route`, `stroke`, `start` and `end` (`arrow`, `triangle`, `circle`, `diamond`), `alt`. See [Drawings](#drawings). |
 | `curve` | An outline of your own: `path`, `view`, and what a shape has. See [Drawings](#drawings). |
 | `polygon` | A closed outline with straight sides: `points` or `sides`, and what a shape has. See [Drawings](#drawings). |
@@ -229,12 +229,17 @@ reported as warnings.
 attached to it: when the element is moved in PowerPoint, the line follows.
 It may stand before the element in the JSON, and reach into a group.
 
-- The line ends in the middle of a side. Left alone it takes the side
-  that faces its other end; `{"shape": "Order", "side": "bottom"}` names
-  the side (`top`, `right`, `bottom`, `left`).
+- The line ends in the middle of a side; at a curve or polygon where the
+  outline is met on the way out from the middle. Left alone it takes the
+  side that faces its other end; `{"shape": "Order", "side": "bottom"}`
+  names the side (`top`, `right`, `bottom`, `left`). The sides of an
+  element turn with it.
 - `route` is `straight`, `elbow` (with right angles) or `curved`. A line
   leaves a left or right side level and a top or bottom side upright, so
-  sides that face each other give the calmest way.
+  sides that face each other give the calmest way. Between two sides that
+  look the same way, such as top to top, it goes out and comes back. One
+  that would have to run through an element it joins is drawn so, with a
+  warning. A line from an element to itself is an error.
 - Lines hold on to text boxes, pictures, curves, polygons and shapes. Not
   every shape has a point to hold on to in the middle of every side: a
   rectangle, a diamond or an ellipse has four, an arrow only at its tip
@@ -245,8 +250,9 @@ It may stand before the element in the JSON, and reach into a group.
   (`tools/connection-points.sh`).
 - A line is decoration for a screen reader unless `alt` says what it
   means, as an arrow between two steps does.
-- More than one element of a name: the line goes to the first, with a
-  warning. A name that no element has is an error.
+- More than one element of a name: the line goes to the first it can be
+  attached to, with a warning. The name of an element made of several
+  shapes, such as cards, stands for the first of them, also with a warning. A name that no element has is an error.
 
 **Outlines of your own.** A `curve` takes a `path`: a string in the
 notation of SVG paths (`M`, `L`, `H`, `V`, `C`, `S`, `Q`, `T`, `A`, `Z`, in
@@ -265,12 +271,15 @@ counts from where the last step ended. A `polygon` takes its corners as
   and height of the area it was drawn in, such as `[24, 24]` for an icon;
   without it the outline is as large as its points reach. With only
   `width` or only `height` it keeps its proportions; with both it is
-  stretched. Among the content of a body it stands in the column like
+  stretched. On the grid (`area`) it is made as large as its proportions
+  allow. Among the content of a body it stands in the column like
   any other element.
 - `fill`, `stroke`, `shadow`, `content`, `alt`, `rotate` and `name` work
   as for a shape. A curve without `fill` is a line of 1.5 points; a
   polygon is filled like a shape.
-- An outline has up to 5000 steps, and numbers up to 100 000.
+- An outline has up to 5000 pieces (an arc counts as up to four) and
+  numbers up to 100 000, all outlines together up to 200 000 pieces. One
+  that leads far beyond its `view` is an error.
 
 **Groups.** A `group` holds `elements`, each with its own place on the
 slide; its size is what they take together. PowerPoint moves and sizes

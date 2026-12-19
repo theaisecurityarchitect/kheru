@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use crate::decode::{Cx, Decode, Defs};
 
 /// Numbers in an outline beyond this are refused.
-const MAX_NUMBER: f64 = 1.0e5;
+pub const MAX_NUMBER: f64 = 1.0e5;
 
 /// The most steps an outline has.
 pub const MAX_STEPS: usize = 5000;
@@ -278,15 +278,11 @@ impl Decode for CurvePath {
     fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
         match v {
             Value::Array(a) if a.len() > MAX_STEPS => {
-                cx.error(format!("an outline has at most {MAX_STEPS} steps"), None);
+                cx.error(too_many(), None);
                 None
             }
             Value::Array(_) => Vec::<Step>::decode(v, cx).map(Self::Steps),
             Value::String(s) => match parse_svg_path(s) {
-                Ok(items) if items.len() > MAX_STEPS * 4 => {
-                    cx.error(format!("an outline has at most {MAX_STEPS} steps"), None);
-                    None
-                }
                 Ok(items) => Some(Self::Fixed(items)),
                 Err(e) => {
                     cx.error(e, None);
@@ -304,7 +300,7 @@ impl Decode for CurvePath {
         json!({
             "description": "The outline: an array of steps, or a string in the notation of SVG paths.",
             "anyOf": [
-                { "type": "array", "items": Step::schema(defs) },
+                { "type": "array", "items": Step::schema(defs), "maxItems": MAX_STEPS },
                 { "type": "string" }
             ]
         })
@@ -424,6 +420,91 @@ impl Pen {
         }
         self.move_to(self.start);
     }
+}
+
+fn too_many() -> String {
+    format!("an outline has at most {MAX_STEPS} pieces; an arc counts as up to four")
+}
+
+/// Where the two lines through the middle of an area meet an outline at
+/// their far ends: the points at the top, the left, the bottom and the
+/// right that a line can hold on to, each as shares of the width and the
+/// height of the area. Where the outline is not met, the middle of that
+/// side of the area stands in.
+pub fn holds(items: &[PathItem], origin: Point, size: (f64, f64)) -> [(f64, f64); 4] {
+    let mids = [(0.5, 0.0), (0.0, 0.5), (0.5, 1.0), (1.0, 0.5)];
+    if !(size.0 > 0.0 && size.1 > 0.0) {
+        return mids;
+    }
+    let c = Point::new(origin.x + size.0 / 2.0, origin.y + size.1 / 2.0);
+    // The least and the most along each of the two lines.
+    let mut upright: Option<(f64, f64)> = None;
+    let mut level: Option<(f64, f64)> = None;
+    let widen = |range: &mut Option<(f64, f64)>, v: f64| {
+        *range = Some(range.map_or((v, v), |(lo, hi)| (lo.min(v), hi.max(v))));
+    };
+    let mut cross = |p: Point, q: Point| {
+        if (p.x - c.x) * (q.x - c.x) <= 0.0 {
+            if p.x == q.x {
+                widen(&mut upright, p.y);
+                widen(&mut upright, q.y);
+            } else {
+                widen(&mut upright, p.y + (c.x - p.x) / (q.x - p.x) * (q.y - p.y));
+            }
+        }
+        if (p.y - c.y) * (q.y - c.y) <= 0.0 {
+            if p.y == q.y {
+                widen(&mut level, p.x);
+                widen(&mut level, q.x);
+            } else {
+                widen(&mut level, p.x + (c.y - p.y) / (q.y - p.y) * (q.x - p.x));
+            }
+        }
+    };
+    let (mut start, mut last) = (Point::ZERO, Point::ZERO);
+    for item in items {
+        match *item {
+            PathItem::Move(p) => {
+                start = p;
+                last = p;
+            }
+            PathItem::Line(p) => {
+                cross(last, p);
+                last = p;
+            }
+            PathItem::Cubic(a, b, end) => {
+                // Followed in short straight pieces.
+                const PIECES: u32 = 16;
+                let mut from = last;
+                for i in 1..=PIECES {
+                    let t = f64::from(i) / f64::from(PIECES);
+                    let u = 1.0 - t;
+                    let to = scaled(last, u * u * u)
+                        + scaled(a, 3.0 * u * u * t)
+                        + scaled(b, 3.0 * u * t * t)
+                        + scaled(end, t * t * t);
+                    cross(from, to);
+                    from = to;
+                }
+                last = end;
+            }
+            PathItem::Close => {
+                cross(last, start);
+                last = start;
+            }
+        }
+    }
+    let share = |v: f64, from: f64, size: f64| ((v - from) / size).clamp(0.0, 1.0);
+    let mut out = mids;
+    if let Some((lo, hi)) = upright {
+        out[0].1 = share(lo, origin.y, size.1);
+        out[2].1 = share(hi, origin.y, size.1);
+    }
+    if let Some((lo, hi)) = level {
+        out[1].0 = share(lo, origin.x, size.0);
+        out[3].0 = share(hi, origin.x, size.0);
+    }
+    out
 }
 
 /// The corners of the smallest box around an outline.
@@ -679,6 +760,10 @@ pub fn parse_svg_path(text: &str) -> Result<Vec<PathItem>, String> {
                 }
             }
             previous = kind;
+            // Stopped here, a long text costs no more than it may.
+            if pen.items.len() > MAX_STEPS {
+                return Err(too_many());
+            }
             if !s.more() {
                 break;
             }

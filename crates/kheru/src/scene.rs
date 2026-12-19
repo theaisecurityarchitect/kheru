@@ -242,6 +242,9 @@ pub enum ShapeKind {
         flip_h: bool,
         /// Runs from the bottom to the top.
         flip_v: bool,
+        /// Where a line with corners or a curve turns, in
+        /// hundred-thousandths of its way, when that is not the middle.
+        bend: Option<i64>,
         /// The shapes the start and the end are attached to: the mark of
         /// the shape and the number of its connection point.
         ends: [Option<(u32, u32)>; 2],

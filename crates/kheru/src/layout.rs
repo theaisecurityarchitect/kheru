@@ -76,6 +76,11 @@ pub struct Builder<'a> {
     pub(crate) paragraphs: usize,
     pub(crate) run_count: usize,
     pub(crate) chart_points: usize,
+    /// The pieces of all outlines so far.
+    pub(crate) outline_pieces: usize,
+    /// On the slide being laid out: the names that stand for an element of
+    /// several shapes, of which only the first carries the name.
+    pub(crate) composed: Vec<String>,
     /// Problems that found no room in the lists.
     dropped: usize,
     /// Set when a limit over the whole presentation is reached: the work
@@ -158,7 +163,7 @@ fn preset_of(word: &str) -> Option<&'static str> {
         "arrow_up" => "upArrow",
         "arrow_down" => "downArrow",
         "chevron" => "chevron",
-        "pentagon" => "homePlate",
+        "tag" | "arrow_pentagon" => "homePlate",
         "star" => "star5",
         "hexagon" => "hexagon",
         "cloud" => "cloud",
@@ -293,6 +298,8 @@ impl<'a> Builder<'a> {
             paragraphs: 0,
             run_count: 0,
             chart_points: 0,
+            outline_pieces: 0,
+            composed: Vec::new(),
             dropped: 0,
             stopped: false,
             deadline: None,
@@ -377,11 +384,12 @@ impl<'a> Builder<'a> {
         let (errors, warnings, dropped) = (self.errors.len(), self.warnings.len(), self.dropped);
         let tried = self.tried.len();
         let pending = self.pending.len();
-        let (elements, paragraphs, runs, points) = (
+        let (elements, paragraphs, runs, points, pieces) = (
             self.elements,
             self.paragraphs,
             self.run_count,
             self.chart_points,
+            self.outline_pieces,
         );
         let out = run(self);
         self.pending.truncate(pending);
@@ -400,6 +408,7 @@ impl<'a> Builder<'a> {
             self.paragraphs = paragraphs;
             self.run_count = runs;
             self.chart_points = points;
+            self.outline_pieces = pieces;
         }
         out
     }
@@ -1246,7 +1255,7 @@ impl<'a> Builder<'a> {
         shape
     }
 
-    fn shape_el(&mut self, e: &ShapeEl, frame: Rect, path: &str) -> Shape {
+    fn shape_el(&mut self, e: &ShapeEl, frame: Rect, ink: Color, path: &str) -> Shape {
         let preset = preset_of(&e.shape).unwrap_or_else(|| {
             let hint = crate::decode::closest(
                 &e.shape,
@@ -1282,6 +1291,7 @@ impl<'a> Builder<'a> {
                 alt: e.alt.as_deref(),
                 place: &e.place,
                 style: &e.style,
+                ink,
                 filled: true,
             },
             geometry,
@@ -1473,13 +1483,13 @@ impl<'a> Builder<'a> {
                 out.push(s);
             }
             Block::Shape(e) => {
-                let s = self.shape_el(e, frame, path);
+                let s = self.shape_el(e, frame, ink, path);
                 out.push(s);
             }
             Block::Line(e) => out.extend(self.line_el(e, ink, path)),
             Block::Curve(_) | Block::Polygon(_) => {
                 let room = (!block.places_itself()).then_some(frame);
-                out.extend(self.drawing(block, room, path));
+                out.extend(self.drawing(block, room, ink, path));
             }
             Block::Group(e) => self.group_el(e, ink, path, out),
             Block::Picture(e) => self.picture(e, frame, path, ph, out),
@@ -1594,6 +1604,10 @@ impl<'a> Builder<'a> {
                 // it is; a name stands for one shape.
                 shape.named = named || (i == 0 && shape.named);
             }
+        }
+        if place.name.is_some() && out.len() - before > 1 && out[before].named {
+            let name = out[before].name.clone();
+            self.composed.push(name);
         }
     }
 
@@ -2729,8 +2743,26 @@ impl<'a> Builder<'a> {
             );
         }
 
+        // Counted before the lines look for their elements, so that the
+        // search stays small.
+        let mut all = Vec::new();
+        crate::scene::flat(&shapes, &mut all);
+        let count = all.len();
+        let composed = std::mem::take(&mut self.composed);
+        if count > self.limits.max_shapes_per_slide {
+            self.pending.clear();
+            self.error(
+                &path,
+                format!(
+                    "the slide has {} shapes; {} is the most",
+                    count, self.limits.max_shapes_per_slide
+                ),
+                Some("spread the content over several slides"),
+            );
+            shapes.truncate(self.limits.max_shapes_per_slide);
+        }
         // Lines that name elements find them now.
-        self.attach(&mut shapes);
+        self.attach(&mut shapes, &composed);
 
         // Shortcuts of the slide are laid out as if they stood in "content".
         // Problems and shapes are told by the name the author used.
@@ -2792,21 +2824,6 @@ impl<'a> Builder<'a> {
                 .clone()
                 .and_then(|t| self.transition(&t, "/transition")),
         };
-
-        let mut all = Vec::new();
-        crate::scene::flat(&shapes, &mut all);
-        let count = all.len();
-        if count > self.limits.max_shapes_per_slide {
-            self.error(
-                &path,
-                format!(
-                    "the slide has {} shapes; {} is the most",
-                    count, self.limits.max_shapes_per_slide
-                ),
-                Some("spread the content over several slides"),
-            );
-            shapes.truncate(self.limits.max_shapes_per_slide);
-        }
 
         SceneSlide {
             layout,

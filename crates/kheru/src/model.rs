@@ -8,7 +8,7 @@
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
-use crate::curve::CurvePath;
+use crate::curve::{CurvePath, RelPoint};
 use crate::decode::{Cx, Decode, Defs, Object, decode_map, object, object_body, suggest, words};
 use crate::motion::{Animate, EffectSpec, Transition};
 use crate::values::{Dim, Factor, FillSpec, Length, OneOrMany, Paint, StrokeSpec, Weight};
@@ -610,8 +610,8 @@ impl Decode for End {
                 "description": "An end of a line: a point [x, y], the name of an element, or an element and one of its sides.",
                 "anyOf": [
                     { "type": "array", "items": dim, "minItems": 2, "maxItems": 2 },
-                    { "type": "string" },
-                    { "type": "object", "properties": { "shape": { "type": "string" }, "side": side },
+                    { "type": "string", "minLength": 1 },
+                    { "type": "object", "properties": { "shape": { "type": "string", "minLength": 1 }, "side": side },
                       "required": ["shape"], "additionalProperties": false }
                 ]
             })
@@ -656,7 +656,7 @@ object! {
         /// The size of the area the outline was drawn in, such as [24, 24]
         /// for an icon. Without it the outline is as large as its points
         /// reach.
-        pub view: Option<Vec<f64>>,
+        pub view: Option<View>,
         /// Text inside the outline.
         pub content: Content,
         /// The fill. None by default.
@@ -676,13 +676,60 @@ object! {
     required(path)
 }
 
+/// The width and height of the area an outline was drawn in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct View(pub f64, pub f64);
+
+impl Decode for View {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        let side = |v: &Value| v.as_f64().filter(|n| (0.01..=1.0e5).contains(n));
+        if let Some([w, h]) = v.as_array().map(Vec::as_slice)
+            && let (Some(w), Some(h)) = (side(w), side(h))
+        {
+            return Some(Self(w, h));
+        }
+        cx.error(
+            "\"view\" is the width and height the outline was drawn in, each from 0.01 to 100000",
+            Some("for example [24, 24]".to_owned()),
+        );
+        None
+    }
+    fn schema(_: &mut Defs) -> Value {
+        json!({ "type": "array", "items": { "type": "number", "minimum": 0.01, "maximum": 1.0e5 },
+                "minItems": 2, "maxItems": 2 })
+    }
+}
+
+/// The number of sides of a polygon, 3 to 100.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sides(pub u32);
+
+impl Decode for Sides {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        match v.as_u64() {
+            Some(n @ 3..=100) => Some(Self(n as u32)),
+            Some(_) => {
+                cx.error("a polygon has 3 to 100 sides", None);
+                None
+            }
+            None => {
+                cx.expected("a whole number from 3 to 100", v);
+                None
+            }
+        }
+    }
+    fn schema(_: &mut Defs) -> Value {
+        json!({ "type": "integer", "minimum": 3, "maximum": 100 })
+    }
+}
+
 object! {
     /// A closed outline with straight sides.
     pub struct PolygonEl {
-        /// The corners, each as [x, y].
-        pub points: Vec<Vec<f64>>,
-        /// Instead of points: the number of equal sides.
-        pub sides: Option<u32>,
+        /// The corners, three or more, each as [x, y].
+        pub points: Vec<RelPoint>,
+        /// Instead of points: the number of equal sides, 3 to 100.
+        pub sides: Option<Sides>,
         /// Text inside the polygon.
         pub content: Content,
         /// The fill. The theme's first accent colour by default.
