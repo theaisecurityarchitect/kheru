@@ -46,9 +46,13 @@ pub struct Builder<'a> {
     /// What filling placeholders in a file has cost so far.
     pub(crate) fill_work: usize,
     pub(crate) media_index: BTreeMap<String, usize>,
+    /// The same for sounds and films, and for the pictures Kheru draws. They
+    /// are kept apart, as a document may name anything.
+    pub(crate) clip_index: BTreeMap<String, usize>,
+    pub(crate) drawn_index: BTreeMap<String, usize>,
     /// The pictures that were looked for, in the order of the first try,
     /// so that a trial can forget what it tried.
-    pub(crate) tried: Vec<String>,
+    pub(crate) tried: Vec<(bool, String)>,
     pub(crate) media_bytes: u64,
     /// Things that are wrong: no file is written.
     pub errors: Vec<Problem>,
@@ -106,6 +110,27 @@ pub struct Builder<'a> {
     pub(crate) ground: Option<kheru_ooxml::color::Rgb>,
     /// Where the next slide stands in the JSON, if not under "slides".
     pub(crate) slide_path: Option<String>,
+}
+
+/// The shapes one entry of a content became, and the numbers their effects
+/// have: those after `before`, up to `after`.
+struct Made {
+    entry: usize,
+    shapes: Vec<Shape>,
+    before: u32,
+    after: u32,
+}
+
+/// Moves the numbers of effects from `old` on so that they begin at `new`.
+fn renumber(shapes: &mut [Shape], old: u32, new: u32) {
+    for shape in shapes {
+        for e in &mut shape.effects {
+            e.seq = e.seq.saturating_sub(old).saturating_add(new);
+        }
+        if let ShapeKind::Group(inner) = &mut shape.kind {
+            renumber(inner, old, new);
+        }
+    }
 }
 
 /// A piece of content in a column: text that shares a box, or one element.
@@ -318,6 +343,8 @@ impl<'a> Builder<'a> {
             values: None,
             fill_work: 0,
             media_index: BTreeMap::new(),
+            clip_index: BTreeMap::new(),
+            drawn_index: BTreeMap::new(),
             tried: Vec::new(),
             media_bytes: 0,
             errors: Vec::new(),
@@ -456,9 +483,14 @@ impl<'a> Builder<'a> {
             self.dropped = dropped;
             // Only what this run tried is looked at, however many pictures
             // failed before.
-            for key in self.tried.drain(tried..) {
-                if self.media_index.get(&key) == Some(&crate::parts::FAILED) {
-                    self.media_index.remove(&key);
+            for (clip, key) in self.tried.drain(tried..) {
+                let index = if clip {
+                    &mut self.clip_index
+                } else {
+                    &mut self.media_index
+                };
+                if index.get(&key) == Some(&crate::parts::FAILED) {
+                    index.remove(&key);
                 }
             }
             self.elements = elements;
@@ -1866,10 +1898,45 @@ impl<'a> Builder<'a> {
         path: &str,
         out: &mut Vec<Shape>,
     ) {
+        // The shapes of each entry, put in the order of the entries at the
+        // end: what stands later lies on top and plays later.
+        let mut made: Vec<Made> = Vec::new();
+        self.flow_pieces(content, region, host, ink, style, path, &mut made);
+        made.sort_by_key(|m| m.entry);
+        let moved = made.windows(2).any(|w| w[0].before > w[1].before);
+        for mut m in made {
+            if moved {
+                let first = self.effect_seq + 1;
+                self.effect_seq += m.after - m.before;
+                renumber(&mut m.shapes, m.before + 1, first);
+            }
+            out.append(&mut m.shapes);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn flow_pieces(
+        &mut self,
+        content: &Content,
+        region: Rect,
+        host: Option<&PhDef>,
+        ink: Color,
+        style: &TextStyle,
+        path: &str,
+        made: &mut Vec<Made>,
+    ) {
         let mut segments: Vec<Segment> = Vec::new();
         for (i, block) in content.0.iter().enumerate() {
             if block.place().is_some_and(Place::is_explicit) || block.places_itself() {
-                self.place_explicit(block, ink, &format!("{path}/{i}"), out);
+                let before = self.effect_seq;
+                let mut shapes = Vec::new();
+                self.place_explicit(block, ink, &format!("{path}/{i}"), &mut shapes);
+                made.push(Made {
+                    entry: i,
+                    shapes,
+                    before,
+                    after: self.effect_seq,
+                });
             } else if block.is_text() {
                 match segments.last_mut() {
                     Some(Segment::Text(blocks)) => blocks.push((block, i)),
@@ -1978,6 +2045,9 @@ impl<'a> Builder<'a> {
         for ((seg, text), height) in segments.iter().zip(texts).zip(heights) {
             let frame = Rect::new(region.x, y, region.w, height);
             y += height + gap;
+            let before = self.effect_seq;
+            let mut shapes = Vec::new();
+            let out = &mut shapes;
             match (seg, text) {
                 (Segment::Text(blocks), Some(mut text)) => {
                     let first = blocks.first().map_or(0, |b| b.1);
@@ -2019,6 +2089,15 @@ impl<'a> Builder<'a> {
                 }
                 (Segment::Text(_), None) => {}
             }
+            made.push(Made {
+                entry: match seg {
+                    Segment::Text(blocks) => blocks.first().map_or(0, |b| b.1),
+                    Segment::Element(_, i) => *i,
+                },
+                shapes,
+                before,
+                after: self.effect_seq,
+            });
         }
     }
 

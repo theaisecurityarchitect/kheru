@@ -134,16 +134,19 @@ fn plays_everywhere(codec: &str) -> bool {
 impl Builder<'_> {
     /// Finds a sound or video file among the files handed over, checks it
     /// and remembers it.
-    fn load_clip(&mut self, src: &str, path: &str) -> Option<usize> {
-        // No name of a file holds such a character.
-        let key = format!("clip\0{src}");
-        if let Some(i) = self.media_index.get(&key) {
+    fn load_clip(&mut self, src: &str, path: &str, video: bool) -> Option<usize> {
+        if let Some(i) = self.clip_index.get(src) {
             return (*i != crate::parts::FAILED).then_some(*i);
         }
-        self.media_index.insert(key.clone(), crate::parts::FAILED);
-        self.tried.push(key.clone());
+        self.clip_index.insert(src.to_owned(), crate::parts::FAILED);
+        self.tried.push((true, src.to_owned()));
         let most = self.limits.max_clip_bytes;
-        let data = self.bytes(src, path, most, "a sound or video file", "data:video/mp4")?;
+        let address = if video {
+            "data:video/mp4"
+        } else {
+            "data:audio/mpeg"
+        };
+        let data = self.bytes(src, path, most, "a sound or video file", address)?;
         self.make_room(data.len(), path)?;
         let info = match clip::sniff(&data) {
             Ok(info) => info,
@@ -158,14 +161,14 @@ impl Builder<'_> {
         self.media_bytes += data.len() as u64;
         self.clips.push(Clip { data, info });
         let index = self.clips.len() - 1;
-        self.media_index.insert(key, index);
+        self.clip_index.insert(src.to_owned(), index);
         Some(index)
     }
 
     /// The proportions of a film, if it can be loaded. Problems are
     /// reported when it is placed.
     pub(crate) fn film_aspect(&mut self, src: &str) -> Option<f64> {
-        let index = self.trial(|b| b.load_clip(src, ""));
+        let index = self.trial(|b| b.load_clip(src, "", true));
         let info = &self.clips.get(index?)?.info;
         (info.width > 0).then(|| f64::from(info.width) / f64::from(info.height.max(1)))
     }
@@ -315,7 +318,7 @@ impl Builder<'_> {
         let at = format!("{path}/src");
         let Some(index) = self
             .not_in_a_group(path)
-            .then(|| self.load_clip(&e.src, &at))
+            .then(|| self.load_clip(&e.src, &at, true))
             .flatten()
         else {
             return;
@@ -354,28 +357,24 @@ impl Builder<'_> {
                         None,
                     );
                 }
-                src.clone()
+                i
             }
             None => {
                 let (w, h) = clip::fitted(info.width, info.height, POSTER_SIDE);
-                let key = format!("film\0{w}x{h}");
+                let key = format!("film {w}x{h}");
                 // Dark in every design, with a touch of its own colour.
                 let accent = self.design.rgb(&Color::scheme(SchemeColor::Accent(1)));
                 let dark = mix([18, 20, 26], accent, 0.14);
-                if self
-                    .drawn(&key, path, || film_picture(w, h, dark, [255; 3]))
-                    .is_none()
-                {
-                    return;
-                }
-                key
+                let drawn = self.drawn(&key, path, || film_picture(w, h, dark, [255; 3]));
+                let Some(i) = drawn else { return };
+                i
             }
         };
         let mut play = self.play_of(index, &e.playing, path);
         play.muted = e.muted;
         play.full_screen = e.full_screen;
         let picture = Picture {
-            src: poster,
+            src: e.src.clone(),
             fallback: None,
             alt: e.alt.clone(),
             fit: e.fit,
@@ -386,7 +385,15 @@ impl Builder<'_> {
             place: e.place.clone(),
             finish: e.finish.clone(),
         };
-        self.picture_of(&picture, Some((play, aspect)), frame, path, None, out);
+        self.picture_of(
+            &picture,
+            poster,
+            Some((play, aspect)),
+            frame,
+            path,
+            None,
+            out,
+        );
     }
 
     /// The side of the sign a sound has when nothing limits it.
@@ -414,7 +421,7 @@ impl Builder<'_> {
         let at = format!("{path}/src");
         let Some(index) = self
             .not_in_a_group(path)
-            .then(|| self.load_clip(&e.src, &at))
+            .then(|| self.load_clip(&e.src, &at, false))
             .flatten()
         else {
             return;
@@ -441,6 +448,19 @@ impl Builder<'_> {
                 Some("add \"start\": \"after\" to let it start by itself"),
             );
         }
+        if e.hidden
+            && (e.place.is_explicit()
+                || e.place.width.is_some()
+                || e.place.height.is_some()
+                || e.align.is_some()
+                || e.color.is_some())
+        {
+            self.warn(
+                &format!("{path}/hidden"),
+                "the sign of a hidden sound is not to be seen, so its place, size and colour are not used",
+                None,
+            );
+        }
         let ground = e
             .color
             .map_or_else(|| self.accent_on(ink), |Paint(color)| color);
@@ -448,13 +468,10 @@ impl Builder<'_> {
         let slide = self.design.slot(SchemeColor::Bg1);
         let (ground, mark) = (self.design.rgb_over(&ground, slide), self.design.rgb(&mark));
         let [r, g, b] = ground;
-        let key = format!("sound\0{r:02x}{g:02x}{b:02x}");
-        if self
-            .drawn(&key, path, || sound_picture(ground, mark))
-            .is_none()
-        {
+        let key = format!("sound {r:02x}{g:02x}{b:02x}");
+        let Some(sign) = self.drawn(&key, path, || sound_picture(ground, mark)) else {
             return;
-        }
+        };
         let grid = e.place.area.is_some() && e.place.width.is_none() && e.place.height.is_none();
         let frame = if e.hidden {
             // Above the slide: in the file, but not in the picture.
@@ -475,7 +492,7 @@ impl Builder<'_> {
             Rect::new(x, room.y + (room.h - side) / 2.0, side, side)
         };
         let picture = Picture {
-            src: key,
+            src: e.src.clone(),
             alt: e.alt.clone(),
             mask: Mask::Circle,
             place: e.place.clone(),
@@ -483,7 +500,7 @@ impl Builder<'_> {
             ..Picture::default()
         };
         let before = out.len();
-        self.picture_of(&picture, Some((play, 1.0)), frame, path, None, out);
+        self.picture_of(&picture, sign, Some((play, 1.0)), frame, path, None, out);
         if e.hidden {
             for shape in &mut out[before..] {
                 shape.unseen = true;
@@ -507,7 +524,7 @@ impl Builder<'_> {
         let order = shape.effects.iter().map(|e| e.order).max().unwrap_or(0);
         let duration = shape
             .play()
-            .filter(|p| !p.looped && !p.hidden && p.slides == 1)
+            .filter(|p| !p.looped && p.slides == 1)
             .and_then(|p| p.millis)
             .unwrap_or(0);
         shape.effects.push(Effect {

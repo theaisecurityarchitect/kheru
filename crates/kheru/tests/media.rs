@@ -215,3 +215,111 @@ fn a_film_survives_a_change_of_the_file() {
         assert!(pkg.contains(name), "{name}");
     }
 }
+
+#[test]
+fn names_kheru_uses_itself_cannot_be_reached() {
+    let film = r#"{"type": "video", "src": "film.mp4", "alt": "a"}, {"type": "audio", "src": "chime.mp3", "alt": "b"}"#;
+    for name in [
+        "clip\\u0000chime.mp3",
+        "film\\u0000960x540",
+        "film 960x540",
+        "film.mp4\\u0000",
+    ] {
+        let found = refused(&format!(
+            r#"{film}, {{"type": "picture", "src": "{name}", "alt": "c"}}"#
+        ));
+        assert!(
+            found.iter().any(|p| p.message.contains("no file named")),
+            "{name}: {found:?}"
+        );
+    }
+}
+
+/// Where each shape first stands in the timeline, by its name.
+fn turns(xml: &str, names: &[&str]) -> Vec<usize> {
+    let timing = &xml[xml.find("<p:timing").expect("a timeline")..];
+    names
+        .iter()
+        .map(|name| {
+            let at = xml.find(&format!("name=\"{name}\"")).expect(name);
+            let id = xml[..at].rsplit("id=\"").next().unwrap();
+            let id = id.split('"').next().unwrap();
+            timing.find(&format!("spid=\"{id}\"")).expect(name)
+        })
+        .collect()
+}
+
+#[test]
+fn clips_play_where_they_stand_in_the_json() {
+    let text = r#"{"type": "text", "name": "first", "content": "one", "animate": "fade"}"#;
+    for clip in [
+        r#"{"type": "audio", "src": "chime.mp3", "alt": "", "hidden": true, "start": "after", "name": "then"}"#,
+        r#"{"type": "video", "src": "film.mp4", "alt": "a", "x": 600, "y": 300, "width": 200, "start": "after", "name": "then"}"#,
+    ] {
+        let (xml, _) = make(&format!("{text}, {clip}"), "");
+        let at = turns(&xml, &["first", "then"]);
+        assert!(at[0] < at[1], "{clip}");
+        let (xml, _) = make(&format!("{clip}, {text}"), "");
+        let at = turns(&xml, &["first", "then"]);
+        assert!(at[1] < at[0], "{clip}");
+    }
+    let (xml, _) = make(
+        r#""one", "two", {"type": "audio", "src": "chime.mp3", "alt": "", "hidden": true, "start": "after", "name": "then"}"#,
+        r#", "build": "fade""#,
+    );
+    let timing = &xml[xml.find("<p:timing").unwrap()..];
+    assert!(timing.find("p:animEffect").unwrap() < timing.find("playFrom").unwrap());
+}
+
+#[test]
+fn what_follows_a_hidden_sound_waits_for_it() {
+    let next =
+        r#"{"type": "text", "content": "x", "animate": {"effect": "fade", "start": "after"}}"#;
+    let sound = |more: &str| {
+        format!(
+            r#"{{"type": "audio", "src": "chime.mp3", "alt": "", "hidden": true, "start": "after"{more}}}, {next}"#
+        )
+    };
+    let (xml, warnings) = make(&sound(""), "");
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let delays: Vec<&str> = xml
+        .split("<p:cond delay=\"")
+        .skip(1)
+        .filter_map(|p| p.split('"').next())
+        .collect();
+    assert!(
+        delays
+            .iter()
+            .any(|d| d.parse::<u32>().is_ok_and(|d| d > 1000)),
+        "{delays:?}"
+    );
+    let (_, warnings) = make(&sound(r#", "loop": true"#), "");
+    assert!(
+        warnings.iter().any(|w| w.message.contains("is not known")),
+        "{warnings:?}"
+    );
+}
+
+#[test]
+fn a_hidden_sound_has_no_place() {
+    let (_, warnings) = make(
+        r#"{"type": "audio", "src": "chime.mp3", "alt": "", "hidden": true, "start": "with", "x": 5, "y": 5}"#,
+        "",
+    );
+    assert!(warnings.iter().any(|w| w.message.contains("not used")));
+    let found = refused(
+        r#"{"type": "audio", "src": "chime.mp3", "alt": "", "hidden": true, "start": "with", "name": "s"},
+           {"type": "line", "from": "s", "to": [300, 300]}"#,
+    );
+    assert!(
+        found.iter().any(|p| p.message.contains("not to be seen")),
+        "{found:?}"
+    );
+    let found = refused(r#"{"type": "audio", "src": "data:audio/mpeg,abc", "alt": ""}"#);
+    assert!(
+        found
+            .iter()
+            .any(|p| p.hint.as_deref().is_some_and(|h| h.contains("data:audio"))),
+        "{found:?}"
+    );
+}

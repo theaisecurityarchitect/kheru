@@ -216,8 +216,8 @@ values; elements under `elements` are always placed by hand.
 - `animate` is what the element does when the slide is presented, see
   [Movement](#movement).
 
-Elements that reach beyond the slide or lie on top of each other are
-reported as warnings.
+What stands later in the JSON lies on top. Elements that reach beyond the
+slide or lie on top of each other are reported as warnings.
 
 ## Drawings
 
@@ -524,6 +524,9 @@ files is refused. Sound and video cannot lie in a `group`.
 | `rewind` | Goes back to the beginning when it is over. |
 
 Among the effects of a slide it has the place the element has in the JSON.
+An effect that starts `after` a clip waits until it is over, also if the
+sound is hidden. It does not wait for one that loops, goes on over other
+slides or does not say how long it is; that gets a warning.
 What is to play as soon as the slide appears therefore stands before
 everything that waits for a click. With `build` a film appears first and
 plays then.
@@ -537,7 +540,8 @@ draws a dark one with a sign to play.
 An `audio` shows a round sign with a loudspeaker; `color` gives its colour,
 `align` its place and `width` its size. The colour is part of a picture and
 does not follow when the theme is changed in PowerPoint. `hidden` puts the
-sign above the slide, where it is not seen. `slides` lets the sound go on
+sign above the slide, where it is not seen; its place, size and colour are
+then not used. `slides` lets the sound go on
 over so many slides, or over `"all"` that follow.
 
 Not yet: subtitles, bookmarks in a film, films on the web, and effects that
@@ -643,7 +647,9 @@ also in a title or a table; `equation` one on a line of its own. As the
 ```
 
 In JSON every backslash is written twice, so that `\\` at the end of a line of
-a formula becomes four. `&` aligns several lines at a sign.
+a formula becomes four. A backslash that is missing is noticed, as in
+`"\neq"`, which JSON reads as a line end and "eq". A line end that is meant
+stands after `\\` or has a space behind it. `&` aligns several lines at a sign.
 
 - An `equation` takes `tex`, `alt`, its place and the properties of text, such
   as `size`, `color` and `align`. Without a size it is as large as its room

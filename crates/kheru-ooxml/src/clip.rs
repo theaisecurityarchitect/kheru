@@ -99,8 +99,18 @@ pub fn sniff(data: &[u8]) -> Result<Info> {
     ))
 }
 
-/// The most boxes of a film that are looked at.
-const MAX_BOXES: usize = 20_000;
+/// The most boxes of a film that are looked at. A film in fragments has two
+/// for every few seconds.
+const MAX_BOXES: usize = 200_000;
+
+/// What is wrong where the boxes of a film cannot be followed.
+fn damaged(left: usize) -> Error {
+    if left == 0 {
+        bad(format!("the film has more than {MAX_BOXES} parts"))
+    } else {
+        bad("the film is cut off or damaged")
+    }
+}
 
 /// The boxes of a film that lie directly in a piece of it.
 struct Boxes<'a, 'n> {
@@ -108,6 +118,9 @@ struct Boxes<'a, 'n> {
     left: &'n mut usize,
     /// Whether a box reached beyond the end.
     broken: bool,
+    /// Whether these are the boxes of the file itself: only there one may
+    /// reach to the end without saying how long it is.
+    top: bool,
 }
 
 impl<'a> Boxes<'a, '_> {
@@ -124,7 +137,7 @@ impl<'a> Boxes<'a, '_> {
         *self.left -= 1;
         let name: [u8; 4] = self.data.get(4..8)?.try_into().ok()?;
         let (head, size) = match u32_at(self.data, 0)? {
-            0 => (8, self.data.len() as u64),
+            0 if self.top => (8, self.data.len() as u64),
             1 => match u64_at(self.data, 8) {
                 Some(n) => (16, n),
                 None => (16, u64::MAX),
@@ -163,25 +176,25 @@ fn movie(data: &[u8]) -> Result<Info> {
     let mut left = MAX_BOXES;
     let mut film = Film::default();
     let mut quicktime = true;
-    let mut seen = false;
     let mut top = Boxes {
         data,
         left: &mut left,
         broken: false,
+        top: true,
     };
     let mut moov = None;
     while let Some((name, body)) = top.next() {
         match &name {
             b"ftyp" => quicktime = body.starts_with(b"qt  "),
-            b"moov" if !seen => {
-                seen = true;
-                moov = Some(body);
+            b"moov" if moov.is_some() => {
+                return Err(bad("the film has more than one list of what it holds"));
             }
+            b"moov" => moov = Some(body),
             _ => {}
         }
     }
     if top.broken {
-        return Err(bad("the film is cut off or damaged"));
+        return Err(damaged(*top.left));
     }
     let Some(moov) = moov else {
         return Err(bad("the film has no list of what it holds"));
@@ -219,6 +232,7 @@ fn read_moov(moov: &[u8], left: &mut usize, film: &mut Film) -> Result<()> {
         data: moov,
         left,
         broken: false,
+        top: false,
     };
     while let Some((name, body)) = boxes.next() {
         match &name {
@@ -239,7 +253,7 @@ fn read_moov(moov: &[u8], left: &mut usize, film: &mut Film) -> Result<()> {
         }
     }
     if boxes.broken {
-        return Err(bad("the film is cut off or damaged"));
+        return Err(damaged(*boxes.left));
     }
     Ok(())
 }
@@ -254,6 +268,7 @@ fn read_track(track: &[u8], left: &mut usize, film: &mut Film) -> Result<()> {
             data,
             left,
             broken: false,
+            top: false,
         };
         while let Some((name, body)) = boxes.next() {
             match &name {
@@ -282,6 +297,7 @@ fn read_track(track: &[u8], left: &mut usize, film: &mut Film) -> Result<()> {
                         data: entries,
                         left: boxes.left,
                         broken: false,
+                        top: false,
                     };
                     while let Some((_, entry)) = list.next() {
                         // The last bit says that the data lies in this file.
@@ -290,7 +306,7 @@ fn read_track(track: &[u8], left: &mut usize, film: &mut Film) -> Result<()> {
                         }
                     }
                     if list.broken {
-                        return Err(bad("the film is cut off or damaged"));
+                        return Err(damaged(*list.left));
                     }
                 }
                 b"stsd" => {
@@ -306,7 +322,7 @@ fn read_track(track: &[u8], left: &mut usize, film: &mut Film) -> Result<()> {
             }
         }
         if boxes.broken {
-            return Err(bad("the film is cut off or damaged"));
+            return Err(damaged(*boxes.left));
         }
     }
     match &handler {
@@ -345,7 +361,10 @@ fn wave(data: &[u8]) -> Result<Info> {
             b"data" => {
                 // A recorder that was stopped may have left the length open.
                 let there = (data.len() - body.min(data.len())) as u64;
-                let size = u64::from(size).min(there);
+                let size = match size {
+                    0 => there,
+                    n => u64::from(n).min(there),
+                };
                 if let Some((_, rate)) = format {
                     millis_ = millis(size, rate);
                 }
@@ -416,6 +435,35 @@ fn frame(d: &[u8], at: usize) -> Option<(usize, u64)> {
     ))
 }
 
+/// How many bytes of an MP3 are searched for the next frame altogether.
+const SEARCH: usize = 1 << 20;
+
+/// The next place where two frames follow each other.
+fn next_frame(data: &[u8], at: usize, search: &mut usize) -> Option<usize> {
+    let mut next = at;
+    while *search > 0 && next + 4 <= data.len() {
+        *search -= 1;
+        next += 1;
+        if let Some((length, _)) = frame(data, next) {
+            let after = next + length.max(4);
+            if after >= data.len() || frame(data, after).is_some() {
+                return Some(next);
+            }
+        }
+    }
+    None
+}
+
+/// Whether what stands after the last frame is no sound: what is said about
+/// the piece, or next to nothing.
+fn is_ending(rest: &[u8]) -> bool {
+    rest.len() < 4096
+        || [&b"TAG"[..], b"APETAGEX", b"LYRICS", b"ID3"]
+            .iter()
+            .any(|name| rest.starts_with(name))
+        || rest.iter().all(|b| *b == 0)
+}
+
 fn mp3(data: &[u8]) -> Result<Info> {
     let mut at = 0usize;
     // What is said about the piece stands before it.
@@ -439,7 +487,21 @@ fn mp3(data: &[u8]) -> Result<Info> {
     at = at.saturating_add(gap);
     let mut time = 0u64;
     let mut frames = 0u64;
-    while let Some((length, ticks)) = frame(data, at) {
+    // Damaged places are passed over; how long the sound is stays open when
+    // much of the file could not be followed.
+    let mut search = SEARCH;
+    let known = loop {
+        let Some((length, ticks)) = frame(data, at) else {
+            match next_frame(data, at, &mut search) {
+                Some(next) if frames > 0 => {
+                    at = next;
+                    continue;
+                }
+                _ => {
+                    break is_ending(data.get(at..).unwrap_or_default());
+                }
+            }
+        };
         // The first one may only hold a table of the others.
         let table = frames == 0 && {
             let body = data.get(at..at.saturating_add(length)).unwrap_or_default();
@@ -452,13 +514,15 @@ fn mp3(data: &[u8]) -> Result<Info> {
         }
         frames += 1;
         at += length.max(4);
-    }
+    };
     if frames < 2 && at < data.len() || frames == 0 {
         return Err(bad("not an MP3 file, or a damaged one"));
     }
     Ok(Info {
         kind: Kind::Mp3,
-        millis: u32::try_from(time / 14_112).ok().filter(|m| *m > 0),
+        millis: u32::try_from(time / 14_112)
+            .ok()
+            .filter(|m| *m > 0 && known),
         width: 0,
         height: 0,
         codecs: vec!["mp3".to_owned()],
@@ -580,6 +644,41 @@ mod tests {
     }
 
     #[test]
+    fn mp3_with_a_gap_is_followed() {
+        let mut one = vec![0xFF, 0xFB, 0x90, 0x00];
+        one.resize(417, 0);
+        let half = one.repeat(50);
+        let gap = [half.clone(), vec![0; 50], half.clone()].concat();
+        assert_eq!(sniff(&gap).unwrap().millis, Some(2612));
+        // What cannot be followed leaves the length open.
+        let lost = [half.clone(), vec![7; 50_000]].concat();
+        assert_eq!(sniff(&lost).unwrap().millis, None);
+        let tagged = [half, b"TAG".to_vec(), vec![b'x'; 125]].concat();
+        assert_eq!(sniff(&tagged).unwrap().millis, Some(1306));
+    }
+
+    #[test]
+    fn nothing_hides_behind_a_second_list_or_an_open_box() {
+        let good = film(b"isom", &[track(b"vide", b"avc1", 1, false)]);
+        let away = track(b"vide", b"avc1", 0, false);
+        let second = [good.clone(), boxed(b"moov", &away)].concat();
+        assert!(
+            sniff(&second)
+                .unwrap_err()
+                .to_string()
+                .contains("more than one")
+        );
+        let mut open = boxed(b"free", &[]);
+        open[..4].fill(0);
+        open.extend(away);
+        let hidden = film(b"isom", &[track(b"vide", b"avc1", 1, false), open]);
+        assert!(sniff(&hidden).is_err());
+        // Too many parts are told as what they are.
+        let many = [good, boxed(b"free", &[]).repeat(MAX_BOXES)].concat();
+        assert!(sniff(&many).unwrap_err().to_string().contains("parts"));
+    }
+
+    #[test]
     fn wave_is_reckoned() {
         let mut data = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec();
         data.extend(8000u32.to_le_bytes());
@@ -589,6 +688,12 @@ mod tests {
         data.extend(8000u32.to_le_bytes());
         data.resize(data.len() + 8000, 0);
         assert_eq!(sniff(&data).unwrap().millis, Some(500));
+        // A recorder that was stopped leaves the length open in two ways.
+        let at = data.len() - 8004;
+        for open in [0u32, u32::MAX] {
+            data[at..at + 4].copy_from_slice(&open.to_le_bytes());
+            assert_eq!(sniff(&data).unwrap().millis, Some(500));
+        }
     }
 
     #[test]

@@ -511,3 +511,16 @@ fn a_placeholder_for_charts_holds_only_charts() {
     let slide = text(&sound(&out.pptx), "/ppt/slides/slide1.xml");
     assert!(slide.contains(r#"type="chart""#), "{slide}");
 }
+
+#[test]
+fn measuring_words_does_not_use_up_paragraphs() {
+    let label = "word ".repeat(200);
+    let item = format!(r#"{{"value": "1", "label": "{label}", "icon": "star"}}"#);
+    let slide = format!(r#"{{"title": "T", "numbers": [{item}, {item}]}}"#);
+    let limits = Limits {
+        max_paragraphs: 60,
+        ..Limits::default()
+    };
+    let found = errors(&deck(&slide), &Assets::new(), &limits);
+    assert!(found.is_empty(), "{found:?}");
+}

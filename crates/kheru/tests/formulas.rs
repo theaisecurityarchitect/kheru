@@ -566,3 +566,68 @@ fn every_command_that_lost_its_backslash_is_told() {
     // A line end between two lines is none.
     make(&equation("a = b \\\\\n c = d"));
 }
+
+#[test]
+fn data_in_a_formula_within_a_sentence_is_text() {
+    let show = |tex: &str, v: &str| {
+        let doc = json!({"kheru": 1, "data": {"v": v}, "slides": [{"title": "T",
+            "content": [{"type": "paragraph", "text": ["a ", {"type": "math", "tex": tex}]}]}]});
+        let out = render(
+            doc.to_string().as_bytes(),
+            &Assets::new(),
+            &Limits::default(),
+        )
+        .unwrap_or_else(|f| panic!("{tex} {v}: {f}"));
+        text(&sound(&out.pptx), "/ppt/slides/slide1.xml")
+    };
+    for v in ["x_y & z", "x y", "12,5 %", "\\frac{1}{2}"] {
+        let xml = show("a^{{v}}", v);
+        assert!(!xml.contains("<m:f>") && !xml.contains("<m:sSub>"), "{v}");
+        assert!(xml.contains("<m:sSup>"), "{v}");
+    }
+}
+
+#[test]
+fn values_stay_within_the_braces_they_are_put_in() {
+    let check_it = |tex: &str, v: &str| {
+        let doc =
+            json!({"kheru": 1, "data": {"v": v}, "slides": [{"title": "T", "equation": tex}]});
+        check(
+            doc.to_string().as_bytes(),
+            &Assets::new(),
+            &Limits::default(),
+        )
+    };
+    let sly = "accent2}{\\frac{1}{2}}\\textcolor{red";
+    for tex in ["\\textcolor{{v}}{x}", "\\textcolor{ {{v}} }{x}"] {
+        let wrong = check_it(tex, sly).unwrap_err().problems;
+        assert!(
+            wrong.iter().any(|p| p.message.contains("cannot stand")),
+            "{wrong:?}"
+        );
+        assert!(check_it(tex, "accent2").is_ok(), "{tex}");
+    }
+    // Two braces that are meant do not make it lose its way.
+    for tex in ["\\text{Set \\{{a}} of {{v}}}", "a \\\\{{v}}"] {
+        if let Err(f) = check_it(tex, "x_1 & y") {
+            panic!("{tex}: {f}");
+        }
+    }
+}
+
+#[test]
+fn a_line_end_after_the_sign_for_one_is_meant() {
+    for (tex, good) in [
+        ("a = b \\\\\ne = f", true),
+        ("a = b \\\\ \nu = f", true),
+        ("a \neq b", false),
+    ] {
+        let doc = json!({"kheru": 1, "slides": [{"title": "T", "equation": tex}]});
+        let found = check(
+            doc.to_string().as_bytes(),
+            &Assets::new(),
+            &Limits::default(),
+        );
+        assert_eq!(found.is_ok(), good, "{tex:?}");
+    }
+}

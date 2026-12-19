@@ -482,6 +482,8 @@ struct Target {
     order: usize,
     /// Whether a line can end here at all.
     joins: bool,
+    /// Whether it lies beside the slide.
+    unseen: bool,
 }
 
 /// The numbers of the connection points at the top, right, bottom and left
@@ -512,7 +514,9 @@ fn targets(shapes: &[Shape], next: &mut usize, out: &mut Vec<Target>) {
                 sites,
                 points,
                 order,
-                joins: !matches!(shape.kind, ShapeKind::Line { .. } | ShapeKind::Group(_)),
+                joins: !shape.unseen
+                    && !matches!(shape.kind, ShapeKind::Line { .. } | ShapeKind::Group(_)),
+                unseen: shape.unseen,
             });
         }
         if let ShapeKind::Group(inner) = &shape.kind {
@@ -1303,9 +1307,15 @@ impl Builder<'_> {
                     } else {
                         self.error(
                             &at,
-                            format!(
-                                "\"{name}\" is a line or a group; a line ends at a single element"
-                            ),
+                            if same.iter().all(|t| t.unseen) {
+                                format!(
+                                    "\"{name}\" is not to be seen, so no line can end at it"
+                                )
+                            } else {
+                                format!(
+                                    "\"{name}\" is a line or a group; a line ends at a single element"
+                                )
+                            },
                             None,
                         );
                     }

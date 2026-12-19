@@ -91,24 +91,27 @@ impl Builder<'_> {
             return (*i != FAILED).then_some(*i);
         }
         self.media_index.insert(src.to_owned(), FAILED);
-        self.tried.push(src.to_owned());
+        self.tried.push((false, src.to_owned()));
         let most = self.limits.max_picture_bytes;
         let data = self.bytes(src, path, most, "a picture", "data:image/png")?;
-        self.keep(src, data, path)
+        let index = self.keep(data, path)?;
+        self.media_index.insert(src.to_owned(), index);
+        Some(index)
     }
 
-    /// Draws a picture unless it was drawn before, and remembers it under a
-    /// name no file can have.
+    /// Draws a picture unless it was drawn before.
     pub(crate) fn drawn(
         &mut self,
         key: &str,
         path: &str,
         draw: impl FnOnce() -> Vec<u8>,
     ) -> Option<usize> {
-        if let Some(i) = self.media_index.get(key) {
-            return (*i != FAILED).then_some(*i);
+        if let Some(i) = self.drawn_index.get(key) {
+            return Some(*i);
         }
-        self.keep(key, draw(), path)
+        let index = self.keep(draw(), path)?;
+        self.drawn_index.insert(key.to_owned(), index);
+        Some(index)
     }
 
     /// The bytes of a file that was handed over, or of a `data:` address.
@@ -207,8 +210,8 @@ impl Builder<'_> {
         Some(())
     }
 
-    /// Checks a picture and remembers it under a name.
-    fn keep(&mut self, key: &str, data: Vec<u8>, path: &str) -> Option<usize> {
+    /// Checks a picture and keeps it.
+    fn keep(&mut self, data: Vec<u8>, path: &str) -> Option<usize> {
         self.make_room(data.len(), path)?;
         let info = match sniff(&data, self.limits.max_picture_side, &self.limits.package) {
             Ok(i) => i,
@@ -220,9 +223,7 @@ impl Builder<'_> {
         // Only pictures that are used count towards the sum.
         self.media_bytes += data.len() as u64;
         self.media.push(Media { data, info });
-        let index = self.media.len() - 1;
-        self.media_index.insert(key.to_owned(), index);
-        Some(index)
+        Some(self.media.len() - 1)
     }
 
     /// Finds the bitmap that stands in for an SVG where SVG cannot be shown.
@@ -291,23 +292,25 @@ impl Builder<'_> {
         ph: Option<Ph>,
         out: &mut Vec<Shape>,
     ) {
-        self.picture_of(e, None, frame, path, ph, out);
+        let Some(index) = self.load(&e.src, &format!("{path}/src")) else {
+            return;
+        };
+        self.picture_of(e, index, None, frame, path, ph, out);
     }
 
     /// A picture, or the film or sound it stands for with the proportions
     /// of that.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn picture_of(
         &mut self,
         e: &Picture,
+        index: usize,
         play: Option<(Play, f64)>,
         frame: Rect,
         path: &str,
         ph: Option<Ph>,
         out: &mut Vec<Shape>,
     ) {
-        let Some(index) = self.load(&e.src, &format!("{path}/src")) else {
-            return;
-        };
         let fallback = self.load_fallback(index, e.fallback.as_deref(), path);
         let info = self.media[index].info;
         let aspect = play
@@ -1377,14 +1380,17 @@ impl Builder<'_> {
         let size = self.pt(size);
         let mut widest = 0.0_f64;
         for word in text.to_plain().split([' ', '\n', '-']) {
-            let para = self.line(
-                &Inline::plain(word),
-                size,
-                false,
-                Color::scheme(SchemeColor::Tx1),
-                Align::Left,
-                path,
-            );
+            // Only measured: it does not count as a paragraph.
+            let para = self.trial(|b| {
+                b.line(
+                    &Inline::plain(word),
+                    size,
+                    false,
+                    Color::scheme(SchemeColor::Tx1),
+                    Align::Left,
+                    path,
+                )
+            });
             let probe = Text {
                 paras: vec![para],
                 insets: [0.0; 4],
@@ -1440,6 +1446,7 @@ impl Builder<'_> {
         let icons = items.iter().any(|i| i.icon.is_some());
         let words = items
             .iter()
+            .filter(|_| icons)
             .map(|i| self.widest_word(&i.label, 14.0, path))
             .fold(0.0, f64::max);
         // In narrow cells the icon stands above the figure.

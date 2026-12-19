@@ -1083,6 +1083,7 @@ impl Builder<'_> {
             return;
         }
         self.look_at_order(shapes);
+        self.look_at_clips(shapes);
         // Something that leaves before it came, or comes when it is
         // already there, is most often a slip.
         for shape in shapes.iter() {
@@ -1108,6 +1109,34 @@ impl Builder<'_> {
                     seen = false;
                 }
                 first = false;
+            }
+        }
+    }
+
+    /// Nothing waits for a clip whose end is not known.
+    fn look_at_clips(&mut self, shapes: &[Shape]) {
+        let mut played: Vec<(&Effect, &Shape)> = shapes
+            .iter()
+            .flat_map(|s| s.effects.iter().map(move |e| (e, s)))
+            .collect();
+        played.sort_by_key(|(e, _)| (e.order, e.seq));
+        let mut endless: Option<&Shape> = None;
+        for (e, shape) in played {
+            match e.start {
+                Start::With => {}
+                Start::Click => endless = None,
+                Start::After => {
+                    if let Some(clip) = endless.take() {
+                        self.warn(
+                            &clip.path,
+                            "the next effect starts \"after\" this one, but when it is over is not known; both start at once",
+                            Some("let the next one start with a click, or give it a \"delay\""),
+                        );
+                    }
+                }
+            }
+            if e.play && e.duration == 0 {
+                endless = Some(shape);
             }
         }
     }

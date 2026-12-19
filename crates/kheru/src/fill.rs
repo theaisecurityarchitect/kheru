@@ -44,28 +44,36 @@ impl Default for FillLimits {
 /// A value of the data within a formula, held together by braces: a number
 /// or a letter as it is, anything else as text. Its signs do not count as
 /// notation.
-fn as_tex(text: &str, at: &TexPlace) -> String {
+fn as_tex(text: &str, at: &TexPlace) -> Result<String, Fail> {
     // Signs that steer, such as tabs and line ends, are spaces here.
     let text: String = text
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
     match at.kind() {
-        // The name of a colour or of an environment, as it is.
+        // The name of a colour or of an environment, or a length, as it is.
         TexKind::Name => {
-            return if at.waits() {
+            if let Some(odd) = text
+                .chars()
+                .find(|c| !c.is_ascii_alphanumeric() && !" #*.-!".contains(*c))
+            {
+                return Err(Fail::Other(format!(
+                    "\"{odd}\" cannot stand in the name of a colour or in a length of a formula"
+                )));
+            }
+            return Ok(if at.waits() {
                 format!("{{{text}}}")
             } else {
                 text
-            };
+            });
         }
         TexKind::Text => {
             let text = escaped(&text);
-            return if at.waits() {
+            return Ok(if at.waits() {
                 format!("{{{text}}}")
             } else {
                 text
-            };
+            });
         }
         TexKind::Math => {}
     }
@@ -76,10 +84,10 @@ fn as_tex(text: &str, at: &TexPlace) -> String {
             c.is_ascii_digit() || matches!(c, '.' | ',' | '-' | '−' | ' ' | '\u{a0}' | '\u{202f}')
         });
     if one {
-        return format!("{{{text}}}");
+        return Ok(format!("{{{text}}}"));
     }
     if !number {
-        return format!("{{\\text{{{}}}}}", escaped(&text));
+        return Ok(format!("{{\\text{{{}}}}}", escaped(&text)));
     }
     let mut out = String::from("{");
     for c in text.chars() {
@@ -91,7 +99,7 @@ fn as_tex(text: &str, at: &TexPlace) -> String {
         }
     }
     out.push('}');
-    out
+    Ok(out)
 }
 
 /// Text within `\text{...}`.
@@ -1524,7 +1532,7 @@ impl<'a> Expander<'a> {
     fn is_formula(&self, map: &Map<String, Value>, key: &str) -> bool {
         match key {
             "tex" => match map.get("type") {
-                Some(kind) => kind == "equation",
+                Some(kind) => kind == "equation" || kind == "math",
                 None => self.path.last().is_some_and(|p| p == "equation"),
             },
             "equation" => {
@@ -1592,9 +1600,15 @@ impl<'a> Expander<'a> {
         let mut rest = s;
         while let Some(at) = rest.find("{{") {
             // `\{{` is two braces, not a placeholder.
-            if rest[..at].ends_with('\\') {
+            // In a formula `\\\\` ends a line, and what follows is one.
+            let signs = rest[..at].len() - rest[..at].trim_end_matches('\\').len();
+            if signs > 0 && !(in_formula && signs.is_multiple_of(2)) {
                 out.push_str(&rest[..at - 1]);
                 out.push_str("{{");
+                if in_formula {
+                    place.read(&rest[..at - 1]);
+                    place.read("{{");
+                }
                 rest = &rest[at + 2..];
                 continue;
             }
@@ -1613,7 +1627,10 @@ impl<'a> Expander<'a> {
             match self.evaluate(&after[..end]) {
                 Ok((value, _)) => match self.display(&value) {
                     Ok(text) if in_formula => {
-                        out.push_str(&as_tex(&text, &place));
+                        match as_tex(&text, &place) {
+                            Ok(tex) => out.push_str(&tex),
+                            Err(fail) => self.report(fail),
+                        }
                         place.next = None;
                     }
                     Ok(text) => out.push_str(&text),

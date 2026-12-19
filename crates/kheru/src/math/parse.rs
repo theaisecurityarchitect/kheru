@@ -52,7 +52,10 @@ fn lost_backslash(tex: &str) -> Option<String> {
             '\r' => ('r', false),
             _ => continue,
         };
-        // A line may end there on purpose.
+        // A line may end there on purpose, as after `\\\\`.
+        if c != '\u{8}' && c != '\u{c}' && tex[..i].trim_end().ends_with("\\\\") {
+            continue;
+        }
         let command = format!("{letter}{word}");
         if sure || super::symbols::is_command(&command) {
             return Some(command);
