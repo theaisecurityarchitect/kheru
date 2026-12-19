@@ -15,6 +15,7 @@ cargo deny check
 - Every feature has a test that looks at the result: the file is read
   back, and shown as a picture where that is possible.
 - Every limit has a test that reaches it.
+- A new way in or out gets a line in `docs/THREAT-MODEL.md`, with its test.
 - Code adapted from another project keeps its licence notice and is listed in
   `NOTICE`.
 - A roadmap item is ticked when it works, is tested and is documented.

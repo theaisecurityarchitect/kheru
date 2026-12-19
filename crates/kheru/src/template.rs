@@ -818,6 +818,25 @@ fn is_svg(name: &str, content: &str, image: bool, data: &[u8]) -> bool {
                 || start.starts_with(b"\xFE\xFF"))
 }
 
+/// A picture, a sound or a film without what is noted in it. Other parts
+/// stay as they are.
+fn without_notes(mut data: Vec<u8>, content: &str, limits: &PackageLimits) -> Vec<u8> {
+    use kheru_ooxml::{clip, notes};
+    let content = content.to_ascii_lowercase();
+    if content.starts_with("image/svg") {
+        notes::plain_svg(data, limits)
+    } else if content.starts_with("audio/") || content.starts_with("video/") {
+        if clip::sniff(&data).is_ok_and(|i| i.kind.is_boxed()) {
+            notes::clear_film(&mut data);
+            data
+        } else {
+            notes::plain_sound(data)
+        }
+    } else {
+        notes::plain_picture(data)
+    }
+}
+
 /// Takes out the SVG of pictures that use one of `bad`; the bitmap that
 /// stands beside it stays. Returns how many there were.
 fn strip_svg(el: &mut Element, bad: &std::collections::HashSet<&str>, depth: usize) -> usize {
@@ -1451,6 +1470,11 @@ pub fn read(
         }
         if source == ROOT {
             continue;
+        }
+        // What cameras and programs note in pictures of a template goes with
+        // the names of those who made it. A file that is changed keeps it.
+        if !keep_slides && let Some(part) = package.get_mut(&source) {
+            part.data = without_notes(std::mem::take(&mut part.data), &part.content_type, limits);
         }
         // Parts in XML are carried over as they are, so they have to be
         // well-formed at least, and may only use what they have.

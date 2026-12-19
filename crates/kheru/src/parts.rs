@@ -294,9 +294,19 @@ impl Builder<'_> {
         Some(())
     }
 
+    /// The picture as it would be kept.
+    fn plain(&self, data: Vec<u8>) -> Vec<u8> {
+        match sniff(&data, self.limits.max_picture_side, &self.limits.package) {
+            Ok(info) if info.format == Format::Svg => {
+                kheru_ooxml::notes::plain_svg(data, &self.limits.package)
+            }
+            _ => kheru_ooxml::notes::plain_picture(data),
+        }
+    }
+
     /// Keeps a picture unless there is the same one already.
     pub(crate) fn keep_once(&mut self, data: &[u8], path: &str) -> Option<usize> {
-        let data = kheru_ooxml::notes::plain_picture(data.to_vec());
+        let data = self.plain(data.to_vec());
         match self.media.iter().position(|m| m.data == data) {
             Some(i) => Some(i),
             None => self.keep(data, path),
@@ -314,7 +324,10 @@ impl Builder<'_> {
             }
         };
         // Where and when a photo was taken is nobody else's business.
-        let data = kheru_ooxml::notes::plain_picture(data);
+        let data = match info.format {
+            Format::Svg => kheru_ooxml::notes::plain_svg(data, &self.limits.package),
+            _ => kheru_ooxml::notes::plain_picture(data),
+        };
         // Only pictures that are used count towards the sum.
         self.media_bytes += data.len() as u64;
         self.media.push(Media { data, info });

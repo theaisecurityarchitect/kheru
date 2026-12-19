@@ -469,18 +469,26 @@ fn is_ending(rest: &[u8]) -> bool {
         || rest.iter().all(|b| *b == 0)
 }
 
-fn mp3(data: &[u8]) -> Result<Info> {
+/// Where what is said about the piece at the beginning of an MP3 ends. May
+/// lie behind the end of one that is cut off.
+pub(crate) fn tags(data: &[u8]) -> usize {
     let mut at = 0usize;
-    // What is said about the piece stands before it.
-    while data.get(at..at + 3) == Some(b"ID3") {
-        let Some(size) = data.get(at + 6..at + 10) else {
-            return Err(bad("the sound file is cut off"));
+    while data.get(at..at.saturating_add(3)) == Some(b"ID3") {
+        let Some(head) = data.get(at..at + 10) else {
+            return data.len();
         };
-        let size = size
+        let size = head[6..]
             .iter()
             .fold(0usize, |n, b| n << 7 | usize::from(b & 0x7F));
-        at = at.saturating_add(10).saturating_add(size);
+        // The beginning may be said once more at the end.
+        let foot = if head[5] & 0x10 == 0 { 0 } else { 10 };
+        at = at.saturating_add(10 + size + foot);
     }
+    at
+}
+
+fn mp3(data: &[u8]) -> Result<Info> {
+    let mut at = tags(data);
     // Some programs leave zeros after it.
     let gap = data
         .get(at..)

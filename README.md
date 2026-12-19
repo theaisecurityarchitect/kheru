@@ -97,7 +97,8 @@ A template is not trusted. One that loads pictures or media from outside
 itself, or that holds a control, an add-in or a part of an unknown kind, is
 refused. Macros and links to files or programs are left out, and that is
 reported. Nothing of its old slides stays, nor the names of the people who
-commented on them. [SECURITY.md](SECURITY.md) has the details.
+commented on them. [SECURITY.md](SECURITY.md) has the details, and the
+[threat model](docs/THREAT-MODEL.md) what is open.
 
 ## Changing a presentation that exists
 

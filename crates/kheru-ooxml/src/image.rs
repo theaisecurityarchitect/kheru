@@ -325,6 +325,24 @@ pub fn base64(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Writes base64, with the signs at the end.
+pub fn to_base64(data: &[u8]) -> String {
+    const SIGNS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for three in data.chunks(3) {
+        let at = |i: usize| u32::from(three.get(i).copied().unwrap_or(0));
+        let all = at(0) << 16 | at(1) << 8 | at(2);
+        for i in 0..4 {
+            out.push(if i <= three.len() {
+                SIGNS[(all >> (18 - 6 * i) & 63) as usize] as char
+            } else {
+                '='
+            });
+        }
+    }
+    out
+}
+
 /// Writes a PNG of one colour, for tests and placeholders.
 pub fn solid_png(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
     let (width, height) = (width.clamp(1, 4096), height.clamp(1, 4096));

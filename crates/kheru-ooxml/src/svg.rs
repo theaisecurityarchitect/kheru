@@ -12,7 +12,7 @@ use crate::image;
 use crate::xml::{self, Attr, Element};
 
 /// The namespace of SVG.
-const SVG_NS: &str = "http://www.w3.org/2000/svg";
+pub(crate) const SVG_NS: &str = "http://www.w3.org/2000/svg";
 /// The namespace of links between elements.
 const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
 /// The namespace of what every XML element may carry.
@@ -97,7 +97,7 @@ const NOTE_NAMESPACES: &[&str] = &[
     "http://www.figma.com/figma/ns",
 ];
 
-fn is_note_namespace(uri: &str) -> bool {
+pub(crate) fn is_note_namespace(uri: &str) -> bool {
     NOTE_NAMESPACES
         .iter()
         .any(|n| uri == *n || (n.ends_with('/') && uri.starts_with(n)))
@@ -172,7 +172,7 @@ fn value_is_safe(value: &str, sheet: bool, note: bool) -> std::result::Result<()
 
 /// A style sheet without its comments. Holds up to the first backslash
 /// outside of one, after which a sheet is refused anyway.
-fn without_comments(sheet: &str) -> String {
+pub(crate) fn without_comments(sheet: &str) -> String {
     let mut out = String::with_capacity(sheet.len());
     let mut quote: Option<char> = None;
     let mut chars = sheet.chars().peekable();

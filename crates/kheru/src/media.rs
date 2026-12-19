@@ -160,6 +160,8 @@ impl Builder<'_> {
         };
         if info.kind.is_boxed() {
             kheru_ooxml::notes::clear_film(&mut data);
+        } else {
+            data = kheru_ooxml::notes::plain_sound(data);
         }
         self.media_bytes += data.len() as u64;
         self.clips.push(Clip { data, info });

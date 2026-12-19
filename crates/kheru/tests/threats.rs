@@ -1,0 +1,373 @@
+//! What an attacker would try, from the outside: see docs/THREAT-MODEL.md.
+
+mod common;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::time::{Duration, Instant};
+
+use common::{sound, text};
+use kheru::{Assets, Limits, check, render};
+use kheru_ooxml::image::{solid_png, to_base64};
+
+fn dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("kheru-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn kheru(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_kheru"))
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn the_program_prints_no_signs_that_steer_or_hide() {
+    let dir = dir("messages");
+    let odd = "\u{1b}]0;x\u{7}\r\nerror: fake\u{202e}\u{200b}\u{2028}\u{feff}\u{85}\u{e0041}";
+    let quoted = serde_json::to_string(odd).unwrap();
+    for (number, json) in [
+        format!(r#"{{"kheru": 1, "slides": [{{"title": "T", {quoted}: 1}}]}}"#),
+        format!(
+            r#"{{"kheru": 1, "theme": {quoted}, "slides": [{{"title": "T", "layout": {quoted}}}]}}"#
+        ),
+        format!(
+            r#"{{"kheru": 1, "slides": [{{"title": "T", "elements": [{{"type": {quoted}}}, {{"type": "picture", "src": {quoted}, "name": {quoted}}}]}}]}}"#
+        ),
+        format!(
+            r#"{{"kheru": 1, "slides": [{{"title": "T", "equation": {quoted}}}]}}"#
+        ),
+        format!(
+            r#"{{"kheru": 1, "slides": [{{"title": "T", "content": {{"type": "diagram", "source": {quoted}}}}}]}}"#
+        ),
+        format!(r#"{{"kheru": 1, "template": {quoted}, "slides": []}}"#),
+        format!("{{\"kheru\": 1, {odd}"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let name = format!("{number}.json");
+        fs::write(dir.join(&name), json).unwrap();
+        let out = kheru(&dir, &["check", &name]);
+        let said = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+        assert!(matches!(out.status.code(), Some(0 | 1)), "{json}: {said}");
+        assert!(!said.trim().is_empty());
+        for line in said.lines() {
+            assert!(!line.chars().any(kheru::steers), "{line:?}");
+            assert!(!line.starts_with("error: fake"), "{said}");
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn links_do_not_lead_out_of_the_directory() {
+    let dir = dir("links");
+    let inside = dir.join("in");
+    fs::create_dir_all(dir.join("out")).unwrap();
+    fs::create_dir_all(&inside).unwrap();
+    fs::write(dir.join("out/secret.png"), solid_png(4, 4, [1, 2, 3, 255])).unwrap();
+    fs::write(inside.join("own.png"), solid_png(4, 4, [9, 2, 3, 255])).unwrap();
+    std::os::unix::fs::symlink(dir.join("out/secret.png"), inside.join("link.png")).unwrap();
+    std::os::unix::fs::symlink(dir.join("out"), inside.join("way")).unwrap();
+    let whole = dir.join("out/secret.png");
+    for (name, found) in [
+        ("own.png", true),
+        ("link.png", false),
+        ("way/secret.png", false),
+        ("../out/secret.png", false),
+        (whole.to_str().unwrap(), false),
+        ("file:///etc/passwd", false),
+    ] {
+        let json = serde_json::json!({"kheru": 1, "slides": [{"title": "T",
+            "content": {"type": "picture", "src": name, "alt": "A"}}]});
+        fs::write(inside.join("a.json"), json.to_string()).unwrap();
+        let out = kheru(&inside, &["check", "a.json"]);
+        assert_eq!(out.status.success(), found, "{name}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// One file of every kind that can carry notes, with a word in them.
+fn noted() -> Vec<(&'static str, Vec<u8>)> {
+    let part = |marker: u8, body: &[u8]| {
+        [
+            &[0xFF, marker][..],
+            &(body.len() as u16 + 2).to_be_bytes(),
+            body,
+        ]
+        .concat()
+    };
+    let jpeg = [
+        &[0xFF, 0xD8][..],
+        &part(0xE1, b"Exif\0\0SECRET"),
+        &part(0xFE, b"SECRET"),
+        &part(0xC0, &[8, 0, 9, 0, 9, 1, 1, 0x11, 0]),
+        &part(0xDA, &[1, 1, 0, 0, 63, 0]),
+        &[1, 2, 0xFF, 0xD9],
+        b"SECRET",
+    ]
+    .concat();
+    let png = solid_png(9, 9, [1, 2, 3, 255]);
+    let png = [
+        &png[..33],
+        b"\0\0\0\x06tEXtSECRETcrc!",
+        &png[33..],
+        b"SECRET",
+    ]
+    .concat();
+    let gif = b"GIF89a\x09\0\x09\0\x80\0\0abcdef\x21\xFE\x06SECRET\0\x2C\0\0\0\0\x09\0\x09\0\0\x02\x02\x44\x01\0\x3BSECRET".to_vec();
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:i="http://www.inkscape.org/namespaces/inkscape" viewBox="0 0 9 9" i:docname="SECRET"><!-- SECRET --><metadata>SECRET</metadata><image width="9" height="9" href="data:image/jpeg;base64,{}"/></svg>"#,
+        to_base64(&jpeg)
+    );
+    vec![
+        ("a.jpg", jpeg),
+        ("a.png", png),
+        ("a.gif", gif),
+        ("a.svg", svg.into_bytes()),
+    ]
+}
+
+fn holds_secret(pptx: &[u8]) -> Option<String> {
+    let file = sound(pptx);
+    let photo = to_base64(b"0Exif\0\0SECRET");
+    file.parts()
+        .find(|(_, p)| {
+            let has = |w: &[u8]| p.data.windows(w.len()).any(|x| x == w);
+            // Somewhere within base64 too, whatever stands before it.
+            has(b"SECRET") || has(b"RXhpZ") || has(&photo.as_bytes()[4..12])
+        })
+        .map(|(name, _)| name.to_owned())
+}
+
+#[test]
+fn files_do_not_say_who_made_them() {
+    let mp3 = include_bytes!("../../../examples/chime.mp3");
+    let mp3 = [&b"ID3\x03\0\0\0\0\0\x06SECRET"[..], mp3].concat();
+    for (name, data) in noted() {
+        let json = format!(
+            r#"{{"kheru": 1, "slides": [{{"title": "T", "background_picture": "{name}", "content": {{"type": "picture", "src": "{name}", "alt": "A"}}}}]}}"#
+        );
+        let mut assets = Assets::new();
+        assets.insert(name.into(), data);
+        let out = render(json.as_bytes(), &assets, &Limits::default())
+            .unwrap_or_else(|f| panic!("{name}: {f}"));
+        assert_eq!(holds_secret(&out.pptx), None, "{name}");
+    }
+    let json = r#"{"kheru": 1, "slides": [{"title": "T", "content": {"type": "audio", "src": "a.mp3", "alt": "A"}}]}"#;
+    let mut assets = Assets::new();
+    assets.insert("a.mp3".into(), mp3);
+    let out = render(json.as_bytes(), &assets, &Limits::default()).unwrap();
+    assert_eq!(holds_secret(&out.pptx), None);
+}
+
+#[test]
+fn pictures_of_a_template_do_not_say_who_made_them() {
+    const MASTER: &str = "/ppt/slideMasters/slideMaster1.xml";
+    let plain = r#"{"kheru": 1, "slides": [{"title": "T"}]}"#;
+    let out = render(plain.as_bytes(), &Assets::new(), &Limits::default()).unwrap();
+    for (name, data) in noted() {
+        let mut file = sound(&out.pptx);
+        let kind = match name {
+            "a.jpg" => "image/jpeg",
+            "a.png" => "image/png",
+            "a.gif" => "image/gif",
+            _ => "image/svg+xml",
+        };
+        let part = format!("/ppt/media/{name}");
+        file.put(&part, kind, data).unwrap();
+        file.relate(MASTER, kheru_ooxml::ns::rel::IMAGE, &part);
+        let mut assets = Assets::new();
+        assets.insert("t.pptx".into(), file.write().unwrap());
+        let json = r#"{"kheru": 1, "template": "t.pptx", "slides": [{"title": "T"}]}"#;
+        let made = render(json.as_bytes(), &assets, &Limits::default())
+            .unwrap_or_else(|f| panic!("{name}: {f}"));
+        assert!(sound(&made.pptx).contains(&part), "{name}");
+        assert_eq!(holds_secret(&made.pptx), None, "{name}");
+        // A file that is changed keeps what is its own.
+        let json = r#"{"kheru": 1, "edit": "t.pptx", "changes": [{"slide": 1, "title": "N"}]}"#;
+        let made = render(json.as_bytes(), &assets, &Limits::default()).unwrap();
+        assert!(holds_secret(&made.pptx).is_some(), "{name}");
+    }
+}
+
+/// Runs something with as much stack as a thread has that says nothing.
+fn with_small_stack<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(work)
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+#[test]
+fn nesting_does_not_use_up_the_stack() {
+    let nested = |open: &str, inner: &str, close: &str, n: usize| {
+        format!("{}{inner}{}", open.repeat(n), close.repeat(n))
+    };
+    for n in [4, 14, 20, 31, 60, 120, 5000] {
+        let group = nested(
+            r#"{"type": "group", "elements": ["#,
+            r#"{"type": "shape", "content": "x"}"#,
+            "]}",
+            n,
+        );
+        let list = nested(r#"["x", "#, r#""y""#, "]", n);
+        let tex = nested(r"\\sqrt{\\frac{1}{", "x", "}}", n);
+        let open: String = (0..n).map(|i| format!("subgraph s{i}\\n")).collect();
+        let mermaid = format!("{open}x-->y\\n{}", "end\\n".repeat(n));
+        let call = nested("(", "1", ")", n);
+        for json in [
+            format!(r#"{{"kheru": 1, "slides": [{{"title": "T", "elements": [{group}]}}]}}"#),
+            format!(r#"{{"kheru": 1, "slides": [{{"title": "T", "bullets": {list}}}]}}"#),
+            format!(r#"{{"kheru": 1, "slides": [{{"title": "T", "content": {list}}}]}}"#),
+            format!(r#"{{"kheru": 1, "slides": [{{"title": "T", "equation": "{tex}"}}]}}"#),
+            format!(
+                r#"{{"kheru": 1, "slides": [{{"title": "T", "content": {{"type": "diagram", "source": "flowchart TD\n{mermaid}"}}}}]}}"#
+            ),
+            format!(r#"{{"kheru": 1, "slides": [{{"title": "{{{{{call}}}}}"}}]}}"#),
+        ] {
+            with_small_stack(move || {
+                let data = serde_json::json!({"a": 1});
+                let done = kheru::render_with_data(
+                    json.as_bytes(),
+                    Some(&data),
+                    &Assets::new(),
+                    &Limits::default(),
+                );
+                // What is nested a little is drawn, so the rest is not
+                // refused for another reason.
+                if n == 4 {
+                    done.unwrap_or_else(|f| panic!("{json}: {f}"));
+                }
+            });
+        }
+    }
+}
+
+#[test]
+fn nesting_in_files_does_not_use_up_the_stack() {
+    const MASTER: &str = "/ppt/slideMasters/slideMaster1.xml";
+    let plain = r#"{"kheru": 1, "slides": [{"title": "T"}]}"#;
+    let out = render(plain.as_bytes(), &Assets::new(), &Limits::default()).unwrap();
+    for n in [4, 124, 250, 20_000] {
+        let svg = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><filter id="f"><feOffset/></filter><clipPath id="c"><rect width="5" height="5"/></clipPath>{}<rect width="9" height="9"/>{}</svg>"##,
+            r##"<g opacity=".9" clip-path="url(#c)" filter="url(#f)">"##.repeat(n),
+            "</g>".repeat(n)
+        );
+        let mut assets = Assets::new();
+        assets.insert("a.svg".into(), svg.into_bytes());
+        let mut file = sound(&out.pptx);
+        let master = text(&file, MASTER);
+        let kind = file.get(MASTER).unwrap().content_type.clone();
+        let deep = format!(
+            "{}{}</p:spTree>",
+            r#"<p:grpSp><p:nvGrpSpPr><p:cNvPr id="90" name="G"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>"#.repeat(n),
+            "</p:grpSp>".repeat(n)
+        );
+        file.put_xml(MASTER, &kind, master.replace("</p:spTree>", &deep))
+            .unwrap();
+        assets.insert("t.pptx".into(), file.write().unwrap());
+        with_small_stack(move || {
+            for json in [
+                r#"{"kheru": 1, "slides": [{"title": "T", "content": {"type": "picture", "src": "a.svg", "alt": "A"}}]}"#,
+                r#"{"kheru": 1, "template": "t.pptx", "slides": [{"title": "T"}]}"#,
+            ] {
+                let done = render(json.as_bytes(), &assets, &Limits::default());
+                if n == 4 {
+                    done.unwrap_or_else(|f| panic!("{json}: {f}"));
+                }
+            }
+            let _ = kheru_view::draw(
+                &assets["t.pptx"],
+                &kheru_view::Options::default(),
+                &kheru_view::Limits::default(),
+            );
+        });
+    }
+}
+
+#[test]
+fn small_files_that_claim_to_be_large_cost_nothing() {
+    let mut png = solid_png(4, 4, [1, 2, 3, 255]);
+    png[16..24].copy_from_slice(&[0x7F, 0xFF, 0xFF, 0xFF, 0x7F, 0xFF, 0xFF, 0xFF]);
+    let mut open = solid_png(4, 4, [1, 2, 3, 255]);
+    open[33..37].copy_from_slice(&[0xFF; 4]);
+    let gif = b"GIF89a\xFF\xFF\xFF\xFF\xF7\0\0".to_vec();
+    let jpeg = vec![
+        0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 8, 0xFF, 0xFF, 0xFF, 0xFF, 1, 1, 0x11, 0,
+    ];
+    let film = b"\0\0\0\x10ftypisom\0\0\0\0\0\0\0\x01moov\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xF0".to_vec();
+    let wave = b"RIFF\xFF\xFF\xFF\xFFWAVEfmt \xFF\xFF\xFF\xFF".to_vec();
+    let mp3 = b"ID3\x03\0\0\x7F\x7F\x7F\x7F\xFF\xFB\x90\0".to_vec();
+    let zip = b"PK\x05\x06\0\0\0\0\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\0\0".to_vec();
+    let start = Instant::now();
+    for (what, data, refused) in [
+        ("picture", png, true),
+        // Its size is sound; only its pixels break off.
+        ("picture", open, false),
+        ("picture", gif, true),
+        ("picture", jpeg, true),
+        ("video", film, true),
+        ("audio", wave, true),
+        ("audio", mp3, true),
+        ("template", zip, true),
+    ] {
+        let mut assets = Assets::new();
+        assets.insert("a".into(), data);
+        let json = if what == "template" {
+            r#"{"kheru": 1, "template": "a", "slides": [{"title": "T"}]}"#.to_owned()
+        } else {
+            format!(
+                r#"{{"kheru": 1, "slides": [{{"title": "T", "content": {{"type": "{what}", "src": "a", "alt": "A"}}}}]}}"#
+            )
+        };
+        let done = check(json.as_bytes(), &assets, &Limits::default());
+        assert_eq!(done.is_err(), refused, "{json}: {done:?}");
+    }
+    assert!(start.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn text_in_the_workbook_of_a_chart_is_no_formula() {
+    let json = r#"{"kheru": 1, "slides": [{"title": "T", "content": {"type": "chart", "kind": "column",
+        "categories": ["=HYPERLINK(\"http://x\")", "+1", "@SUM(1)"],
+        "series": [{"name": "=1+1", "values": [1, 2, 3]}]}}]}"#;
+    let out = render(json.as_bytes(), &Assets::new(), &Limits::default())
+        .unwrap_or_else(|f| panic!("{f}"));
+    let file = sound(&out.pptx);
+    let (_, book) = file
+        .parts()
+        .find(|(name, _)| name.ends_with(".xlsx"))
+        .unwrap();
+    let book = kheru_ooxml::opc::Package::read(&book.data, &kheru_ooxml::Limits::default());
+    let book = book.unwrap();
+    let mut found = false;
+    for (name, part) in book.parts().filter(|(n, _)| n.contains("/worksheets/")) {
+        let sheet = String::from_utf8_lossy(&part.data);
+        assert!(!sheet.contains("<f"), "{name}: {sheet}");
+        found = true;
+    }
+    assert!(found);
+}
+
+#[test]
+fn the_same_input_gives_the_same_file() {
+    let example = include_bytes!("../../../examples/plant.svg");
+    let mut assets = Assets::new();
+    assets.insert("a.svg".into(), example.to_vec());
+    let json = r#"{"kheru": 1, "slides": [{"title": "T", "notes": "N", "content": {"type": "picture", "src": "a.svg", "alt": "A"}},
+        {"title": "D", "diagram": "flowchart LR\n a --> b"},
+        {"title": "C", "content": {"type": "chart", "kind": "column", "categories": ["a"], "series": [{"name": "s", "values": [1]}]}}]}"#;
+    let once = render(json.as_bytes(), &assets, &Limits::default()).unwrap();
+    let again = render(json.as_bytes(), &assets, &Limits::default()).unwrap();
+    assert!(once.pptx == again.pptx);
+}

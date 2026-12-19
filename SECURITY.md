@@ -1,21 +1,23 @@
 # Security
 
 The input, with its pictures and fonts, is treated as hostile: it may come from
-an AI agent that has been taken over.
+an AI agent that has been taken over. [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md)
+goes through the threats one by one, with the test for each and what is open.
 
 - Nothing in a document is executed.
 - Kheru opens no network connection, and no file a document names unless the
   caller handed it over.
 - Sounds and films are not decoded. Their headers are read with every length
   checked, and films that point to other files are refused.
-- Notes of cameras and programs are taken out of photos (JPEG, PNG) and films
-  (MP4, QuickTime) that are handed over: where and when they were taken, with
-  what, by whom, previews, and what follows the picture. What is seen does not
-  change. Not looked for: notes in GIF, BMP, SVG and MP3 files, tracks of a
-  film that hold data, and pictures that a template or a file to change
-  already has.
-- Messages are shown on one line, without signs that steer a terminal or turn
-  the direction of writing around.
+- Notes of cameras and programs are taken out of pictures (JPEG, PNG, GIF,
+  SVG and the photos within it), films (MP4, QuickTime) and sounds (M4A, MP3,
+  WAV) that are handed over or come with a template: where and when they were
+  taken, with what, by whom, in which directory they lay, previews, and what
+  follows the picture. What is seen does not change. Not looked for: names of
+  parts (`id`) of an SVG, tracks of a film that hold data, EMF and WMF of a
+  template, and what a file that is changed already has.
+- Messages are shown on one line, without signs that steer a terminal, turn
+  the direction of writing around or cannot be seen.
 - Size, nesting, the number of slides, elements, paragraphs, pictures and
   chart values, image dimensions and time are limited; so is the size of the
   file that is written. Reaching a limit is an error, not a crash. The time

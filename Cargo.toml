@@ -12,3 +12,7 @@ publish = false
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+
+# A wrong size must end the program, not go on with a wrong number.
+[profile.release]
+overflow-checks = true

@@ -393,6 +393,19 @@ fn settle(path: &str, root: &serde_json::Value) -> String {
     out
 }
 
+/// Whether a character has no place in a message: control characters, which
+/// steer a terminal, those that end a line or turn the direction of writing
+/// around, so that a line reads other than it is, and those nobody sees.
+pub fn steers(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{AD}' | '\u{34F}' | '\u{61C}' | '\u{115F}' | '\u{1160}'
+            | '\u{17B4}' | '\u{17B5}' | '\u{180B}'..='\u{180F}' | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' | '\u{FFA0}' | '\u{FFF0}'..='\u{FFFB}'
+            | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E0FFF}')
+}
+
 /// Makes a problem safe and short enough to show: its texts quote the
 /// JSON, which may hold very long names, line ends and characters that
 /// steer a terminal.
@@ -401,7 +414,7 @@ fn tidy(mut p: Problem) -> Problem {
         let mut out: String = text
             .chars()
             .take(most)
-            .map(|c| if c.is_control() { ' ' } else { c })
+            .map(|c| if steers(c) { ' ' } else { c })
             .collect();
         if text.chars().nth(most).is_some() {
             out.push_str("...");

@@ -9,7 +9,7 @@ brackets say how far an open item is.
 - [x] JSON format with a version, a JSON Schema generated from the Rust types, and errors with the path, the reason and a suggestion
 - [x] Library API and command line program: `render`, `check`, `schema`
 - [ ] Limits for input size, depth, counts, pictures and time; hostile input tests and fuzzing
-      (done: limits for size, depth, counts, pictures, charts, the written file and time, each with a test that reaches it; tests that damage the examples and a template at random; two independent reviews, the second of reading and changing foreign files, whose findings are fixed and tested (`tests/foreign.rs`). Open: fuzzing with a fuzzer)
+      (done: limits for size, depth, counts, pictures, charts, the written file and time, each with a test that reaches it; tests that damage the examples and a template at random; two independent reviews, the second of reading and changing foreign files, whose findings are fixed and tested (`tests/foreign.rs`); a threat model with a test for each control (`THREAT-MODEL.md`, `tests/threats.rs`). Open: fuzzing with a fuzzer)
 - [x] The same input gives the same bytes
 - [ ] Files open without a repair message in PowerPoint, LibreOffice and Keynote
       (done: the examples open in PowerPoint for Mac, checked by hand with `tools/powerpoint.sh`. Open: LibreOffice, which is not installed here; Keynote, which did not answer to a script on its first start and has to be started once by hand; a check that runs by itself)
