@@ -401,3 +401,20 @@ fn what_stands_below_keeps_off_the_picture() {
         .unwrap_or_else(|f| panic!("{f}"));
     assert_eq!(out.warnings, Vec::new());
 }
+
+#[test]
+fn every_ring_of_a_doughnut_has_labels_that_can_be_read() {
+    let values: Vec<f64> = vec![1.0; 120];
+    let (out, xml) = chart_xml(&json!({"kind": "doughnut", "labels": true, "alt": "x",
+        "series": [{"name": "A", "values": values}, {"name": "B", "values": values}]}));
+    assert_eq!(out.warnings, Vec::new());
+    assert_eq!(xml.matches("<c:dLbl>").count(), 240);
+    let (out, xml) = chart_xml(&json!({"kind": "pie", "labels": true, "alt": "x",
+        "series": [{"name": "A", "values": [1, 2]}, {"name": "B", "values": [1, 2]}]}));
+    let told = out
+        .warnings
+        .iter()
+        .any(|w| w.message.contains("a pie shows one series"));
+    assert!(told, "{:?}", out.warnings);
+    assert_eq!(xml.matches("<c:dLbl>").count(), 2);
+}

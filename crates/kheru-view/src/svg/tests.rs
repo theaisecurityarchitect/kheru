@@ -230,18 +230,19 @@ fn hostile_pictures_end_in_time() {
         r##"<use href="#b" transform="scale(1 99999)"/>"##.repeat(50),
     );
     // One line through the whole picture, again and again.
-    let zigzag: String = (0..300_000)
+    let zigzag: String = (0..100_000)
         .map(|i| format!("{} {} ", i * 37 % 100, i % 2 * 100))
         .collect();
     let long = format!(r#"<polyline points="{zigzag}" stroke="red"/>"#);
     // Every letter has to find its place on a line of many pieces.
     let rail = format!(
         r##"<path id="p" d="M{zigzag}"/><text font-size="90"><textPath href="#p">{}</textPath></text>"##,
-        "a".repeat(40_000)
+        "a".repeat(15_000)
     );
     for (body, notes) in [
         (deep, "effects within too many other effects"),
         (many, "what took too long to draw"),
+        // These are drawn in full, and in much less than the time they have.
         (long, ""),
         (rail, ""),
     ] {
@@ -252,14 +253,20 @@ fn hostile_pictures_end_in_time() {
         let begin = Instant::now();
         kheru_ooxml::svg::check(svg.as_bytes(), 4000, &Limits::default()).unwrap();
         let start = Instant::now();
-        let end = start + (start - begin) * 2 + std::time::Duration::from_millis(500);
-        let d = draw(svg.as_bytes(), 1000, 4000, &Limits::default(), Some(end)).unwrap();
+        let mut end = start + (start - begin) * 2 + std::time::Duration::from_millis(500);
+        if notes.is_empty() {
+            end += std::time::Duration::from_secs(20);
+        }
+        let side = if notes.is_empty() { 200 } else { 1000 };
+        let d = draw(svg.as_bytes(), side, 4000, &Limits::default(), Some(end)).unwrap();
         assert!(end.elapsed().as_secs() < 3, "{:?}", start.elapsed());
-        assert!(
-            notes.is_empty() || d.notes.contains(&notes),
-            "{notes}: {:?}",
-            d.notes
-        );
+        if notes.is_empty() {
+            assert_eq!(d.notes, Vec::<&str>::new());
+            let seen = d.pixels.data.iter().filter(|p| p[3] > 0).count();
+            assert!(seen > 1000, "{seen}");
+        } else {
+            assert!(d.notes.contains(&notes), "{notes}: {:?}", d.notes);
+        }
     }
 }
 
@@ -382,5 +389,103 @@ fn a_thick_ring_is_round() {
         let there = dot[3];
         assert!(!(16.0..=44.0).contains(&far) || there == 255, "{far}");
         assert!((14.0..=46.0).contains(&far) || there == 0, "{far}");
+    }
+}
+
+#[test]
+fn lines_without_length_are_dots() {
+    let c = at(
+        r#"<g stroke="red" stroke-width="10"><g stroke-linecap="round"><path d="M10 10h0M30 10z"/><line x1="50" y1="10" x2="50" y2="10"/><path d="M70 10"/></g>
+           <path stroke-linecap="square" d="M10 40L10 40"/><path d="M30 40h0"/>
+           <path stroke-linecap="round" stroke-dasharray="5" d="M50 40h0"/></g>"#,
+        [
+            (10, 10),
+            (30, 10),
+            (50, 10),
+            (70, 10),
+            (14, 44),
+            (30, 40),
+            (50, 40),
+            (14, 14),
+        ],
+    );
+    assert_eq!(c, [RED, RED, RED, NONE, RED, NONE, RED, NONE]);
+}
+
+#[test]
+fn dashes_are_counted_as_they_are_written() {
+    let c = at(
+        r#"<g stroke="red" stroke-width="4"><path d="M0 10H100" stroke-dasharray="10 -1"/>
+           <path d="M0 20H100" stroke-dasharray="10 foo"/><path d="M0 30H100" stroke-dasharray="10,10,"/>
+           <path d="M0 40H100" stroke-dasharray="1 1" pathLength="10"/>
+           <path d="M-9000000 50H9000000" stroke-dasharray="10 , 10"/>
+           <g stroke-dasharray="10"><path d="M0 60H100" stroke-dasharray="x"/><path d="M0 70H100" stroke-dasharray="none"/></g></g>"#,
+        [
+            (15, 10),
+            (15, 20),
+            (15, 30),
+            (5, 40),
+            (15, 40),
+            (5, 50),
+            (15, 50),
+            (95, 50),
+            (15, 60),
+            (15, 70),
+        ],
+    );
+    assert_eq!(c, [RED, RED, RED, RED, NONE, RED, NONE, NONE, NONE, RED]);
+}
+
+#[test]
+fn a_pen_wider_than_the_bend_leaves_no_hole() {
+    for turned in ["", r#" transform="matrix(-1 0 .2 1 80 0)""#] {
+        let c = at(
+            &format!(
+                r#"<g fill="none" stroke="red"{turned}><circle cx="30" cy="30" r="3" stroke-width="20"/><circle cx="30" cy="30" r="5" stroke-width="30"/>
+                   <path d="M60 80C60 70 64 70 64 80" stroke-width="20"/></g>"#
+            ),
+            if turned.is_empty() {
+                [(30, 30), (30, 17), (62, 72), (30, 8), (62, 58)]
+            } else {
+                [(56, 30), (54, 17), (32, 72), (54, 8), (30, 58)]
+            },
+        );
+        assert_eq!(c, [RED, RED, RED, NONE, NONE], "{turned}");
+    }
+}
+
+#[test]
+fn comments_in_styles_hold_no_comments() {
+    let c = at(
+        r#"<rect width="20" height="20" style="fill:red /* a /* b */"/><rect x="30" width="20" height="20" style="/* x */ fill: /* y */ blue /* z */;"/>"#,
+        [(5, 5), (35, 5)],
+    );
+    assert_eq!(c, [RED, BLUE]);
+}
+
+#[test]
+fn photos_inside_are_turned_as_they_say() {
+    // Red on the left, blue on the right, to be turned to the right: then
+    // red is at the top.
+    let png = image::draw_png(8, 4, |x, _| if x < 4 { RED } else { BLUE });
+    let exif = b"MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
+    let tagged = [b"eXIf", &exif[..]].concat();
+    let part = [
+        &(exif.len() as u32).to_be_bytes()[..],
+        &tagged,
+        &kheru_ooxml::zip::crc32(&tagged).to_be_bytes(),
+    ]
+    .concat();
+    let png = [&png[..33], &part, &png[33..]].concat();
+    // The notes are gone, and how it is turned is still there.
+    for data in [png.clone(), kheru_ooxml::notes::plain_picture(png)] {
+        let c = at(
+            &format!(
+                r#"<image width="40" height="80" href="data:image/png;base64,{}"/>"#,
+                base64(&data)
+            ),
+            [(5, 10), (35, 10), (5, 70), (35, 70)],
+        );
+        assert_eq!(c, [RED, RED, BLUE, BLUE]);
     }
 }

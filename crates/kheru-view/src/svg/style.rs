@@ -270,15 +270,22 @@ impl<'a> Style<'a> {
                     s.miter = value.parse().ok().filter(|v| *v >= 1.0).unwrap_or(s.miter);
                 }
                 "stroke-dasharray" => {
-                    let list: Vec<f64> = value
-                        .split(|c: char| c == ',' || c.is_whitespace())
-                        .filter(|t| !t.is_empty())
-                        .take(1000)
-                        .map_while(|t| length(t, s.slope(), s.size).filter(|v| *v >= 0.0))
-                        .collect();
-                    // An odd number of dashes is gone through twice.
-                    let twice = if list.len() % 2 == 1 { 2 } else { 1 };
-                    s.dash = list.repeat(twice).into();
+                    // One value that is none makes the whole list none.
+                    let one = |t: &str| length(t, s.slope(), s.size).filter(|v| *v >= 0.0);
+                    let list: Option<Vec<f64>> = if value == "none" {
+                        Some(Vec::new())
+                    } else {
+                        let parts = value.split(',').flat_map(|part| {
+                            let empty = part.trim().is_empty().then_some("");
+                            part.split_whitespace().chain(empty)
+                        });
+                        parts.take(1000).map(one).collect()
+                    };
+                    if let Some(list) = list {
+                        // An odd number of dashes is gone through twice.
+                        let twice = if list.len() % 2 == 1 { 2 } else { 1 };
+                        s.dash = list.repeat(twice).into();
+                    }
                 }
                 "stroke-dashoffset" => s.dash_at = long(s.slope()).unwrap_or(0.0),
                 "paint-order" => {

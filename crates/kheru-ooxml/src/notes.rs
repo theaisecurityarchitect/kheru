@@ -8,7 +8,8 @@ use crate::xml::{self, Element, Node};
 use crate::{clip, image, svg};
 
 /// The picture without such notes. What is seen stays byte for byte as it
-/// is, and so do the colour profile and the resolution. A file of another
+/// is, and so do the colour profile, the resolution and how a photo is to be
+/// turned when it is shown. A file of another
 /// kind stays as it is; for an SVG there is [`plain_svg`]. Of one that
 /// breaks off, what can be read stays.
 pub fn plain_picture(data: Vec<u8>) -> Vec<u8> {
@@ -18,6 +19,10 @@ pub fn plain_picture(data: Vec<u8>) -> Vec<u8> {
         png(&data)
     } else if data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a") {
         gif(&data)
+    } else if data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP") {
+        webp(&data)
+    } else if let Some(plain) = tiff(&data) {
+        return plain;
     } else {
         return data;
     };
@@ -30,6 +35,158 @@ pub fn plain_picture(data: Vec<u8>) -> Vec<u8> {
 }
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+/// An Exif part that says nothing but how the picture is to be turned.
+fn only_turned(how: u16) -> Option<Vec<u8>> {
+    let how = u8::try_from(how).ok().filter(|o| (2..=8).contains(o))?;
+    let mut out = b"MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0".to_vec();
+    out.extend([how, 0, 0, 0, 0, 0, 0]);
+    Some(out)
+}
+
+fn webp(data: &[u8]) -> Vec<u8> {
+    let mut out = data[..12].to_vec();
+    let mut at = 12usize;
+    while let Some(head) = data.get(at..at + 8) {
+        let long = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as usize;
+        let end = at.saturating_add(8).saturating_add(long);
+        let end = end.saturating_add(long % 2).min(data.len());
+        if matches!(
+            &head[..4],
+            b"VP8 " | b"VP8L" | b"VP8X" | b"ALPH" | b"ANIM" | b"ANMF" | b"ICCP"
+        ) {
+            let from = out.len();
+            out.extend(&data[at..end]);
+            // It says that there are notes; now there are none.
+            if &head[..4] == b"VP8X"
+                && let Some(flags) = out.get_mut(from + 8)
+            {
+                *flags &= !0x0C;
+            }
+        }
+        at = end;
+    }
+    let long = (out.len() as u32).saturating_sub(8).to_le_bytes();
+    out[4..8].copy_from_slice(&long);
+    out
+}
+
+/// A TIFF, or a picture in the format of Windows that is built like one, with
+/// its notes emptied where they stand. Nothing if it is another file.
+fn tiff(data: &[u8]) -> Option<Vec<u8>> {
+    let little = match data.get(..4)? {
+        b"II*\0" | b"II\xBC\x01" | b"II\xBC\0" => true,
+        b"MM\0*" => false,
+        _ => return None,
+    };
+    let mut out = data.to_vec();
+    let short = |d: &[u8], at: usize| -> Option<u16> {
+        let two = d.get(at..at.checked_add(2)?)?.try_into().ok()?;
+        Some(if little {
+            u16::from_le_bytes(two)
+        } else {
+            u16::from_be_bytes(two)
+        })
+    };
+    let word = |d: &[u8], at: usize| -> Option<usize> {
+        let four = d.get(at..at.checked_add(4)?)?.try_into().ok()?;
+        Some(if little {
+            u32::from_le_bytes(four)
+        } else {
+            u32::from_be_bytes(four)
+        } as usize)
+    };
+    // Each list of entries with whether all in it are notes. A file in which
+    // they go round in circles has an end as well, and so has the work of
+    // emptying the same place again and again.
+    let mut todo = vec![(word(data, 4)?, false)];
+    let mut seen = std::collections::HashSet::new();
+    let mut room = data.len().saturating_mul(2);
+    while let Some((list, all)) = todo.pop() {
+        if seen.len() >= 1000 || !seen.insert(list) {
+            continue;
+        }
+        let Some(count) = short(data, list) else {
+            continue;
+        };
+        let mut at = list.saturating_add(2);
+        for _ in 0..count {
+            let (Some(tag), Some(kind), Some(many)) =
+                (short(data, at), short(data, at + 2), word(data, at + 4))
+            else {
+                break;
+            };
+            let place = at + 8;
+            at += 12;
+            let inner = matches!(tag, 0x8769 | 0x8825 | 0xA005);
+            // Who, when, where and with what; notes of other programs; keys
+            // of Windows; what is told about a page.
+            let note = all
+                || inner
+                || matches!(
+                    tag,
+                    0x010D..=0x0110
+                        | 0x011D
+                        | 0x0131
+                        | 0x0132
+                        | 0x013B
+                        | 0x013C
+                        | 0x02BC
+                        | 0x8298
+                        | 0x83BB
+                        | 0x8649
+                        | 0x935C
+                        | 0x9C9B..=0x9C9F
+                        | 0xA430..=0xA435
+                );
+            if !note {
+                // Further pictures of the same file.
+                if tag == 0x014A {
+                    let one = many == 1;
+                    let from = if one { Some(place) } else { word(data, place) };
+                    let from = from.unwrap_or(usize::MAX);
+                    for i in 0..many.min(100) {
+                        todo.extend(word(data, from.saturating_add(i * 4)).map(|l| (l, false)));
+                    }
+                }
+                continue;
+            }
+            if inner && let Some(list) = word(data, place) {
+                todo.push((list, true));
+            }
+            let each = match kind {
+                3 | 8 => 2,
+                4 | 9 | 11 | 13 => 4,
+                5 | 10 | 12 => 8,
+                _ => 1,
+            };
+            let long = many.saturating_mul(each);
+            let from = if long <= 4 {
+                place
+            } else {
+                word(data, place).unwrap_or(usize::MAX)
+            };
+            // What an inner list holds goes; that there is one may stay.
+            if inner {
+                continue;
+            }
+            let to = from.saturating_add(long).min(data.len());
+            if from < to && to - from <= room {
+                room -= to - from;
+                out[from..to].fill(0);
+            }
+            if let Some(entry) = out.get_mut(place..place + 4)
+                && from == place
+            {
+                entry.fill(0);
+            }
+        }
+        if !all && let Some(next) = word(data, at).filter(|n| *n > 0) {
+            todo.push((next, false));
+        }
+    }
+    Some(out)
+}
 
 fn jpeg(data: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len());
@@ -77,6 +234,13 @@ fn jpeg(data: &[u8]) -> Vec<u8> {
                 out.extend([0xFF, 0xE0, 0, 16]);
                 out.extend(&body[..12]);
                 out.extend([0, 0]);
+            }
+            0xE1 if body.starts_with(b"Exif\0\0") => {
+                if let Some(how) = image::turned(&body[6..]).and_then(only_turned) {
+                    out.extend([0xFF, 0xE1, 0, how.len() as u8 + 8]);
+                    out.extend(b"Exif\0\0");
+                    out.extend(how);
+                }
             }
             // Colours are read by these.
             0xE2 if body.starts_with(b"ICC_PROFILE\0") => out.extend(&data[at..end]),
@@ -160,6 +324,13 @@ fn png(data: &[u8]) -> Vec<u8> {
         };
         if stays {
             out.extend(part);
+        } else if kind == b"eXIf"
+            && let Some(how) = image::turned(&part[8..part.len() - 4]).and_then(only_turned)
+        {
+            out.extend((how.len() as u32).to_be_bytes());
+            let tagged = [b"eXIf", &how[..]].concat();
+            out.extend(&tagged);
+            out.extend(crate::zip::crc32(&tagged).to_be_bytes());
         }
         if kind == b"IEND" {
             return out;
@@ -325,42 +496,106 @@ pub fn plain_sound(data: Vec<u8>) -> Vec<u8> {
     if !is_mp3 {
         return data;
     }
-    // The notes at the end stand one behind the other.
+    // The notes at the end stand one behind the other, some with nothing
+    // between them. No honest file has many.
     let mut end = data.len();
-    loop {
-        let sound = &data[start..end];
-        let long = if sound.len() >= 128 && sound[sound.len() - 128..].starts_with(b"TAG") {
-            128
-        } else if sound.len() >= 32 && sound[sound.len() - 32..].starts_with(b"APETAGEX") {
-            let foot = &sound[sound.len() - 32..];
-            let long = u32::from_le_bytes([foot[12], foot[13], foot[14], foot[15]]) as usize;
-            let head = if foot[23] & 0x80 == 0 { 0 } else { 32 };
-            long.max(32).saturating_add(head)
-        } else if sound.ends_with(b"LYRICS200") && sound.len() >= 15 {
-            let digits = &sound[sound.len() - 15..sound.len() - 9];
-            let long = std::str::from_utf8(digits)
-                .ok()
-                .and_then(|d| d.parse().ok());
-            long.unwrap_or(0usize).saturating_add(15)
-        } else if sound.ends_with(b"LYRICSEND") {
-            // At most 5100 characters stand between the two words.
-            let from = sound.len().saturating_sub(5200);
-            match sound[from..].windows(11).position(|w| w == b"LYRICSBEGIN") {
-                Some(at) => sound.len() - from - at,
-                None => 9,
-            }
-        } else if sound.len() >= 227 && sound[sound.len() - 227..].starts_with(b"TAG+") {
-            227
-        } else {
-            break;
-        };
-        end = end.saturating_sub(long).max(start);
+    for _ in 0..MAX_ENDINGS {
+        match ending(&data[start..end]) {
+            Some(at) => end = start + at,
+            None => break,
+        }
     }
     if (start, end) == (0, data.len()) {
         data
     } else {
         data[start..end].to_vec()
     }
+}
+
+/// The most notes that are looked for at the end of a sound.
+const MAX_ENDINGS: usize = 64;
+
+/// Where the last note at the end of an MP3 begins, if there is one.
+fn ending(sound: &[u8]) -> Option<usize> {
+    let blank = |b: &u8| *b == 0 || b.is_ascii_whitespace();
+    let solid = sound.iter().rposition(|b| !blank(b))? + 1;
+    // A part of a fixed length that begins with a word, and behind which
+    // there is nothing.
+    let fixed = |word: &[u8], long: usize| {
+        let last = sound.len().checked_sub(long)?;
+        if sound[last..].starts_with(word) {
+            return Some(last);
+        }
+        let first = solid.saturating_sub(long);
+        let places = sound.get(first..last + word.len())?;
+        let mut places = places.windows(word.len()).enumerate();
+        // One kind has the name of the other within its own.
+        let other = |at: usize| word == b"TAG" && sound[..first + at].ends_with(b"APE");
+        let (at, _) = places.find(|(at, w)| *w == word && !other(*at))?;
+        Some(first + at)
+    };
+    if let Some(at) = fixed(b"TAG", 128) {
+        return Some(at);
+    }
+    if let Some(at) = fixed(b"APETAGEX", 32) {
+        let foot = &sound[at..at + 32];
+        let long = u32::from_le_bytes([foot[12], foot[13], foot[14], foot[15]]) as usize;
+        let head = if foot[23] & 0x80 == 0 { 0 } else { 32 };
+        return Some((at + 32).saturating_sub(long.max(32).saturating_add(head)));
+    }
+    if let Some(at) = fixed(b"3DI", 10) {
+        let long = sound[at + 6..at + 10]
+            .iter()
+            .fold(0usize, |n, b| n << 7 | usize::from(b & 0x7F));
+        return Some(at.saturating_sub(long + 10));
+    }
+    if let Some(at) = fixed(b"TAG+", 227) {
+        return Some(at);
+    }
+    let sound = &sound[..solid];
+    if sound.ends_with(b"LYRICS200") {
+        let digits = sound.get(solid.checked_sub(15)?..solid - 9)?;
+        let long: usize = std::str::from_utf8(digits).ok()?.parse().ok()?;
+        return Some((solid - 15).saturating_sub(long));
+    }
+    if sound.ends_with(b"LYRICSEND") {
+        // At most 5100 characters stand between the two words.
+        let from = solid.saturating_sub(5200);
+        let begin = sound[from..].windows(11).position(|w| w == b"LYRICSBEGIN");
+        return begin.map(|at| from + at);
+    }
+    None
+}
+
+/// Where the notes behind a sound begin whose length was left open: pieces
+/// with names that are known, which end where the file does.
+fn behind_sound(sound: &[u8]) -> Option<usize> {
+    let named = |at: usize| -> Option<usize> {
+        let head = sound.get(at..at.checked_add(8)?)?;
+        let known = match &head[..4] {
+            b"LIST" => matches!(
+                sound.get(at + 8..at + 12),
+                Some(b"INFO" | b"adtl" | b"exif")
+            ),
+            b"id3 " | b"ID3 " | b"bext" | b"iXML" | b"_PMX" | b"axml" | b"cue " | b"smpl"
+            | b"inst" | b"cart" | b"umid" | b"JUNK" | b"junk" | b"FLLR" | b"PAD " => true,
+            _ => false,
+        };
+        let long = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as usize;
+        let end = (at + 8).checked_add(long)?;
+        (known && end <= sound.len()).then_some((end + long % 2).min(sound.len()))
+    };
+    (0..sound.len()).step_by(2).find(|at| {
+        let mut at = *at;
+        for _ in 0..MAX_ENDINGS {
+            match named(at) {
+                Some(end) if end == sound.len() => return true,
+                Some(end) => at = end,
+                None => return false,
+            }
+        }
+        false
+    })
 }
 
 fn wave(data: &[u8]) -> Vec<u8> {
@@ -374,7 +609,12 @@ fn wave(data: &[u8]) -> Vec<u8> {
             Some(end) if end <= data.len() && !(sound && long == 0) => end,
             _ => data.len(),
         };
-        if sound || matches!(&head[..4], b"fmt " | b"fact") {
+        let open = sound && (long == 0 || long == u32::MAX as usize);
+        if open && let Some(noted) = behind_sound(&data[at + 8..end]) {
+            out.extend(b"data");
+            out.extend((noted as u32).to_le_bytes());
+            out.extend(&data[at + 8..at + 8 + noted]);
+        } else if sound || matches!(&head[..4], b"fmt " | b"fact") {
             out.extend(&data[at..end]);
             if (end - at) % 2 == 1 {
                 out.push(0);
@@ -395,22 +635,52 @@ fn wave(data: &[u8]) -> Vec<u8> {
 
 /// Takes the notes out of a film or sound in an MP4 or QuickTime file: the
 /// places they had become free space, so that nothing moves, and the times
-/// and names in the parts that have to stay are emptied. Tracks of notes,
-/// such as the way a camera went, go with all they hold.
+/// and names in the parts that have to stay are emptied. Only the tracks with
+/// what is seen and heard stay, and closed captions: the way a camera went,
+/// the time of day and titles go with all they hold.
 ///
 /// What a program wrote into the pictures or the sound itself is not found.
 pub fn clear_film(data: &mut [u8]) {
     // Tracks of a film in fragments are needed by the parts that follow.
     let whole = boxes(data, 0, data.len()).all(|b| &b.kind != b"moof");
+    let mut held = Held {
+        // No honest film has more samples than bytes.
+        left: data.len(),
+        places: Vec::new(),
+    };
     let mut at = 0;
     while let Some(b) = next_box(data, at, data.len()) {
         match &b.kind {
-            b"moov" | b"moof" => clear_within(data, &b, whole),
+            b"moov" | b"moof" => clear_within(data, &b, whole, &mut held),
             b"ftyp" | b"styp" | b"mdat" | b"sidx" | b"ssix" | b"mfra" | b"wide" => {}
             _ => b.free(data),
         }
         at = b.end;
     }
+    // Each place is emptied once, however often it is named.
+    held.places.sort_unstable();
+    let mut done = 0;
+    for (from, to) in held.places {
+        let (from, to) = (from.max(done), to.min(data.len()));
+        if from < to {
+            data[from..to].fill(0);
+            done = to;
+        }
+    }
+}
+
+/// Whether a file is a film or sound [`clear_film`] can go through, also one
+/// that is damaged at its end.
+pub fn is_film(data: &[u8]) -> bool {
+    clip::is_boxed(data) && boxes(data, 0, data.len()).any(|b| &b.kind == b"moov")
+}
+
+/// What the tracks that go hold, wherever it lies in the file.
+struct Held {
+    /// How many more samples are looked at.
+    left: usize,
+    /// Where they begin and end.
+    places: Vec<(usize, usize)>,
 }
 
 /// A box of a film: what it is, where it begins, its content and its end.
@@ -489,7 +759,20 @@ fn handler(data: &[u8], media: &Part) -> Option<[u8; 4]> {
     data[b.start..b.end].get(8..12)?.try_into().ok()
 }
 
-fn clear_within(data: &mut [u8], outer: &Part, whole: bool) {
+/// The box that may hold a box others lie in. Films are built in this order
+/// and no deeper, so going through them has an end.
+fn holder(kind: &[u8; 4]) -> Option<&'static [u8; 4]> {
+    Some(match kind {
+        b"trak" => b"moov",
+        b"traf" => b"moof",
+        b"mdia" => b"trak",
+        b"minf" => b"mdia",
+        b"stbl" => b"minf",
+        _ => return None,
+    })
+}
+
+fn clear_within(data: &mut [u8], outer: &Part, whole: bool, held: &mut Held) {
     let mut at = outer.start;
     // Names are told from sounds only by what the track is about.
     let seen = &outer.kind == b"mdia" && handler(data, outer) == Some(*b"vide");
@@ -497,12 +780,15 @@ fn clear_within(data: &mut [u8], outer: &Part, whole: bool) {
         at = b.end;
         match &b.kind {
             b"udta" | b"meta" | b"uuid" | b"free" | b"skip" => b.free(data),
+            // Which other tracks belong to this one, such as its time of day.
+            b"tref" if whole => b.free(data),
             b"trak" if whole && is_noted(data, &b) => {
-                clear_samples(data, &b);
+                hold_samples(data, &b, held);
                 b.free(data);
             }
-            b"trak" | b"traf" | b"mdia" => clear_within(data, &b, whole),
-            b"minf" | b"stbl" => clear_within(data, &b, whole),
+            kind if holder(kind) == Some(&outer.kind) => clear_within(data, &b, whole, held),
+            // In a place where no player looks for it.
+            kind if holder(kind).is_some() => b.free(data),
             // When it was made and last changed, in 32 or in 64 bits.
             b"mvhd" | b"tkhd" | b"mdhd" => {
                 let long = data[b.start..b.end].first() == Some(&1);
@@ -523,15 +809,15 @@ fn clear_within(data: &mut [u8], outer: &Part, whole: bool) {
     }
 }
 
-/// Whether a track holds notes, not something that is seen or heard.
+/// Whether a track holds something else than pictures, sound and captions.
 fn is_noted(data: &[u8], track: &Part) -> bool {
     let media = found(data, track, &[b"mdia"]);
     let kind = media.and_then(|m| handler(data, &m));
-    kind.is_some_and(|k| matches!(&k, b"meta" | b"camm" | b"data"))
+    kind.is_none_or(|k| !matches!(&k, b"vide" | b"soun" | b"clcp" | b"auxv"))
 }
 
-/// Empties all that a track holds, wherever it lies in the file.
-fn clear_samples(data: &mut [u8], track: &Part) {
+/// Remembers where all that a track holds lies in the file.
+fn hold_samples(data: &[u8], track: &Part, held: &mut Held) {
     let Some(table) = found(data, track, &[b"mdia", b"minf", b"stbl"]) else {
         return;
     };
@@ -573,10 +859,8 @@ fn clear_samples(data: &mut [u8], track: &Part) {
         usize::try_from(u64::from_be_bytes(eight)).ok()
     };
     let runs = list(b"stsc").unwrap_or_default();
-    let mut places = Vec::new();
+    let Held { left, places } = held;
     let (mut run, mut sample) = (0usize, 0usize);
-    // No honest film has more of them than bytes.
-    let mut left = data.len();
     'all: for chunk in 0.. {
         let Some(mut at) = place(chunk) else { break };
         let first = |r: usize| number(&runs, 8 + r * 12).map(|v| v as usize);
@@ -586,21 +870,15 @@ fn clear_samples(data: &mut [u8], track: &Part) {
         let many = number(&runs, 12 + run * 12).unwrap_or(0);
         let begin = at;
         for _ in 0..many {
-            let Some(long) = size(sample).filter(|s| *s < left) else {
+            let Some(long) = size(sample).filter(|s| *s < *left) else {
                 places.push((begin, at));
                 break 'all;
             };
-            left -= long.max(1);
+            *left -= long.max(1);
             at = at.saturating_add(long);
             sample += 1;
         }
         places.push((begin, at));
-    }
-    for (from, to) in places {
-        let to = to.min(data.len());
-        if let Some(part) = data.get_mut(from..to) {
-            part.fill(0);
-        }
     }
 }
 
@@ -830,7 +1108,12 @@ mod tests {
         };
         let track = boxed(
             b"trak",
-            &[boxed(b"tkhd", b"t"), boxed(b"udta", b"name")].concat(),
+            &[
+                boxed(b"tkhd", b"t"),
+                boxed(b"mdia", &boxed(b"hdlr", b"\0\0\0\0\0\0\0\0vide")),
+                boxed(b"udta", b"name"),
+            ]
+            .concat(),
         );
         let moov = [
             boxed(b"mvhd", b"m"),

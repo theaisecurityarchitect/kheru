@@ -807,7 +807,7 @@ impl<'a> Painter<'a, '_> {
                 let rule = rule(style.even_odd);
                 self.canvas.cover_by(&shape.outline, m, None, rule)
             } else {
-                self.stroke(&shape.outline, style, own, m)
+                self.stroke(&shape.outline, (style, own), m, at)
             };
             let Some(cover) = cover else { continue };
             if let Some(ink) = self.ink(spec, style, &shape.outline, m) {
@@ -822,15 +822,31 @@ impl<'a> Painter<'a, '_> {
     }
 
     /// What the line of an outline covers.
-    fn stroke(&mut self, outline: &Outline, style: &Style, own: &Own, m: &Matrix) -> Option<Cover> {
+    fn stroke(
+        &mut self,
+        outline: &Outline,
+        (style, own): (&Style, &Own),
+        m: &Matrix,
+        at: usize,
+    ) -> Option<Cover> {
         let by = if own.still { self.unit / m.size() } else { 1.0 };
+        // Dashes may be given in a measure of their own.
+        let said = self
+            .book
+            .get(at, "pathLength")
+            .filter(|_| !style.dash.is_empty());
+        let said = said.and_then(|v| path::Numbers::new(v).number());
+        let unit = match said.filter(|v| *v > 0.0) {
+            Some(said) => outline.length(m.size()) / said,
+            None => by,
+        };
         let pen = Pen {
             width: style.width * by,
-            dash: style.dash.iter().map(|d| d * by).collect(),
+            dash: style.dash.iter().map(|d| d * unit).collect(),
             cap: style.cap,
             join: style.join,
             miter: style.miter,
-            start: style.dash_at * by,
+            start: style.dash_at * unit,
         };
         let [a, b, c, d, ..] = m.0;
         let even = (a * c + b * d).abs() < 1.0e-6 * m.size().powi(2)
@@ -1304,7 +1320,12 @@ impl<'a> Painter<'a, '_> {
             None
         } else {
             *self.inner -= dots;
-            found.and_then(|(data, info)| Pixels::read(&data, &info).ok().map(Rc::new))
+            // Browsers turn a photo that is stored on its side.
+            found.and_then(|(data, info)| {
+                let how = image::orientation(&data).unwrap_or(1);
+                let read = Pixels::read(&data, &info).ok()?;
+                Some(Rc::new(read.turned(how)))
+            })
         };
         if out.is_none() {
             self.note("a picture inside of it");
@@ -1496,6 +1517,8 @@ pub fn draw(
     if book.room.get() == 0 {
         painter.note("rules of a style sheet for very many elements");
     }
+    // The time may have ended within the last outline.
+    painter.late();
     if painter.canvas.dropped() {
         painter.note("an outline with too many corners");
     }

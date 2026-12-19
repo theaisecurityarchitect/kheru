@@ -85,12 +85,7 @@ fn u64_at(d: &[u8], at: usize) -> Option<u64> {
 
 /// Reads what a sound or video file is.
 pub fn sniff(data: &[u8]) -> Result<Info> {
-    if data.get(4..8) == Some(b"ftyp")
-        || matches!(
-            data.get(4..8),
-            Some(b"moov" | b"mdat" | b"wide" | b"free" | b"skip" | b"pnot")
-        )
-    {
+    if is_boxed(data) {
         return movie(data);
     }
     if data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WAVE") {
@@ -178,33 +173,10 @@ struct Film {
 }
 
 fn movie(data: &[u8]) -> Result<Info> {
-    let mut left = MAX_BOXES;
-    let mut film = Film::default();
-    let mut quicktime = true;
-    let mut top = Boxes {
-        data,
-        left: &mut left,
-        broken: false,
-        top: true,
-    };
-    let mut moov = None;
-    while let Some((name, body)) = top.next() {
-        match &name {
-            b"ftyp" => quicktime = body.starts_with(b"qt  "),
-            b"moov" if moov.is_some() => {
-                return Err(bad("the film has more than one list of what it holds"));
-            }
-            b"moov" => moov = Some(body),
-            _ => {}
-        }
-    }
-    if top.broken {
-        return Err(damaged(*top.left));
-    }
-    let Some(moov) = moov else {
+    let (film, quicktime) = film(data, true)?;
+    let Some(mut film) = film else {
         return Err(bad("the film has no list of what it holds"));
     };
-    read_moov(moov, &mut left, &mut film)?;
     if !film.video && !film.sound {
         return Err(bad("the file holds neither sound nor video"));
     }
@@ -228,6 +200,71 @@ fn movie(data: &[u8]) -> Result<Info> {
         height,
         codecs: film.codecs,
     })
+}
+
+/// Follows all the boxes of a film, if it has a list of what it holds, and
+/// says whether it is one of QuickTime. A film that leads to other files, or
+/// may do so in a place that cannot be read, is an error. So is one that is
+/// damaged behind that list, if it has to be `whole`.
+fn film(data: &[u8], whole: bool) -> Result<(Option<Film>, bool)> {
+    let mut left = MAX_BOXES;
+    let mut film = Film::default();
+    let mut quicktime = true;
+    let mut top = Boxes {
+        data,
+        left: &mut left,
+        broken: false,
+        top: true,
+    };
+    let mut moov = None;
+    while let Some((name, body)) = top.next() {
+        match &name {
+            b"ftyp" => quicktime = body.starts_with(b"qt  "),
+            b"moov" if moov.is_some() => {
+                return Err(bad("the film has more than one list of what it holds"));
+            }
+            b"moov" => moov = Some(body),
+            _ => {}
+        }
+    }
+    if top.broken && (whole || moov.is_none()) {
+        return Err(damaged(*top.left));
+    }
+    let Some(moov) = moov else {
+        return Ok((None, quicktime));
+    };
+    read_moov(moov, &mut left, &mut film)?;
+    Ok((Some(film), quicktime))
+}
+
+/// Whether a file is one a player would take for a film in boxes.
+pub fn is_boxed(data: &[u8]) -> bool {
+    matches!(
+        data.get(4..8),
+        Some(b"ftyp" | b"moov" | b"mdat" | b"wide" | b"free" | b"skip" | b"pnot")
+    )
+}
+
+/// Makes sure that a sound or film somebody else put into a document does
+/// not make a player load something from another place: that it is no list of
+/// addresses, and no film that points to other files. A film whose boxes
+/// cannot be followed could do so, so it is an error too. Other kinds of
+/// files are not looked into.
+pub fn stays_here(data: &[u8]) -> Result<()> {
+    if is_boxed(data) {
+        return film(data, false).map(|_| ());
+    }
+    let start = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
+    let start = start.get(..start.len().min(4096)).unwrap_or(start);
+    let start = start.trim_ascii_start();
+    let wide =
+        start.starts_with(&[0xFF, 0xFE, b'<', 0]) || start.starts_with(&[0xFE, 0xFF, 0, b'<']);
+    if wide || start.starts_with(b"<") || start.starts_with(b"[") || start.starts_with(b"#EXT") {
+        return Err(bad(
+            "a list of addresses stands where a sound or film should be",
+        ));
+    }
+    Ok(())
 }
 
 const ELSEWHERE: &str = "the film points to other files, which are not handed over with it";

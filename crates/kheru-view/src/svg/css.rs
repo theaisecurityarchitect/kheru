@@ -154,15 +154,32 @@ fn plain(text: &str) -> String {
 /// Text without the space and the comments around it.
 fn bare(mut text: &str) -> &str {
     loop {
-        text = text.trim();
-        if let Some(rest) = text.strip_prefix("/*") {
-            text = rest.split_once("*/").map_or("", |r| r.1);
-        } else if let Some(at) = text.strip_suffix("*/").and_then(|t| t.rfind("/*")) {
-            text = &text[..at];
-        } else {
-            return text;
+        text = text.trim_start();
+        match text.strip_prefix("/*") {
+            Some(rest) => text = rest.split_once("*/").map_or("", |r| r.1),
+            None => break,
         }
     }
+    // Comments have no comments in them: they are passed from the front.
+    let bytes = text.as_bytes();
+    let (mut at, mut end) = (0, 0);
+    let mut quote = None;
+    while let Some(b) = bytes.get(at) {
+        if quote.is_none() && text[at..].starts_with("/*") {
+            at = text[at + 2..].find("*/").map_or(text.len(), |n| at + n + 4);
+            continue;
+        }
+        match quote {
+            Some(q) if q == *b => quote = None,
+            None if matches!(b, b'"' | b'\'') => quote = Some(*b),
+            _ => {}
+        }
+        at += 1;
+        if !b.is_ascii_whitespace() {
+            end = at;
+        }
+    }
+    &text[..end]
 }
 
 /// The parts of a list. What stands in quotes, brackets and comments is not

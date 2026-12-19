@@ -5,13 +5,17 @@
 //! outline goes round a place. The time grows with the length of the sides
 //! and with the size of the picture, whatever the outline looks like, and
 //! drawing can be stopped in between.
+//!
+//! Where two figures of one outline that go round in opposite directions meet
+//! within a pixel, the sum cannot tell them from a hole, and a fine line may
+//! be seen between them.
 
 use zeno::Fill;
 
 use crate::canvas::{Outline, Step};
 
 /// The most pixels of one cover.
-const MAX_DOTS: usize = 64_000_000;
+const MAX_DOTS: usize = 32_000_000;
 /// How far a curve may be from the straight pieces it is drawn as, in pixels.
 const FINE: f64 = 0.04;
 /// After so many rows passed it is looked whether there is time left.
@@ -89,7 +93,7 @@ fn bend(a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> f64 {
 struct Sheet<'a> {
     /// What changes from pixel to pixel. Each row has two more, for what
     /// lies at its end.
-    sums: Vec<f32>,
+    sums: Vec<f64>,
     width: usize,
     height: usize,
     passed: usize,
@@ -163,8 +167,8 @@ impl Sheet<'_> {
             if right == left + 1 {
                 // All in one pixel: what lies to the right of its middle.
                 let share = (l + r) / 2.0 - left as f64;
-                sums[left] += (high * (1.0 - share)) as f32;
-                sums[left + 1] += (high * share) as f32;
+                sums[left] += high * (1.0 - share);
+                sums[left + 1] += high * share;
                 continue;
             }
             // How much of the pixels up to a place is covered: nothing
@@ -180,7 +184,7 @@ impl Sheet<'_> {
                 let over = (edge - r).max(0.0) * high;
                 let next = until(edge) + over;
                 let covered = next - sum;
-                *to += (covered - before) as f32;
+                *to += covered - before;
                 (sum, before) = (next, covered);
             }
         }
@@ -189,7 +193,7 @@ impl Sheet<'_> {
     fn alpha(&self, rule: Fill) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.width * self.height);
         for row in self.sums.chunks_exact(self.width + 2) {
-            let mut sum = 0.0f32;
+            let mut sum = 0.0f64;
             out.extend(row[..self.width].iter().map(|v| {
                 sum += v;
                 let times = sum.abs();

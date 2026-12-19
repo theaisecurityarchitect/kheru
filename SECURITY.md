@@ -13,13 +13,17 @@ goes through the threats one by one, with the test for each and what is open.
   SVG and the photos within it), films (MP4, QuickTime) and sounds (M4A, MP3,
   WAV) that are handed over or come with a template: where and when they were
   taken, with what, by whom, in which directory they lay, previews, and what
-  follows the picture. Of a film the times, the names of programs and the
-  tracks that hold data, such as the way a camera went, are emptied too.
-  What is seen does not change. Not looked for: names of parts (`id`) of an
-  SVG, what a program wrote into the coded pictures or sound of a film
-  itself, the running time code beside it, data tracks of a film that is cut
-  into fragments, EMF and WMF of a
-  template, and what a file that is changed already has.
+  follows the picture. In a template TIFF, WebP and the photo format of
+  Windows are cleaned as well. Of a film the times and the names of programs
+  are emptied, and only the tracks with pictures, sound and closed captions
+  stay: the way a camera went, the time of day, titles and subtitles go.
+  What is seen does not change; how a photo is to be turned is still said.
+  Not looked for: names of parts (`id`) of an SVG, the description of a
+  colour profile, what a program wrote into the coded pictures or sound
+  itself, such as its name in an MP3, data tracks of a film that is cut into
+  fragments, EMF and WMF of a template, and what a file that is changed
+  already has. HEIC, AVI, WMV, WMA and other media of a template stay as they
+  are, with a warning.
 - Messages are shown on one line, without signs that steer a terminal, turn
   the direction of writing around or cannot be seen.
 - Size, nesting, the number of slides, elements, paragraphs, pictures and
@@ -37,6 +41,9 @@ goes through the threats one by one, with the test for each and what is open.
   - A file that loads a picture or anything else from an address outside
     itself is refused, also where the address is entered as if it were a
     link.
+  - So is a file with a film that points to other files, or may do so in a
+    place that cannot be read, and one with a list of addresses in the place
+    of a film.
   - An SVG in such a file is checked as closely as one that is handed over.
     If it holds more than a drawing it is left out, and the bitmap beside it
     is shown; without one the file is refused.

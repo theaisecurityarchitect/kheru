@@ -212,6 +212,40 @@ impl Pixels {
         })
     }
 
+    /// The picture as it is to be shown if it is stored on its side; `how` as
+    /// Exif counts.
+    pub fn turned(self, how: u16) -> Self {
+        if !(2..=8).contains(&how) {
+            return self;
+        }
+        let (w, h) = (self.width, self.height);
+        let (wide, high) = if how >= 5 { (h, w) } else { (w, h) };
+        let mut data = Vec::with_capacity(self.data.len());
+        for y in 0..high {
+            for x in 0..wide {
+                let (x, y) = match how {
+                    2 => (w - 1 - x, y),
+                    3 => (w - 1 - x, h - 1 - y),
+                    4 => (x, h - 1 - y),
+                    5 => (y, x),
+                    6 => (y, h - 1 - x),
+                    7 => (w - 1 - y, h - 1 - x),
+                    _ => (w - 1 - y, x),
+                };
+                data.push(self.data[y * w + x]);
+            }
+        }
+        let (a, b) = self.natural;
+        Self {
+            width: wide,
+            height: high,
+            data,
+            natural: if how >= 5 { (b, a) } else { (a, b) },
+            notes: self.notes,
+            half: OnceCell::new(),
+        }
+    }
+
     /// The picture at half the size, kept for the next time: many small
     /// ones may show the same picture.
     pub fn half(&self) -> Rc<Self> {

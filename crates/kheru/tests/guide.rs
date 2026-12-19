@@ -50,8 +50,9 @@ fn every_part_has_an_example_without_fault() {
     }
     // None of the elements is left out.
     for kind in kheru::model::ELEMENT_KINDS {
-        let other = *kind == "image";
-        assert!(other || guide::NAMES.contains(kind), "{kind}");
+        let known = *kind == "image" || guide::NAMES.contains(kind);
+        assert!(known && guide::example(kind).is_some(), "{kind}");
+        assert!(guide::schema_of(kind).is_some(), "{kind}");
     }
 }
 

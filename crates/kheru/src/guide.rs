@@ -17,6 +17,8 @@ macro_rules! parts {
         pub fn example(name: &str) -> Option<&'static str> {
             match name {
                 $($name => Some(include_str!(concat!("samples/", $name, ".json"))),)*
+                // Another word for the same.
+                "image" => example("picture"),
                 _ => None,
             }
         }
@@ -89,6 +91,7 @@ fn kind_of(element: &Value) -> Option<&str> {
 /// needs of others. What is a part of its own is only named, so that the
 /// answer stays short.
 pub fn schema_of(name: &str) -> Option<Value> {
+    let name = if name == "image" { "picture" } else { name };
     let mut whole = crate::schema();
     let Value::Object(mut defs) = whole["$defs"].take() else {
         return None;

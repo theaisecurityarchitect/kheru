@@ -818,23 +818,57 @@ fn is_svg(name: &str, content: &str, image: bool, data: &[u8]) -> bool {
                 || start.starts_with(b"\xFE\xFF"))
 }
 
-/// A picture, a sound or a film without what is noted in it. Other parts
-/// stay as they are.
-fn without_notes(mut data: Vec<u8>, content: &str, limits: &PackageLimits) -> Vec<u8> {
+/// Whether a part could be taken for a sound or a film: one that says so, or
+/// one among the media that does not say that it is a picture, or that looks
+/// like a film whatever it says.
+fn may_play(name: &str, content: &str, data: &[u8]) -> bool {
+    let content = content.to_ascii_lowercase();
+    content.starts_with("audio/")
+        || content.starts_with("video/")
+        || name.to_ascii_lowercase().contains("/media/")
+            && (!content.starts_with("image/") || kheru_ooxml::clip::is_boxed(data))
+}
+
+/// A picture, a sound or a film without what is noted in it, by what it is
+/// and not by what it is called. Other parts stay as they are. For a kind
+/// that may hold notes nobody here can take out, its name comes back.
+fn without_notes(
+    mut data: Vec<u8>,
+    name: &str,
+    content: &str,
+    limits: &PackageLimits,
+) -> (Vec<u8>, Option<&'static str>) {
     use kheru_ooxml::{clip, notes};
     let content = content.to_ascii_lowercase();
-    if content.starts_with("image/svg") {
-        notes::plain_svg(data, limits)
-    } else if content.starts_with("audio/") || content.starts_with("video/") {
-        if clip::sniff(&data).is_ok_and(|i| i.kind.is_boxed()) {
-            notes::clear_film(&mut data);
-            data
-        } else {
-            notes::plain_sound(data)
-        }
-    } else {
-        notes::plain_picture(data)
+    let image = content.starts_with("image/");
+    let media = content.starts_with("audio/") || content.starts_with("video/");
+    // A part of a kind of its own, such as a font or a workbook.
+    if !image && !media && !name.to_ascii_lowercase().contains("/media/") {
+        return (data, None);
     }
+    if is_svg(name, &content, image, &data) {
+        return (notes::plain_svg(data, limits), None);
+    }
+    if notes::is_film(&data) {
+        notes::clear_film(&mut data);
+        return (data, None);
+    }
+    if clip::sniff(&data).is_ok() {
+        return (notes::plain_sound(data), None);
+    }
+    let at = |from: usize, word: &[u8]| data.get(from..).is_some_and(|d| d.starts_with(word));
+    let left = if at(4, b"ftyp") {
+        Some("HEIC")
+    } else if at(0, b"RIFF") && at(8, b"AVI ") {
+        Some("AVI")
+    } else if at(0, b"\x30\x26\xB2\x75") {
+        Some("WMV or WMA")
+    } else if media {
+        Some("a sound or film of another kind")
+    } else {
+        None
+    };
+    (notes::plain_picture(data), left)
 }
 
 /// Takes out the SVG of pictures that use one of `bad`; the bitmap that
@@ -1357,6 +1391,8 @@ pub fn read(
     let mut svg_seen: std::collections::HashMap<String, Option<String>> =
         std::collections::HashMap::new();
     let mut dropped: std::collections::BTreeSet<&'static str> = std::collections::BTreeSet::new();
+    // Kinds of media that may say who made them and cannot be cleaned.
+    let mut noted: std::collections::BTreeSet<&'static str> = std::collections::BTreeSet::new();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut todo = vec![ROOT.to_owned()];
     while let Some(source) = todo.pop() {
@@ -1471,10 +1507,22 @@ pub fn read(
         if source == ROOT {
             continue;
         }
+        // A player would load what a film points to from wherever it lies.
+        if let Some(part) = package.get(&source)
+            && may_play(&source, &part.content_type, &part.data)
+            && let Err(e) = kheru_ooxml::clip::stays_here(&part.data)
+        {
+            let name: String = source.chars().take(120).collect();
+            return Err(problem(format!("{name} cannot be carried over: {e}"))
+                .hint("take the sound or film out in PowerPoint and save the file again"));
+        }
         // What cameras and programs note in pictures of a template goes with
         // the names of those who made it. A file that is changed keeps it.
         if !keep_slides && let Some(part) = package.get_mut(&source) {
-            part.data = without_notes(std::mem::take(&mut part.data), &part.content_type, limits);
+            let data = std::mem::take(&mut part.data);
+            let (data, left) = without_notes(data, &source, &part.content_type, limits);
+            part.data = data;
+            noted.extend(left);
         }
         // Parts in XML are carried over as they are, so they have to be
         // well-formed at least, and may only use what they have.
@@ -1571,6 +1619,16 @@ pub fn read(
                 "{links_out} link(s) of the template were taken out: they led to a file or started a program"
             ))
             .hint("links to https, http, mailto and tel addresses and to slides stay"),
+        );
+    }
+    if !noted.is_empty() {
+        let what: Vec<&str> = noted.into_iter().collect();
+        warnings.push(
+            problem(format!(
+                "the template holds media that may say who made them, where and when; that is not taken out of: {}",
+                what.join(", ")
+            ))
+            .hint("save them as PNG, MP4 or MP3 if that matters"),
         );
     }
     if !dropped.is_empty() {

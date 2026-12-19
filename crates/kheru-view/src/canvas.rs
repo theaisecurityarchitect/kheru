@@ -21,7 +21,9 @@ const MAX_PIECES: usize = 1_000_000;
 /// Outlines of more steps are drawn as they are.
 const MAX_GENTLE: usize = 100_000;
 /// The most dashes of one line.
-const MAX_DASHES: f64 = 100_000.0;
+const MAX_DASHES: usize = 200_000;
+/// Up to how many points a line may have to be put together of pieces.
+const MAX_TIGHT: usize = 20_000;
 /// The shortest dash with ends of its own, in pixels.
 const DOT: f64 = 0.05;
 /// Text is drawn in portions of so many steps.
@@ -221,6 +223,10 @@ impl Outline {
         if self.0.len() > MAX_STEPS {
             return None;
         }
+        let seen = self.with_dots(pen.cap != Cap::Butt);
+        if let Some(line) = seen.tight_line(pen, by) {
+            return Some(line);
+        }
         let width = (pen.width * by) as f32;
         if !width.is_finite() {
             return None;
@@ -229,7 +235,7 @@ impl Outline {
         let mut s = Stroke::new(width.clamp(0.6, MAX_PEN));
         s.cap(pen.cap).join(pen.join).miter_limit(pen.miter as f32);
         let mut out: Vec<Command> = Vec::new();
-        zeno::apply(&self.gentle().commands(), Style::Stroke(s), None, &mut out);
+        zeno::apply(&seen.gentle().commands(), Style::Stroke(s), None, &mut out);
         let at = |v: Vector| (f64::from(v.x), f64::from(v.y));
         Some(Self(
             out.into_iter()
@@ -261,59 +267,306 @@ impl Outline {
                 *pair = [pair[0] + more, pair[1] - more];
             }
         }
-        let round: f64 = dash.iter().sum();
+        // Where each dash and each gap ends.
+        let mut ends = Vec::with_capacity(dash.len());
+        let mut round = 0.0;
+        for d in &dash {
+            round += d;
+            ends.push(round);
+        }
         // Not a number is not larger either.
-        if !(round >= 1.0
-            && round.is_finite()
-            && self.reach() / round * (dash.len() as f64) < MAX_DASHES)
-        {
+        if !(round >= 1.0 && round.is_finite()) {
             return None;
         }
-        let begin = {
-            let mut rest = (pen.start * by).rem_euclid(round);
-            let mut at = 0;
-            while rest.is_finite() && rest >= dash[at] && at + 1 < dash.len() {
-                rest -= dash[at];
-                at += 1;
-            }
-            (at, (dash[at] - rest).max(0.0))
+        // Which dash or gap comes after some way, and how much of it is left.
+        let after = |far: f64| {
+            let far = far.rem_euclid(round);
+            let which = ends.partition_point(|e| *e <= far).min(ends.len() - 1);
+            (which, (ends[which] - far).max(0.0))
         };
+        let start = pen.start * by;
+        if !start.is_finite() {
+            return None;
+        }
         let mut out = Self::default();
         for (mut points, closed) in self.flattened(area) {
             if closed && let Some(first) = points.first().copied() {
                 points.push(first);
             }
-            // Which dash or gap it is in, and how much of that is left.
-            let (mut which, mut left) = begin;
-            let Some(first) = points.first() else {
+            let (mut which, mut left) = after(start);
+            let Some(first) = points.first().copied() else {
                 continue;
             };
-            if which % 2 == 0 {
-                out.0.push(Step::Move(first.0, first.1));
+            if points.len() > 1 && points.iter().all(|p| *p == first) {
+                // A line without length is a dot, if it begins with a dash.
+                if which % 2 == 0 {
+                    out.0
+                        .extend([Step::Move(first.0, first.1), Step::Line(first.0, first.1)]);
+                }
+                continue;
             }
+            // Where the last dash that is drawn ended, if the next piece may
+            // go on there.
+            let mut pen_at = None;
             for pair in points.windows(2) {
                 let (a, b) = (pair[0], pair[1]);
-                let long = (b.0 - a.0).hypot(b.1 - a.1);
-                let mut done = 0.0;
-                while long - done > left {
-                    done += left;
-                    let t = done / long;
-                    let (x, y) = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
-                    out.0.push(if which % 2 == 0 {
-                        Step::Line(x, y)
+                let far = |p: Point, q: Point| (q.0 - p.0).hypot(q.1 - p.1);
+                // What lies outside is only passed, however long it is.
+                let pass = |which: usize, left: f64, way: f64| {
+                    if way < left {
+                        (which, left - way)
                     } else {
-                        Step::Move(x, y)
-                    });
-                    which = (which + 1) % dash.len();
-                    left = dash[which];
+                        after(ends[which] - left + way)
+                    }
+                };
+                let Some((p, q)) = within(a, b, area) else {
+                    (which, left) = pass(which, left, far(a, b));
+                    pen_at = None;
+                    continue;
+                };
+                if p != a {
+                    (which, left) = pass(which, left, far(a, p));
+                    pen_at = None;
                 }
-                left -= long - done;
-                if which % 2 == 0 && long > 0.0 {
-                    out.0.push(Step::Line(b.0, b.1));
+                let long = far(p, q);
+                if long > 0.0 {
+                    if which % 2 == 0 && pen_at != Some(p) {
+                        out.0.push(Step::Move(p.0, p.1));
+                    }
+                    let mut done = 0.0;
+                    while long - done > left {
+                        done += left;
+                        let t = done / long;
+                        let (x, y) = (p.0 + (q.0 - p.0) * t, p.1 + (q.1 - p.1) * t);
+                        out.0.push(if which % 2 == 0 {
+                            Step::Line(x, y)
+                        } else {
+                            Step::Move(x, y)
+                        });
+                        which = (which + 1) % dash.len();
+                        left = dash[which];
+                    }
+                    left -= long - done;
+                    if which % 2 == 0 {
+                        out.0.push(Step::Line(q.0, q.1));
+                    }
+                    if out.0.len() > MAX_DASHES {
+                        return None;
+                    }
+                }
+                pen_at = Some(q);
+                if q != b {
+                    (which, left) = pass(which, left, far(q, b));
+                    pen_at = None;
                 }
             }
         }
         Some(out)
+    }
+
+    /// The same with figures of no length as very short lines, if they are
+    /// `seen` as dots, and without them if not.
+    fn with_dots(&self, seen: bool) -> std::borrow::Cow<'_, Self> {
+        // Where the figure began, where it begins in the list, and whether
+        // it has gone anywhere.
+        let mut dots: Vec<(usize, usize, Point)> = Vec::new();
+        let mut begin: Option<(usize, Point)> = None;
+        let mut still = true;
+        let mut end = |begin: Option<(usize, Point)>, still: bool, to: usize| {
+            if let Some((from, p)) = begin
+                && still
+                && to > from + 1
+            {
+                dots.push((from, to, p));
+            }
+        };
+        for (i, s) in self.0.iter().enumerate() {
+            let stays = |x: f64, y: f64| begin.is_some_and(|b| b.1 == (x, y));
+            match *s {
+                Step::Move(x, y) => {
+                    end(begin, still, i);
+                    begin = Some((i, (x, y)));
+                    still = true;
+                }
+                Step::Line(x, y) => still &= stays(x, y),
+                Step::Quad(a, b, x, y) => still &= stays(a, b) && stays(x, y),
+                Step::Cubic(a, b, c, d, x, y) => {
+                    still &= stays(a, b) && stays(c, d) && stays(x, y);
+                }
+                Step::Close => {}
+            }
+        }
+        end(begin, still, self.0.len());
+        if dots.is_empty() {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let mut out = Vec::with_capacity(self.0.len());
+        let mut at = 0;
+        for (from, to, p) in dots {
+            out.extend_from_slice(&self.0[at..from]);
+            if seen {
+                out.extend([Step::Move(p.0, p.1), Step::Line(p.0 + DOT, p.1)]);
+            }
+            at = to;
+        }
+        out.extend_from_slice(&self.0[at..]);
+        std::borrow::Cow::Owned(Self(out))
+    }
+
+    /// The line of a pen that is wider than the bends it follows. Its inner
+    /// edge would turn over there, so it is put together of one piece for
+    /// each straight part and one for each corner. Nothing, if no bend is
+    /// that tight.
+    fn tight_line(&self, pen: &Pen, by: f64) -> Option<Self> {
+        const ALL: [f64; 4] = [f64::MIN, f64::MIN, f64::MAX, f64::MAX];
+        let half = (pen.width * by).clamp(0.6, f64::from(MAX_PEN)) / 2.0;
+        if self.0.len() > MAX_TIGHT {
+            return None;
+        }
+        // Each straight part: where it begins, its direction and its length.
+        type Part = (Point, Point, f64);
+        let straight = |fine: f64| -> Option<Vec<(Vec<Part>, bool)>> {
+            let large = self.moved(&Matrix::scale(fine, fine));
+            let figures = large.flattened(&ALL);
+            if figures.iter().map(|f| f.0.len()).sum::<usize>() > MAX_TIGHT {
+                return None;
+            }
+            let parts = figures.into_iter().map(|(mut points, closed)| {
+                if closed && let Some(first) = points.first().copied() {
+                    points.push(first);
+                }
+                let list = points.windows(2).filter_map(|p| {
+                    let (x, y) = ((p[1].0 - p[0].0) / fine, (p[1].1 - p[0].1) / fine);
+                    let long = x.hypot(y);
+                    let from = (p[0].0 / fine, p[0].1 / fine);
+                    (long > 1.0e-6 && long.is_finite()).then(|| (from, (x / long, y / long), long))
+                });
+                (list.collect(), closed)
+            });
+            Some(parts.collect())
+        };
+        let parts = straight(1.0)?;
+        // How far a corner takes away from the parts beside it on its inner
+        // side, less than zero for one side.
+        let turn = |u: Point, v: Point| {
+            let (cross, dot) = (u.0 * v.1 - u.1 * v.0, u.0 * v.0 + u.1 * v.1);
+            cross / (1.0 + dot).max(1.0e-3)
+        };
+        let tight = parts.iter().any(|(list, closed)| {
+            let n = list.len();
+            (0..n).any(|i| {
+                if !closed && (i == 0 || i + 1 == n) || n < 3 {
+                    return false;
+                }
+                let (before, this, next) = (list[(i + n - 1) % n], list[i], list[(i + 1) % n]);
+                let (a, b) = (turn(before.1, this.1), turn(this.1, next.1));
+                a * b > 0.0 && (a + b).abs() * half > this.2
+            })
+        });
+        if !tight {
+            return None;
+        }
+        // The outer edge shows every corner of the bend larger than it is.
+        let parts = straight(8.0).unwrap_or(parts);
+        let mut out = Self::default();
+        // All go round the same way, so that what they share is not lost.
+        let mut add = |mut points: Vec<Point>| {
+            let area: f64 = (0..points.len())
+                .map(|i| {
+                    let (a, b) = (points[i], points[(i + 1) % points.len()]);
+                    (a.0 - points[0].0) * (b.1 - points[0].1)
+                        - (b.0 - points[0].0) * (a.1 - points[0].1)
+                })
+                .sum();
+            if area < 0.0 {
+                points.reverse();
+            }
+            out.figure(&points);
+        };
+        let disc = |p: Point| -> Vec<Point> {
+            let n = (half.sqrt() * 6.0).ceil().clamp(12.0, 240.0);
+            let at = |i: f64| (i / n * std::f64::consts::TAU).sin_cos();
+            (0..n as usize)
+                .map(|i| at(i as f64))
+                .map(|(s, c)| (p.0 + c * half, p.1 + s * half))
+                .collect()
+        };
+        for (list, closed) in &parts {
+            let n = list.len();
+            for (i, (a, u, long)) in list.iter().enumerate() {
+                let side = (u.1 * half, -u.0 * half);
+                // Square ends go on by half the width.
+                let more = |open: bool| {
+                    let ends = open && !closed && pen.cap == Cap::Square;
+                    if ends { half } else { 0.0 }
+                };
+                let (from, to) = (-more(i == 0), long + more(i + 1 == n));
+                let a0 = (a.0 + u.0 * from, a.1 + u.1 * from);
+                let b = (a.0 + u.0 * to, a.1 + u.1 * to);
+                add(vec![
+                    (a0.0 + side.0, a0.1 + side.1),
+                    (b.0 + side.0, b.1 + side.1),
+                    (b.0 - side.0, b.1 - side.1),
+                    (a0.0 - side.0, a0.1 - side.1),
+                ]);
+                let end = (a.0 + u.0 * long, a.1 + u.1 * long);
+                if !closed && pen.cap == Cap::Round {
+                    if i == 0 {
+                        add(disc(*a));
+                    }
+                    if i + 1 == n {
+                        add(disc(end));
+                    }
+                }
+                if i + 1 == n && !closed {
+                    continue;
+                }
+                // The corner to the next part, on its outer side.
+                let v = list[(i + 1) % n].1;
+                let dot = u.0 * v.0 + u.1 * v.1;
+                let cross = u.0 * v.1 - u.1 * v.0;
+                let r = if cross > 0.0 { half } else { -half };
+                let (p, q) = ((u.1 * r, -u.0 * r), (v.1 * r, -v.0 * r));
+                let cos = ((1.0 + dot) / 2.0).max(0.0).sqrt();
+                let smooth = dot > 0.9;
+                if pen.join == Join::Round && !smooth {
+                    add(disc(end));
+                } else if smooth || pen.join == Join::Miter && cos * pen.miter >= 1.0 {
+                    let by = 1.0 / (2.0 * cos * cos).max(1.0e-6);
+                    add(vec![
+                        end,
+                        (end.0 + p.0, end.1 + p.1),
+                        (end.0 + (p.0 + q.0) * by, end.1 + (p.1 + q.1) * by),
+                        (end.0 + q.0, end.1 + q.1),
+                    ]);
+                } else {
+                    add(vec![
+                        end,
+                        (end.0 + p.0, end.1 + p.1),
+                        (end.0 + q.0, end.1 + q.1),
+                    ]);
+                }
+            }
+        }
+        Some(out)
+    }
+
+    /// How long all its figures are together, measured as if it were `by`
+    /// times as large.
+    pub fn length(&self, by: f64) -> f64 {
+        const ALL: [f64; 4] = [f64::MIN, f64::MIN, f64::MAX, f64::MAX];
+        let large = self.moved(&Matrix::scale(by, by));
+        let mut sum = 0.0;
+        for (points, closed) in large.flattened(&ALL) {
+            let pairs = points.windows(2);
+            sum += pairs
+                .map(|p| (p[1].0 - p[0].0).hypot(p[1].1 - p[0].1))
+                .sum::<f64>();
+            if closed && let [first, .., last] = points.as_slice() {
+                sum += (last.0 - first.0).hypot(last.1 - first.1);
+            }
+        }
+        sum / by
     }
 
     /// The same with its curves in shorter pieces. Zeno moves the
@@ -603,33 +856,6 @@ impl Outline {
             }
         }
         out
-    }
-
-    /// How long the outline is about.
-    fn reach(&self) -> f64 {
-        let mut at = (0.0, 0.0);
-        let mut sum = 0.0;
-        for s in &self.0 {
-            let mut to = |x: f64, y: f64| {
-                sum += (x - at.0).hypot(y - at.1);
-                at = (x, y);
-            };
-            match *s {
-                Step::Move(x, y) => at = (x, y),
-                Step::Line(x, y) => to(x, y),
-                Step::Quad(a, b, x, y) => {
-                    to(a, b);
-                    to(x, y);
-                }
-                Step::Cubic(a, b, c, d, x, y) => {
-                    to(a, b);
-                    to(c, d);
-                    to(x, y);
-                }
-                Step::Close => {}
-            }
-        }
-        sum
     }
 
     fn commands(&self) -> Vec<Command> {
@@ -1325,10 +1551,8 @@ impl Canvas {
         let outside =
             |b: &[f64; 4]| b[0] < area[0] || b[1] < area[1] || b[2] > area[2] || b[3] > area[3];
         // Dashes count from where the line begins, wherever that is.
-        let mut dashed = false;
         if let Some(dashes) = pen.and_then(|p| outline.dashes(p, scale, &area)) {
             outline = dashes;
-            dashed = true;
         }
         if outside(&b) {
             outline = match pen {
@@ -1337,9 +1561,6 @@ impl Canvas {
             };
         }
         if let Some(p) = pen {
-            if !dashed && let Some(dashes) = outline.dashes(p, scale, &area) {
-                outline = dashes;
-            }
             let tips = (p.join == Join::Miter).then(|| outline.tips(width.max(0.6), p.miter));
             if self.late() {
                 return None;

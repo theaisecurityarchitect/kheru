@@ -134,6 +134,97 @@ fn noted() -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
+fn boxed(name: &[u8; 4], body: &[u8]) -> Vec<u8> {
+    [&(body.len() as u32 + 8).to_be_bytes()[..], name, body].concat()
+}
+
+/// A track that holds one sample, which lies at this place of the file.
+/// `address` is where its data lies if not in the file.
+fn track(kind: &[u8; 4], (at, long): (u32, u32), address: &[u8]) -> Vec<u8> {
+    let words = |w: &[u32]| w.iter().flat_map(|w| w.to_be_bytes()).collect::<Vec<u8>>();
+    let mut tkhd = vec![0; 84];
+    tkhd[40..44].copy_from_slice(&0x10000u32.to_be_bytes());
+    tkhd[76..80].copy_from_slice(&(640u32 << 16).to_be_bytes());
+    tkhd[80..84].copy_from_slice(&(360u32 << 16).to_be_bytes());
+    let local = u32::from(address.is_empty()).to_be_bytes();
+    let url = boxed(b"url ", &[&local[..], address].concat());
+    let stbl = [
+        boxed(
+            b"stsd",
+            &[&words(&[0, 1])[..], &boxed(b"avc1", &[0; 78])].concat(),
+        ),
+        boxed(b"stsz", &words(&[0, long, 1])),
+        boxed(b"stsc", &words(&[0, 1, 1, 1, 1])),
+        boxed(b"stco", &words(&[0, 1, at])),
+    ];
+    let minf = [
+        boxed(
+            b"dinf",
+            &boxed(b"dref", &[&words(&[0, 1])[..], &url].concat()),
+        ),
+        boxed(b"stbl", &stbl.concat()),
+    ];
+    let hdlr = [&[0; 8][..], kind, &[0; 12], b"SECRET\0"].concat();
+    let mdia = [boxed(b"hdlr", &hdlr), boxed(b"minf", &minf.concat())];
+    let trak = [boxed(b"tkhd", &tkhd), boxed(b"mdia", &mdia.concat())];
+    boxed(b"trak", &trak.concat())
+}
+
+fn film(more: &[u8]) -> Vec<u8> {
+    let start = [
+        boxed(b"ftyp", b"isom\0\0\0\0"),
+        boxed(b"mdat", b"seenSECRET"),
+    ]
+    .concat();
+    let at = start.len() as u32 - 10;
+    let mut mvhd = vec![0; 100];
+    mvhd[14..20].copy_from_slice(&[2, 88, 0, 0, 5, 220]);
+    let mut moov = boxed(b"mvhd", &mvhd);
+    moov.extend(track(b"vide", (at, 4), b""));
+    for kind in [b"meta", b"fdsc", b"text", b"tmcd", b"gps "] {
+        moov.extend(track(kind, (at + 4, 6), b""));
+    }
+    moov.extend(boxed(b"udta", b"SECRET"));
+    moov.extend(more);
+    [start, boxed(b"moov", &moov)].concat()
+}
+
+/// A sound of each kind with notes wherever there may be some.
+fn noted_sounds() -> Vec<(&'static str, Vec<u8>)> {
+    let mut frame = vec![0xFF, 0xFB, 0x90, 0x00];
+    frame.resize(417, 0);
+    let frames = frame.repeat(20);
+    let tag = [&b"TAGSECRET"[..], &[0; 119]].concat();
+    let late = b"ID3\x04\0\x10\0\0\0\x06SECRET3DI\x04\0\x10\0\0\0\x06";
+    let words = b"LYRICSBEGINSECRETLYRICSEND";
+    let mut foot = b"APETAGEX\xD0\x07\0\0\x26\0\0\0\x01\0\0\0".to_vec();
+    foot.resize(32, 0);
+    let ape = [b"SECRET", &foot[..]].concat();
+    let piece =
+        |name: &[u8], long: u32, body: &[u8]| [name, &long.to_le_bytes()[..], body].concat();
+    let wave = |long: u32| {
+        let mut fmt = vec![1, 0, 1, 0, 64, 31, 0, 0, 128, 62, 0, 0, 2, 0, 16, 0];
+        fmt = piece(b"fmt ", 16, &fmt);
+        let data = piece(b"data", long, &[7; 4000]);
+        let list = piece(b"LIST", 14, b"INFOIARTSECRET");
+        let id3 = piece(b"id3 ", 6, b"SECRET");
+        [&b"RIFF\0\0\0\0WAVE"[..], &fmt, &data, &list, &id3].concat()
+    };
+    vec![
+        (
+            "front.mp3",
+            [b"ID3\x03\0\0\0\0\0\x06SECRET", &frames[..]].concat(),
+        ),
+        ("line.mp3", [&frames[..], &tag, b"\n"].concat()),
+        ("zeros.mp3", [&frames[..], &tag, &[0; 16]].concat()),
+        ("late.mp3", [&frames[..], late, &tag].concat()),
+        ("words.mp3", [&frames[..], words, &ape, &tag].concat()),
+        ("whole.wav", wave(4000)),
+        ("open.wav", wave(0)),
+        ("open2.wav", wave(u32::MAX)),
+    ]
+}
+
 fn holds_secret(pptx: &[u8]) -> Option<String> {
     let file = sound(pptx);
     let photo = to_base64(b"0Exif\0\0SECRET");
@@ -148,8 +239,6 @@ fn holds_secret(pptx: &[u8]) -> Option<String> {
 
 #[test]
 fn files_do_not_say_who_made_them() {
-    let mp3 = include_bytes!("../../../examples/chime.mp3");
-    let mp3 = [&b"ID3\x03\0\0\0\0\0\x06SECRET"[..], mp3].concat();
     for (name, data) in noted() {
         let json = format!(
             r#"{{"kheru": 1, "slides": [{{"title": "T", "background_picture": "{name}", "content": {{"type": "picture", "src": "{name}", "alt": "A"}}}}]}}"#
@@ -160,11 +249,29 @@ fn files_do_not_say_who_made_them() {
             .unwrap_or_else(|f| panic!("{name}: {f}"));
         assert_eq!(holds_secret(&out.pptx), None, "{name}");
     }
-    let json = r#"{"kheru": 1, "slides": [{"title": "T", "content": {"type": "audio", "src": "a.mp3", "alt": "A"}}]}"#;
-    let mut assets = Assets::new();
-    assets.insert("a.mp3".into(), mp3);
-    let out = render(json.as_bytes(), &assets, &Limits::default()).unwrap();
-    assert_eq!(holds_secret(&out.pptx), None);
+    let mut all = noted_sounds();
+    all.push(("a.mp4", film(b"")));
+    for (name, data) in all {
+        let kind = if name == "a.mp4" { "video" } else { "audio" };
+        let json = format!(
+            r#"{{"kheru": 1, "slides": [{{"title": "T", "content": {{"type": "{kind}", "src": "{name}", "alt": "A"}}}}]}}"#
+        );
+        let mut assets = Assets::new();
+        assert!(data.windows(6).any(|w| w == b"SECRET"));
+        let sound_of_it = data.windows(4000).any(|w| w == [7; 4000]);
+        assets.insert(name.into(), data);
+        let out = render(json.as_bytes(), &assets, &Limits::default())
+            .unwrap_or_else(|f| panic!("{name}: {f}"));
+        assert_eq!(holds_secret(&out.pptx), None, "{name}");
+        // What is seen and heard stays.
+        let file = sound(&out.pptx);
+        let has = |w: &[u8]| {
+            file.parts()
+                .any(|(_, p)| p.data.windows(w.len()).any(|x| x == w))
+        };
+        assert!(!sound_of_it || has(&[7; 4000]), "{name}");
+        assert!(name != "a.mp4" || has(b"seen\0\0\0\0\0\0"));
+    }
 }
 
 #[test]
@@ -172,14 +279,44 @@ fn pictures_of_a_template_do_not_say_who_made_them() {
     const MASTER: &str = "/ppt/slideMasters/slideMaster1.xml";
     let plain = r#"{"kheru": 1, "slides": [{"title": "T"}]}"#;
     let out = render(plain.as_bytes(), &Assets::new(), &Limits::default()).unwrap();
+    let mut all = Vec::new();
     for (name, data) in noted() {
-        let mut file = sound(&out.pptx);
         let kind = match name {
             "a.jpg" => "image/jpeg",
             "a.png" => "image/png",
             "a.gif" => "image/gif",
             _ => "image/svg+xml",
         };
+        all.push((name, kind, data.clone()));
+        // What a part is counts, not what it is called.
+        all.push((
+            if name == "a.svg" { "b.png" } else { name },
+            "image/png",
+            data,
+        ));
+    }
+    // A picture as Windows and scanners write it, and one of the web.
+    let tiff = b"II*\0\x08\0\0\0\x02\0\x0F\x01\x02\0\x06\0\0\0\x26\0\0\0\x32\x01\x02\0\x06\0\0\0\x26\0\0\0\0\0\0\0SECRET";
+    all.push(("a.tiff", "image/tiff", tiff.to_vec()));
+    let webp = b"RIFF\x24\0\0\0WEBPVP8X\x0A\0\0\0\x0C\0\0\0\0\0\0\0\0\0EXIF\x06\0\0\0SECRET";
+    all.push(("a.webp", "image/webp", webp.to_vec()));
+    for (name, data) in noted_sounds() {
+        let kind = if name.ends_with("wav") {
+            "audio/wav"
+        } else {
+            "audio/mpeg"
+        };
+        all.push((name, kind, data));
+    }
+    all.push(("a.mp4", "video/mp4", film(b"")));
+    all.push(("b.mp4", "application/octet-stream", film(b"")));
+    all.push((
+        "c.mp4",
+        "video/mp4",
+        [film(b""), b"\0\0\0\x40junk".to_vec()].concat(),
+    ));
+    for (name, kind, data) in all {
+        let mut file = sound(&out.pptx);
         let part = format!("/ppt/media/{name}");
         file.put(&part, kind, data).unwrap();
         file.relate(MASTER, kheru_ooxml::ns::rel::IMAGE, &part);
@@ -195,6 +332,77 @@ fn pictures_of_a_template_do_not_say_who_made_them() {
         let made = render(json.as_bytes(), &assets, &Limits::default()).unwrap();
         assert!(holds_secret(&made.pptx).is_some(), "{name}");
     }
+}
+
+/// A template, and a file that is changed, with this part among its media.
+fn with_media(kind: &str, data: Vec<u8>) -> [Result<kheru::Output, kheru::Failure>; 2] {
+    let plain = r#"{"kheru": 1, "slides": [{"title": "T"}]}"#;
+    let out = render(plain.as_bytes(), &Assets::new(), &Limits::default()).unwrap();
+    let mut file = sound(&out.pptx);
+    file.put("/ppt/media/a.bin", kind, data).unwrap();
+    let master = "/ppt/slideMasters/slideMaster1.xml";
+    let media = "http://schemas.microsoft.com/office/2007/relationships/media";
+    file.relate(master, media, "/ppt/media/a.bin");
+    let mut assets = Assets::new();
+    assets.insert("t.pptx".into(), file.write().unwrap());
+    [
+        r#"{"kheru": 1, "template": "t.pptx", "slides": [{"title": "T"}]}"#,
+        r#"{"kheru": 1, "edit": "t.pptx", "changes": [{"slide": 1, "title": "N"}]}"#,
+    ]
+    .map(|json| render(json.as_bytes(), &assets, &Limits::default()))
+}
+
+#[test]
+fn films_of_a_template_lead_nowhere() {
+    let away = film(&track(b"vide", (0, 0), b"http://evil.example/x.mp4"));
+    let packed = boxed(b"moov", &boxed(b"cmov", b"zz"));
+    let list = br#"<asx version="3.0"><entry><ref href="http://evil.example/x"/></entry></asx>"#;
+    for (kind, data) in [
+        ("video/mp4", away.clone()),
+        ("application/octet-stream", away.clone()),
+        ("image/png", away),
+        ("video/quicktime", packed),
+        ("video/x-ms-asf", list.to_vec()),
+        (
+            "audio/x-mpegurl",
+            b"#EXTM3U\nhttp://evil.example/x".to_vec(),
+        ),
+    ] {
+        for made in with_media(kind, data.clone()) {
+            let problems = made.err().unwrap_or_else(|| panic!("{kind}")).problems;
+            assert!(problems[0].message.contains("a.bin"), "{problems:?}");
+        }
+    }
+    // What cannot be cleaned is told.
+    let [made, _] = with_media("video/x-ms-wmv", b"\x30\x26\xB2\x75 a film".to_vec());
+    let told = made.unwrap().warnings;
+    assert!(told.iter().any(|w| w.message.contains("WMV")), "{told:?}");
+}
+
+#[test]
+fn films_are_cleaned_in_time_and_without_much_stack() {
+    let deep: Vec<u8> = (0..100_000u32)
+        .flat_map(|i| [(8 * (100_000 - i)).to_be_bytes(), *b"trak"].concat())
+        .collect();
+    let many: Vec<u8> = (0..10_000)
+        .flat_map(|_| track(b"meta", (8, 8_000_000), b""))
+        .collect();
+    let mut long = film(&many);
+    long.extend(boxed(b"mdat", &vec![1; 10_000_000]));
+    let words = [&[0xFF, 0xFB, 0x90, 0][..], &[0; 413]].concat().repeat(20);
+    let words = [words, b"LYRICSEND".repeat(1_000_000)].concat();
+    let begun = std::time::Instant::now();
+    with_small_stack(move || {
+        for (kind, data) in [
+            ("video/mp4", film(&deep)),
+            ("video/mp4", long),
+            ("audio/mpeg", words),
+        ] {
+            let [made, _] = with_media(kind, data);
+            made.unwrap_or_else(|f| panic!("{kind}: {f}"));
+        }
+    });
+    assert!(begun.elapsed().as_secs() < 30, "{:?}", begun.elapsed());
 }
 
 /// Runs something with as much stack as a thread has that says nothing.

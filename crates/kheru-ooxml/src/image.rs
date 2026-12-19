@@ -167,15 +167,31 @@ fn jpeg(b: &[u8]) -> Option<Info> {
     None
 }
 
-/// Whether a JPEG says that it is to be turned or mirrored when it is shown,
+/// Whether a photo says that it is to be turned or mirrored when it is shown,
 /// as cameras and telephones do. Office programs show it as it is stored.
 pub fn lies_wrong(data: &[u8]) -> bool {
     orientation(data).is_some_and(|o| (2..=8).contains(&o))
 }
 
-/// How a JPEG is to be turned or mirrored when it is shown, as Exif counts:
-/// 1 is as it is stored. The Exif part is a small TIFF.
+/// How a JPEG or a PNG is to be turned or mirrored when it is shown, as Exif
+/// counts: 1 is as it is stored. The Exif part is a small TIFF.
 pub fn orientation(b: &[u8]) -> Option<u16> {
+    if b.starts_with(b"\x89PNG\r\n\x1a\n") {
+        let mut at = 8usize;
+        for _ in 0..64 {
+            let long = be32(b, at)? as usize;
+            let body = at + 8;
+            let kind = b.get(at + 4..body)?;
+            if kind == b"eXIf" {
+                return turned(b.get(body..body.checked_add(long)?)?);
+            }
+            if kind == b"IDAT" {
+                return None;
+            }
+            at = body.checked_add(long)?.checked_add(4)?;
+        }
+        return None;
+    }
     if !b.starts_with(&[0xFF, 0xD8]) {
         return None;
     }
@@ -193,33 +209,38 @@ pub fn orientation(b: &[u8]) -> Option<u16> {
         if marker == 0xE1
             && let Some(tiff) = part.strip_prefix(b"Exif\0\0")
         {
-            let little = tiff.starts_with(b"II*\0");
-            if !little && !tiff.starts_with(b"MM\0*") {
-                return None;
-            }
-            let short = |at: usize| {
-                let two: [u8; 2] = tiff.get(at..at.checked_add(2)?)?.try_into().ok()?;
-                Some(if little {
-                    u16::from_le_bytes(two)
-                } else {
-                    u16::from_be_bytes(two)
-                })
-            };
-            let four: [u8; 4] = tiff.get(4..8)?.try_into().ok()?;
-            let list = if little {
-                u32::from_le_bytes(four)
-            } else {
-                u32::from_be_bytes(four)
-            } as usize;
-            for i in 0..usize::from(short(list)?) {
-                let entry = list.checked_add(2 + i * 12)?;
-                if short(entry)? == 0x0112 {
-                    return short(entry.checked_add(8)?);
-                }
-            }
-            return None;
+            return turned(tiff);
         }
         at = at.checked_add(2 + len)?;
+    }
+    None
+}
+
+/// What an Exif part, which is a small TIFF, says about the same.
+pub(crate) fn turned(tiff: &[u8]) -> Option<u16> {
+    let little = tiff.starts_with(b"II*\0");
+    if !little && !tiff.starts_with(b"MM\0*") {
+        return None;
+    }
+    let short = |at: usize| {
+        let two: [u8; 2] = tiff.get(at..at.checked_add(2)?)?.try_into().ok()?;
+        Some(if little {
+            u16::from_le_bytes(two)
+        } else {
+            u16::from_be_bytes(two)
+        })
+    };
+    let four: [u8; 4] = tiff.get(4..8)?.try_into().ok()?;
+    let list = if little {
+        u32::from_le_bytes(four)
+    } else {
+        u32::from_be_bytes(four)
+    } as usize;
+    for i in 0..usize::from(short(list)?) {
+        let entry = list.checked_add(2 + i * 12)?;
+        if short(entry)? == 0x0112 {
+            return short(entry.checked_add(8)?);
+        }
     }
     None
 }

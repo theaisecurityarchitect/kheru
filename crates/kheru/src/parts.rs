@@ -363,6 +363,9 @@ impl Builder<'_> {
                 );
                 let new = match drawn {
                     Ok(d) => {
+                        // Without room for it there is no use in drawing it
+                        // once more.
+                        self.bitmaps.insert(media, (None, None));
                         let lacks = (!d.notes.is_empty()).then(|| {
                             format!(
                                 "programs that cannot show SVG, such as PowerPoint before 2016, show a bitmap that differs from it in: {}",
@@ -1135,10 +1138,6 @@ impl Builder<'_> {
         if free {
             labels.position = Some("outEnd");
         }
-        let Some(series) = plot.series.first_mut() else {
-            return;
-        };
-        let total: f64 = series.values.iter().flatten().map(|v| v.abs()).sum();
         // About as large as the pie is drawn, with a title and a legend.
         let (mut wide, mut high) = (frame.w, frame.h);
         if e.title.is_some() {
@@ -1158,59 +1157,66 @@ impl Builder<'_> {
         };
         let back = self.design.rgb(&Color::scheme(SchemeColor::Bg1));
         let (light, dark) = ([255, 255, 255], [17, 24, 39]);
-        let mut at = -90.0;
-        let mut each = Vec::new();
-        for (i, value) in series.values.iter().enumerate().take(100) {
-            let part = value.map_or(0.0, |v| v.abs() / total.max(f64::MIN_POSITIVE));
-            let swing = part * 360.0;
-            let mid = at + swing / 2.0;
-            at += swing;
-            if free {
-                let mut lines = Vec::new();
-                if labels.category {
-                    lines.push(width(categories.get(i).map_or("", String::as_str)));
+        let is_pie = matches!(plot.kind, PlotKind::Pie);
+        // Of a pie only the first series is seen, of a ring all are.
+        for series in plot
+            .series
+            .iter_mut()
+            .take(if is_pie { 1 } else { usize::MAX })
+        {
+            let total: f64 = series.values.iter().flatten().map(|v| v.abs()).sum();
+            let mut at = -90.0;
+            let mut each = Vec::new();
+            for (i, value) in series.values.iter().enumerate() {
+                let part = value.map_or(0.0, |v| v.abs() / total.max(f64::MIN_POSITIVE));
+                let swing = part * 360.0;
+                let mid = at + swing / 2.0;
+                at += swing;
+                if free {
+                    let mut lines = Vec::new();
+                    if labels.category {
+                        lines.push(width(categories.get(i).map_or("", String::as_str)));
+                    }
+                    if labels.value || labels.percent {
+                        let format = labels.number_format.as_deref();
+                        let text = if labels.percent {
+                            kheru_view::number_text(part, format.unwrap_or("0%"), "en")
+                        } else {
+                            let format = format.unwrap_or("General");
+                            kheru_view::number_text(value.unwrap_or(0.0), format, "en")
+                        };
+                        lines.push(width(&text));
+                    }
+                    let widest = lines.iter().copied().fold(0.0, f64::max) + 4.0;
+                    let tall = lines.len() as f64 * size * 1.2;
+                    if is_pie && !kheru_view::slice_holds(full, mid, swing, widest, tall) {
+                        // Beside the narrowest ones PowerPoint makes room itself,
+                        // with a line that leads there.
+                        each.push(c::PointLabel {
+                            position: (part <= 0.06).then_some("bestFit"),
+                            ..c::PointLabel::default()
+                        });
+                        continue;
+                    }
                 }
-                if labels.value || labels.percent {
-                    let format = labels.number_format.as_deref();
-                    let text = if labels.percent {
-                        kheru_view::number_text(part, format.unwrap_or("0%"), "en")
-                    } else {
-                        let format = format.unwrap_or("General");
-                        kheru_view::number_text(value.unwrap_or(0.0), format, "en")
-                    };
-                    lines.push(width(&text));
-                }
-                let widest = lines.iter().copied().fold(0.0, f64::max) + 4.0;
-                let tall = lines.len() as f64 * size * 1.2;
-                if matches!(plot.kind, PlotKind::Pie)
-                    && !kheru_view::slice_holds(full, mid, swing, widest, tall)
-                {
-                    // Beside the narrowest ones PowerPoint makes room itself,
-                    // with a line that leads there.
-                    each.push(c::PointLabel {
-                        position: (part <= 0.06).then_some("bestFit"),
-                        ..c::PointLabel::default()
-                    });
-                    continue;
-                }
+                let own = series.point_colors.get(i).copied().flatten();
+                let on = own.unwrap_or(style.palette[i % style.palette.len()]);
+                let on = self.design.rgb_over(&on, back);
+                let better = kheru_ooxml::color::contrast(light, on)
+                    >= kheru_ooxml::color::contrast(dark, on);
+                let [r, g, b] = if better { light } else { dark };
+                each.push(c::PointLabel {
+                    look: Some(kheru_ooxml::text::RunProps {
+                        fill: Some(Fill::Solid(Color::rgb(r, g, b))),
+                        ..kheru_ooxml::text::RunProps::default()
+                    }),
+                    position: free.then_some("inEnd"),
+                    ..c::PointLabel::default()
+                });
             }
-            let own = series.point_colors.get(i).copied().flatten();
-            let on = own.unwrap_or(style.palette[i % style.palette.len()]);
-            let on = self.design.rgb_over(&on, back);
-            let better =
-                kheru_ooxml::color::contrast(light, on) >= kheru_ooxml::color::contrast(dark, on);
-            let [r, g, b] = if better { light } else { dark };
-            each.push(c::PointLabel {
-                look: Some(kheru_ooxml::text::RunProps {
-                    fill: Some(Fill::Solid(Color::rgb(r, g, b))),
-                    ..kheru_ooxml::text::RunProps::default()
-                }),
-                position: free.then_some("inEnd"),
-                ..c::PointLabel::default()
-            });
+            series.point_labels = each;
+            series.labels.get_or_insert_with(|| labels.clone());
         }
-        series.point_labels = each;
-        series.labels.get_or_insert_with(|| labels.clone());
     }
 
     fn plot_kind(&self, kind: ChartKind, e: &ChartEl, points: usize) -> PlotKind {
@@ -1521,7 +1527,7 @@ impl Builder<'_> {
                 Some("leave out \"filled\" to see the markers"),
             );
         }
-        if round && e.series.len() > 1 {
+        if e.kind == ChartKind::Pie && e.series.len() > 1 {
             self.warn(
                 &format!("{path}/series"),
                 "a pie shows one series; the others are in the data but not drawn",
