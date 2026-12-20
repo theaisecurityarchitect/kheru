@@ -118,9 +118,10 @@ pub fn draw_svg(
 }
 
 /// Turns a metafile of Windows (EMF, EMF+ or WMF) into an SVG, and says what
-/// is missing in it.
-pub fn metafile_svg(data: &[u8]) -> Result<(String, Vec<&'static str>), String> {
-    let drawing = metafile::to_svg(data)?;
+/// is missing in it. When the time is over, the rest is left out.
+pub fn metafile_svg(data: &[u8], time: Duration) -> Result<(String, Vec<&'static str>), String> {
+    let end = std::time::Instant::now().checked_add(time);
+    let drawing = metafile::to_svg(data, end)?;
     Ok((drawing.svg, drawing.notes))
 }
 

@@ -272,7 +272,9 @@ impl Film {
                     // The table stands on its head.
                     let (column, row) = (columns - 1 - i % columns, rows - 1 - i / columns);
                     let off = |v: usize, target: usize, scale: f64| {
-                        ((v as f64 - target as f64) * scale).round() as i64
+                        ((v as f64 - target as f64) * scale)
+                            .round()
+                            .clamp(-1.0e9, 1.0e9) as i64
                     };
                     let mut sx = x + off(column, k.target.0, scale.0);
                     let mut sy = y + off(row, k.target.1, scale.1);

@@ -1,6 +1,8 @@
 //! A slide: what the master, the layout and the slide itself put on it, in
 //! that order.
 
+mod net;
+
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Instant;
@@ -9,9 +11,12 @@ use kheru_ooxml::ns::{self, rel};
 use kheru_ooxml::theme::Theme;
 use kheru_ooxml::{Element, Package};
 
+pub use net::Net;
+use net::{Own, Parts};
+
 use crate::Limits;
 use crate::behind::{Mark, MarkKind};
-use crate::canvas::{Canvas, Matrix, Outline, Paint, Rgba, Step};
+use crate::canvas::{Canvas, Change, Matrix, Outline, Paint, Rgba, Step};
 use crate::custom;
 use crate::fonts;
 use crate::math;
@@ -19,7 +24,7 @@ use crate::pixels::Pixels;
 use crate::preset::{self, Part};
 use crate::solid::Solid;
 use crate::style::{
-    Effects, EndKind, Fill, Lean, Line, Look, Mirror, fill_of, length, number, share, yes,
+    Effects, EndKind, Fill, Lean, Line, Look, Mirror, Soft, fill_of, length, number, share, yes,
 };
 use crate::text::{
     self, Align, Anchor, Board, Face, Fancy, Ink, Kept, OBJECT, Para, RowAt, Space, Span, Upright,
@@ -41,10 +46,14 @@ pub struct Deck<'a> {
     pub slides: Vec<String>,
     /// The size of the slides in points.
     pub size: (f64, f64),
+    /// The main part and its name.
     root: Element,
+    main: String,
     table_styles: Option<Element>,
     parts: std::cell::RefCell<HashMap<String, Rc<Element>>>,
     pictures: std::cell::RefCell<Pictures>,
+    /// How large ink is and how far its lines reach beyond its points.
+    inks: std::cell::RefCell<HashMap<String, Option<InkSize>>>,
     /// The mean colours of pictures that fill letters, and how many pixels
     /// may still be looked at for them.
     letters: std::cell::RefCell<HashMap<String, Option<[u8; 3]>>>,
@@ -54,12 +63,35 @@ pub struct Deck<'a> {
     pub gaps: Option<text::Gaps>,
 }
 
+#[derive(Clone, Copy)]
+struct InkSize {
+    size: (f64, f64),
+    edge: f64,
+}
+
 #[derive(Default)]
 struct Pictures {
     /// Pictures that were read, or why they cannot be shown.
     known: HashMap<String, Result<Rc<Pixels>, &'static str>>,
     /// How many pixels are kept.
     kept: u64,
+}
+
+impl Pictures {
+    /// Keeps a picture, but no more than so many pixels of all.
+    fn keep(&mut self, name: String, found: Result<Rc<Pixels>, &'static str>, most: u64) {
+        if let Ok(p) = &found {
+            // Smaller ones may be made of it, a third of it together.
+            let size = (p.width * p.height) as u64 * 4 / 3;
+            if self.kept + size > most {
+                // Those that were read before are read again if need be.
+                self.known.retain(|_, p| p.is_err());
+                self.kept = 0;
+            }
+            self.kept += size;
+        }
+        self.known.insert(name, found);
+    }
 }
 
 /// Where a shape lies, and how its neighbours in a group are placed.
@@ -119,11 +151,16 @@ struct Watch {
 enum Only {
     Body,
     Words,
+    /// Of the body, what is within its line, or this.
+    Fill,
+    Line,
 }
 
 /// How a shape and its words stand in space.
 #[derive(Debug, Clone, PartialEq, Default)]
 struct Stand {
+    /// Whether it is a group.
+    group: bool,
     body: Option<Solid>,
     words: Option<Solid>,
     /// Whether there are shapes with shadows in a group, and some that stand
@@ -171,6 +208,13 @@ pub struct Page<'d, 'a> {
     /// The marks of a series of a chart that has effects, kept until it is
     /// complete.
     pub marks: Option<Vec<Drawn>>,
+    /// The part of the chart that is being drawn.
+    chart: String,
+    /// The parts of the layout and of the master.
+    above: [String; 2],
+    /// Pictures that mark lists in what is behind slides, by the element
+    /// that names them.
+    dots: std::cell::RefCell<HashMap<usize, Option<Rc<Pixels>>>>,
     /// How the group around is turned in space, and its middle.
     camera: Option<(Solid, (f64, f64))>,
     /// Whether the line at hand is drawn without its effects, which are
@@ -218,9 +262,11 @@ impl<'a> Deck<'a> {
             limits,
             slides,
             root,
+            main,
             table_styles,
             parts: Default::default(),
             pictures: Default::default(),
+            inks: Default::default(),
             letters: Default::default(),
             letter_pixels: std::cell::Cell::new(crate::MAX_LETTER_PIXELS),
             deadline: std::cell::Cell::new(Instant::now() + limits.max_time),
@@ -288,9 +334,17 @@ impl<'a> Deck<'a> {
             }
             if crate::ink::is_one(data) {
                 let root = kheru_ooxml::xml::parse(data, &self.limits.package).map_err(|_| kind)?;
-                return crate::ink::read(&root)
-                    .and_then(|ink| self.own_svg(&ink.svg))
-                    .map_err(|_| kind);
+                let ink = crate::ink::read(&root).map_err(|_| kind)?;
+                let mut pixels = self.own_svg(&ink.svg).map_err(|_| kind)?;
+                let own = InkSize {
+                    size: ink.size,
+                    edge: ink.edge,
+                };
+                self.inks.borrow_mut().insert(name.to_owned(), Some(own));
+                if ink.cut {
+                    pixels.notes.push("the last lines of very much ink");
+                }
+                return Ok(pixels);
             }
             let info = kheru_ooxml::image::sniff(data, u32::MAX, &self.limits.package)
                 .map_err(|_| kind)?;
@@ -321,23 +375,40 @@ impl<'a> Deck<'a> {
             Ok(pixels)
         };
         let found = read().map(Rc::new);
-        if let Ok(p) = &found {
-            // Smaller ones may be made of it, a third of it together.
-            let size = (p.width * p.height) as u64 * 4 / 3;
-            if all.kept + size > self.limits.max_pixels_kept {
-                // Those that were read before are read again if need be.
-                all.known.retain(|_, p| p.is_err());
-                all.kept = 0;
-            }
-            all.kept += size;
+        all.keep(name.to_owned(), found.clone(), self.limits.max_pixels_kept);
+        found
+    }
+
+    /// A picture of the file in changed colours. They are changed before
+    /// anything is made smaller or smoother: otherwise a colour that is
+    /// exchanged would stay at every edge, mixed with its neighbour.
+    fn recolored(
+        &self,
+        name: &str,
+        shown: u64,
+        changes: &[Change],
+    ) -> Result<Rc<Pixels>, &'static str> {
+        let own = self.picture(name, shown)?;
+        if changes.is_empty() {
+            return Ok(own);
         }
-        all.known.insert(name.to_owned(), found.clone());
+        // No part has a name with a line break in it.
+        let key = format!("{name}\n{changes:?}");
+        if let Some(p) = self.pictures.borrow().known.get(&key) {
+            return p.clone();
+        }
+        let found =
+            Ok(Rc::new(own.recolored(|c| {
+                changes.iter().fold(c, |c, change| change.of(c))
+            })));
+        let most = self.limits.max_pixels_kept;
+        self.pictures.borrow_mut().keep(key, found.clone(), most);
         found
     }
 
     /// A metafile of Windows, drawn by way of an SVG.
     fn metafile(&self, data: &[u8]) -> Result<Pixels, String> {
-        let drawing = crate::metafile::to_svg(data)?;
+        let drawing = crate::metafile::to_svg(data, Some(self.deadline.get()))?;
         let mut pixels = self.own_svg(&drawing.svg)?;
         pixels.notes = drawing.notes.into_iter().chain(pixels.notes).collect();
         Ok(pixels)
@@ -363,6 +434,18 @@ impl<'a> Deck<'a> {
     pub fn late(&self) -> bool {
         Instant::now() > self.deadline.get()
     }
+}
+
+/// A way in whole pixels, no longer than any picture is wide.
+fn pixels(v: f64) -> i64 {
+    v.round().clamp(-1.0e9, 1.0e9) as i64
+}
+
+/// The effects of something, as a list or as a net.
+fn effects_in(props: &Element) -> Option<&Element> {
+    props
+        .elements()
+        .find(|e| &*e.ns == ns::A && matches!(e.local(), "effectLst" | "effectDag"))
 }
 
 /// The properties of a shape: `p:spPr`, or `p:grpSpPr` of a group.
@@ -570,6 +653,9 @@ impl<'d, 'a> Page<'d, 'a> {
             only: None,
             skip: None,
             marks: None,
+            chart: String::new(),
+            above: [layout_name.to_owned(), master_name.clone()],
+            dots: Default::default(),
             camera: None,
             bare: false,
             formulas: std::cell::Cell::new(MAX_FORMULAS),
@@ -622,7 +708,8 @@ impl<'d, 'a> Page<'d, 'a> {
                 .note("drawing took too long; what comes last is missing");
         }
         if page.canvas.dropped() {
-            page.look.note("a shape with too many points is missing");
+            page.look
+                .note("a shape with too many points or too large a one is missing");
         }
         Ok(page)
     }
@@ -821,23 +908,24 @@ impl<'d, 'a> Page<'d, 'a> {
         let Some(name) = self.deck.package.target(source.part, id) else {
             return false;
         };
-        let ink = self
-            .deck
-            .package
-            .get(&name)
-            .filter(|p| crate::ink::is_one(&p.data))
-            .and_then(|p| kheru_ooxml::xml::parse(&p.data, &self.deck.limits.package).ok())
-            .and_then(|root| crate::ink::read(&root).ok());
         let Some(xfrm) = el.elements().find(|e| e.local() == "xfrm") else {
             return false;
         };
-        let shown = (self.canvas.width * self.canvas.height) as u64;
-        let Some(ink) = ink.filter(|_| self.deck.picture(&name, shown).is_ok()) else {
-            return false;
-        };
         if !self.count() {
+            return true;
+        }
+        let part = self.deck.package.get(&name);
+        if !part.is_some_and(|p| crate::ink::is_one(&p.data)) {
             return false;
         }
+        // Its size is known from when it was read as a picture.
+        let shown = (self.canvas.width * self.canvas.height) as u64;
+        if self.deck.picture(&name, shown).is_err() {
+            return false;
+        }
+        let Some(ink) = self.deck.inks.borrow().get(&name).copied().flatten() else {
+            return false;
+        };
         // The frame is that of the points, with the width of the pen or
         // without; what the lines add goes beyond it.
         let per = 72.0 / 2540.0;
@@ -933,12 +1021,15 @@ impl<'d, 'a> Page<'d, 'a> {
             }),
             None => None,
         };
-        let mut effects = self.look.effects(props.child(ns::A, "effectLst"), None);
+        let mut effects = self.look.effects(effects_in(props), None);
         if self.skip == Some(Skip::Shadows) {
             effects.soft.retain(|s| s.grow > 0.0);
         }
         if self.layers(&effects, false, "a group") {
-            let mut stand = Stand::default();
+            let mut stand = Stand {
+                group: true,
+                ..Stand::default()
+            };
             el.walk(&mut |e| match e.local() {
                 "outerShdw" | "prstShdw" | "effectRef" => stand.shadows |= effects.mirror.is_some(),
                 "scene3d" | "sp3d" => stand.solids |= !effects.soft.is_empty(),
@@ -1040,6 +1131,7 @@ impl<'d, 'a> Page<'d, 'a> {
             None => styled(&self.look, "fillRef")
                 .map_or(Fill::None, |(i, c)| self.look.style_fill(i, c)),
         };
+        let mut behind = None;
         if el.local() == "pic" {
             let blip = el.child(ns::P, "blipFill");
             let picture = blip
@@ -1050,17 +1142,19 @@ impl<'d, 'a> Page<'d, 'a> {
                     Fill::None
                 });
             // What is transparent in a picture shows its fill.
-            if fill != Fill::None {
-                self.parts(&parts, &m, &fill, None, &Effects::default(), frame, source);
-            }
-            fill = picture;
+            behind = Some(std::mem::replace(&mut fill, picture)).filter(|f| *f != Fill::None);
         } else if el.local() == "cxnSp" {
             fill = Fill::None;
         }
         let lines: Vec<&Element> = props.iter().filter_map(|p| p.child(ns::A, "ln")).collect();
-        let line = self.look.line(&lines, styled(&self.look, "lnRef"));
+        let mut line = self.look.line(&lines, styled(&self.look, "lnRef"));
+        match self.only {
+            Some(Only::Fill) => line = None,
+            Some(Only::Line) => (fill, behind) = (Fill::None, None),
+            _ => {}
+        }
         let effects = self.look.effects(
-            props.iter().find_map(|p| p.child(ns::A, "effectLst")),
+            props.iter().find_map(|p| effects_in(p)),
             styled(&self.look, "effectRef"),
         );
         let mut effects = if self.bare {
@@ -1075,7 +1169,13 @@ impl<'d, 'a> Page<'d, 'a> {
             && line
                 .as_ref()
                 .is_some_and(|l| l.head.is_some() || l.tail.is_some());
-        let apart = if ends && !effects.soft.is_empty() {
+        // Nor is the shadow of a picture seen between it and its fill.
+        // What changes all of a shape needs all of it.
+        let changed = effects.blur > 0.0 || effects.over.is_some() || effects.net.is_some();
+        let whole = ends || behind.is_some() || changed;
+        let some =
+            changed || !effects.soft.is_empty() || behind.is_some() && !effects.inner.is_empty();
+        let apart = if whole && some {
             effects.clone()
         } else {
             Effects {
@@ -1115,17 +1215,30 @@ impl<'d, 'a> Page<'d, 'a> {
             return;
         }
         if self.layers(&apart, stand != Stand::default(), "a shape") {
-            self.bare = ends;
+            self.bare = whole;
             // The outline reaches out of the shape by half its width.
             let rim = line.as_ref().map_or(0.0, |l| l.pen.width / 2.0);
             let center = self.camera.as_ref().map(|c| c.1);
+            // Words on a shape that is filled have no part in a net.
+            let words = effects.net.is_some() && fill != Fill::None && self.only.is_none();
+            if words {
+                self.only = Some(Only::Body);
+            }
             self.layer(&apart, &m, (&frame, rim), &stand, center, &|page| {
                 page.single(el, source, space);
             });
             self.bare = false;
+            if words {
+                (self.only, self.alone) = (Some(Only::Words), true);
+                self.single(el, source, space);
+                (self.only, self.alone) = (None, false);
+            }
             return;
         }
 
+        if let Some(fill) = behind.filter(|_| self.only != Some(Only::Words)) {
+            self.parts(&parts, &m, &fill, None, &Effects::default(), frame, source);
+        }
         let ground = self
             .ground
             .clone()
@@ -1156,7 +1269,7 @@ impl<'d, 'a> Page<'d, 'a> {
         }
 
         // The text.
-        if self.only == Some(Only::Body) {
+        if self.only.is_some_and(|o| o != Only::Words) {
             return;
         }
         let Some(body) = el.child(ns::P, "txBody") else {
@@ -1320,15 +1433,33 @@ impl<'d, 'a> Page<'d, 'a> {
         };
         let lit = other(stand.solids, Skip::Solids);
         let mirrored = other(stand.shadows, Skip::Shadows);
+        let place = Place {
+            m: *m,
+            frame: [-rim, -rim, frame.w + 2.0 * rim, frame.h + 2.0 * rim],
+            foot: None,
+        };
+        let woven = effects.net.as_ref().map(|net| {
+            // A group has no fill and no line, only what lies in it.
+            let mut own = |own, only| {
+                let wanted = net.needs(own) && !stand.group;
+                wanted.then(|| alone(self, Some(only))).flatten()
+            };
+            let parts = Parts {
+                fill: own(Own::Fill, Only::Fill),
+                line: own(Own::Line, Only::Line),
+                children: layer.clone().filter(|_| stand.group),
+                all: layer.clone(),
+            };
+            self.woven(net, &parts, &place)
+        });
         self.layers -= 1;
         let ground = watch.as_ref().map(|_| below.clone());
         self.canvas.data = below;
-        if let Some(layer) = layer {
-            let place = Place {
-                m: *m,
-                frame: [-rim, -rim, frame.w + 2.0 * rim, frame.h + 2.0 * rim],
-                foot: None,
-            };
+        if let Some(woven) = woven {
+            if let Some(woven) = woven {
+                self.canvas.lay(&woven);
+            }
+        } else if let Some(layer) = layer {
             match &lit {
                 Some(Some(flat)) => self.shadows(flat, effects, &place),
                 Some(None) => {}
@@ -1415,35 +1546,45 @@ impl<'d, 'a> Page<'d, 'a> {
 
     /// The shadows and the glow around something.
     fn shadows(&mut self, layer: &crate::canvas::Layer, effects: &Effects, place: &Place) {
-        let size = self.zoom.size();
-        let sheet = (self.canvas.width, self.canvas.height);
         let place = place.or_that_of(layer);
         for soft in &effects.soft {
             if self.canvas.late() {
                 return;
             }
-            let blur = (soft.blur + soft.grow * 2.0) * size;
-            let to = self.landing(&soft.lean, (soft.dx, soft.dy), &place);
-            let mut cover = if soft.lean.is_plain() {
-                let mut c = layer.cover().blurred(blur);
-                c.left += to.0[4].round() as i64;
-                c.top += to.0[5].round() as i64;
-                c
-            } else {
-                match layer.put(&to, sheet, blur * 2.0) {
-                    Some(l) => l.cover().blurred(blur),
-                    None => continue,
-                }
-            };
-            if soft.grow > 0.0 {
-                // A glow is still strong some way from the edge.
-                for a in &mut cover.alpha {
-                    *a = a.saturating_mul(4);
-                }
+            if let Some(cover) = self.shadow(layer, soft, &place) {
+                self.canvas
+                    .paint(&cover, &Paint::Solid(soft.color), &Matrix::ONE);
             }
-            self.canvas
-                .paint(&cover, &Paint::Solid(soft.color), &Matrix::ONE);
         }
+    }
+
+    /// Where one of them is seen.
+    fn shadow(
+        &self,
+        layer: &crate::canvas::Layer,
+        soft: &Soft,
+        place: &Place,
+    ) -> Option<crate::canvas::Cover> {
+        let size = self.zoom.size();
+        let sheet = (self.canvas.width, self.canvas.height);
+        let blur = (soft.blur + soft.grow * 2.0) * size;
+        let to = self.landing(&soft.lean, (soft.dx, soft.dy), place);
+        let mut cover = if soft.lean.is_plain() {
+            let mut c = layer.cover().blurred(blur);
+            c.left = c.left.saturating_add(pixels(to.0[4]));
+            c.top = c.top.saturating_add(pixels(to.0[5]));
+            c
+        } else {
+            let put = layer.put(&to, sheet, blur * 2.0)?;
+            put.cover().blurred(blur)
+        };
+        if soft.grow > 0.0 {
+            // A glow is still strong some way from the edge.
+            for a in &mut cover.alpha {
+                *a = a.saturating_mul(4);
+            }
+        }
+        Some(cover)
     }
 
     /// What effects make of something itself: shadows that fall into it, and
@@ -1457,21 +1598,38 @@ impl<'d, 'a> Page<'d, 'a> {
         let size = self.zoom.size();
         let place = place.or_that_of(&layer);
         for soft in &effects.inner {
-            let to = self.landing(&soft.lean, (-soft.dx, -soft.dy), &place);
-            let mut hole = layer.cover().blurred(soft.blur * size);
-            hole.left += to.0[4].round() as i64;
-            hole.top += to.0[5].round() as i64;
+            let hole = self.hole(&layer, soft, &place);
             let all = crate::canvas::Cover {
                 alpha: vec![255; layer.cover().alpha.len()],
                 ..*layer.cover()
             };
             layer = layer.stained(&all.without(&hole), soft.color);
         }
+        if let Some((color, blend)) = effects.over {
+            layer = layer.tinted(color, blend);
+        }
+        if effects.blur > 0.0 {
+            layer = layer.blurred(effects.blur * size);
+        }
         if effects.edge > 0.0 {
             let cover = layer.cover().softened(effects.edge * size);
             layer = layer.within(&cover);
         }
         layer
+    }
+
+    /// What a shadow that falls into something leaves free.
+    fn hole(
+        &self,
+        layer: &crate::canvas::Layer,
+        soft: &Soft,
+        place: &Place,
+    ) -> crate::canvas::Cover {
+        let to = self.landing(&soft.lean, (-soft.dx, -soft.dy), place);
+        let mut hole = layer.cover().blurred(soft.blur * self.zoom.size());
+        hole.left = hole.left.saturating_add(pixels(to.0[4]));
+        hole.top = hole.top.saturating_add(pixels(to.0[5]));
+        hole
     }
 
     /// The mirror image below something.
@@ -1748,7 +1906,7 @@ impl<'d, 'a> Page<'d, 'a> {
                 let shown = (self.canvas.width * self.canvas.height) as u64;
                 let found = name
                     .ok_or("it is not in the file")
-                    .and_then(|n| self.deck.picture(&n, shown));
+                    .and_then(|n| self.deck.recolored(&n, shown, changes));
                 let mut pixels = match found {
                     Ok(p) => p,
                     Err(why) => {
@@ -1802,7 +1960,6 @@ impl<'d, 'a> Page<'d, 'a> {
                     frame: at,
                     opacity: *opacity,
                     tiles: tile.map(|t| t.mirror),
-                    changes,
                 };
                 self.canvas.paint(cover, &paint, m);
                 return;
@@ -2076,29 +2233,32 @@ impl<'d, 'a> Page<'d, 'a> {
             }) else {
                 continue;
             };
-            let Some(layer) = self.apart(m, b, |page, m| {
+            let [_, y, _, h] = row.frame;
+            let effects = effects.on_letters(h / 1.2);
+            let Some(layer) = self.apart(m, b, &effects, |page, m| {
                 for mark in &run {
                     page.mark(mark, m, &row, source);
                 }
             }) else {
                 continue;
             };
-            let [_, y, _, h] = row.frame;
             let place = Place {
                 m: *m,
                 frame: [b[0], y, b[2] - b[0], h],
                 foot: Some(row.base),
             };
-            self.cast(layer, &effects.on_letters(h / 1.2), &place);
+            self.cast(layer, &effects, &place);
         }
     }
 
     /// Something drawn by itself on a sheet of its own size. `b` is where it
-    /// lies: left, top, right, bottom.
+    /// lies: left, top, right, bottom. What lies outside of the slide is drawn
+    /// as far as the effects can bring something of it onto the slide.
     fn apart(
         &mut self,
         m: &Matrix,
         b: [f64; 4],
+        effects: &Effects,
         draw: impl Fn(&mut Self, &Matrix),
     ) -> Option<crate::canvas::Layer> {
         let place = Place {
@@ -2106,11 +2266,33 @@ impl<'d, 'a> Page<'d, 'a> {
             frame: [b[0], b[1], b[2] - b[0], b[3] - b[1]],
             foot: None,
         };
-        // What lies far outside is not seen, nor is its shadow.
         let (w, h) = (self.canvas.width as f64, self.canvas.height as f64);
-        let [l, t, r, b] = place.bounds();
-        let (l, t) = (l.floor().max(-w) - 1.0, t.floor().max(-h) - 1.0);
-        let (r, b) = (r.ceil().min(2.0 * w) + 1.0, b.ceil().min(2.0 * h) + 1.0);
+        let size = self.zoom.size();
+        let near = effects
+            .soft
+            .iter()
+            .chain(&effects.inner)
+            .map(|s| s.blur + s.grow * 2.0 + s.dx.abs() + s.dy.abs())
+            .fold(effects.edge.max(effects.blur), f64::max);
+        let near = (near * size * 2.0 + 8.0).min(w.max(h));
+        // What is pressed or mirrored may come from further away.
+        let far = effects.mirror.is_some() || effects.soft.iter().any(|s| !s.lean.is_plain());
+        let bounds = place.bounds();
+        let within = |x: f64, y: f64| {
+            let [l, t, r, b] = bounds;
+            let (l, t) = (l.floor().max(-x) - 1.0, t.floor().max(-y) - 1.0);
+            let (r, b) = (r.ceil().min(w + x) + 1.0, b.ceil().min(h + y) + 1.0);
+            [l, t, r, b]
+        };
+        let mut area = within(near, near);
+        if far {
+            let all = within(w, h);
+            let dots = (all[2] - all[0]) * (all[3] - all[1]);
+            if dots <= (w * h * 2.0).max(4.0e6) {
+                area = all;
+            }
+        }
+        let [l, t, r, b] = area;
         if !(r > l && b > t) {
             return None;
         }
@@ -2146,7 +2328,6 @@ impl<'d, 'a> Page<'d, 'a> {
                     frame: *frame,
                     opacity: 1.0,
                     tiles: None,
-                    changes: &[],
                 };
                 return self.canvas.paint(&cover, &paint, m);
             }
@@ -2248,16 +2429,15 @@ impl<'d, 'a> Page<'d, 'a> {
             let mut bullet = shows
                 .then(|| self.bullet(&all, &first, &mut counts, level, styles.scale))
                 .flatten();
-            // A picture the paragraph itself names; one of a layout or
-            // master is drawn as a dot.
             if let Some(b) = &mut bullet
-                && let Some(blip) = own.and_then(|o| o.path(ns::A, &["buBlip", "blip"]))
+                && let Some(kind) = mark_of_list(&all)
+                && let Some(blip) = kind.child(ns::A, "blip")
             {
-                let shown = (self.canvas.width * self.canvas.height) as u64;
-                b.picture = blip
-                    .attr_ns(ns::R, "embed")
-                    .and_then(|id| self.deck.package.target(styles.part, id))
-                    .and_then(|n| self.deck.picture(&n, shown).ok());
+                b.picture = self.dot(blip, styles.part);
+                if b.picture.is_none() {
+                    self.look
+                        .note("a picture that marks a list is shown as a dot");
+                }
             }
             if shows && bullet.is_none() {
                 counts[level] = Default::default();
@@ -2297,6 +2477,36 @@ impl<'d, 'a> Page<'d, 'a> {
             });
         }
         out
+    }
+
+    /// The picture that marks a list. The paragraph may name it, or the
+    /// layout or the master behind it.
+    fn dot(&self, blip: &Element, part: &str) -> Option<Rc<Pixels>> {
+        let key = std::ptr::from_ref(blip) as usize;
+        if let Some(known) = self.dots.borrow().get(&key) {
+            return known.clone();
+        }
+        let holds = |root: &Element| {
+            let mut found = false;
+            root.walk(&mut |e| found |= std::ptr::eq(e, blip));
+            found
+        };
+        let behind = [&self.layout, &self.master];
+        let above = behind
+            .into_iter()
+            .zip(&self.above)
+            .find(|(root, _)| root.as_ref().is_some_and(|r| holds(r)))
+            .map(|(_, name)| name.as_str())
+            .or_else(|| holds(&self.deck.root).then_some(self.deck.main.as_str()));
+        let shown = (self.canvas.width * self.canvas.height) as u64;
+        let picture = blip
+            .attr_ns(ns::R, "embed")
+            .and_then(|id| self.deck.package.target(above.unwrap_or(part), id))
+            .and_then(|n| self.deck.picture(&n, shown).ok());
+        if above.is_some() {
+            self.dots.borrow_mut().insert(key, picture.clone());
+        }
+        picture
     }
 
     /// The style of a run; its text is filled in by the caller.
@@ -2366,7 +2576,7 @@ impl<'d, 'a> Page<'d, 'a> {
             None => (None, None),
         };
         let effects = near()
-            .find_map(|e| e.child(ns::A, "effectLst"))
+            .find_map(effects_in)
             .map(|e| self.look.effects(Some(e), None))
             .unwrap_or_default();
         let fancy = Fancy {
@@ -2409,7 +2619,11 @@ impl<'d, 'a> Page<'d, 'a> {
                 .and_then(|o| o.child(ns::A, "highlight"))
                 .and_then(|h| self.look.color_in(h, None)),
             raise: if raise == 0.0 { 0.0 } else { raise / 0.66 },
-            tracking: all().find_map(|e| number(e, "spc")).unwrap_or(0.0) / 100.0,
+            tracking: all()
+                .find_map(|e| number(e, "spc"))
+                .unwrap_or(0.0)
+                .clamp(-400_000.0, 400_000.0)
+                / 100.0,
             face: Face::of(&face),
             edge,
             fancy,
@@ -2589,10 +2803,7 @@ impl<'d, 'a> Page<'d, 'a> {
         level: usize,
         scale: f64,
     ) -> Option<Span> {
-        let kind = all
-            .iter()
-            .flat_map(|l| l.elements())
-            .find(|e| matches!(e.local(), "buNone" | "buChar" | "buAutoNum" | "buBlip"))?;
+        let kind = mark_of_list(all)?;
         let text = match kind.local() {
             "buChar" => {
                 let font = all
@@ -2713,16 +2924,20 @@ impl<'d, 'a> Page<'d, 'a> {
                 self.alone = false;
                 return;
             }
-            self.table(table, &m, source);
+            self.table(table, &m, frame.w, source);
             return;
         }
         if let Some(chart) = data.child(ns::C, "chart") {
             let name = chart
                 .attr_ns(ns::R, "id")
                 .and_then(|id| self.deck.package.target(source.part, id));
-            let part = name.and_then(|n| self.deck.part(&n).ok().inspect(|_| self.deck.forget(&n)));
+            let name = name.unwrap_or_default();
+            let part = self.deck.part(&name).ok();
+            self.deck.forget(&name);
             if let Some(part) = part {
+                let around = std::mem::replace(&mut self.chart, name);
                 crate::chart::draw(self, &part, &m, frame.w, frame.h);
+                self.chart = around;
                 return;
             }
         }
@@ -2866,7 +3081,7 @@ impl<'d, 'a> Page<'d, 'a> {
         }
     }
 
-    fn table(&mut self, table: &Element, m: &Matrix, source: Source) {
+    fn table(&mut self, table: &Element, m: &Matrix, wide: f64, source: Source) {
         let widths: Vec<f64> = table
             .child(ns::A, "tblGrid")
             .into_iter()
@@ -3022,8 +3237,13 @@ impl<'d, 'a> Page<'d, 'a> {
                     taken[line * count_c + c..line * count_c + c + cs].fill(true);
                 }
                 let w: f64 = widths[c..c + cs].iter().sum();
-                let tall =
-                    text::lay(&paras, Some((w - insets[0] - insets[2]).max(1.0)), 1.0, 0.0).height;
+                // Text that runs downwards does not make its row higher.
+                let aside = Run::of(props.and_then(|p| p.attr("vert"))).turn != 0.0;
+                let tall = if aside {
+                    0.0
+                } else {
+                    text::lay(&paras, Some((w - insets[0] - insets[2]).max(1.0)), 1.0, 0.0).height
+                };
                 if rs == 1 {
                     heights[r] = heights[r].max(tall + insets[1] + insets[3]);
                 }
@@ -3057,9 +3277,21 @@ impl<'d, 'a> Page<'d, 'a> {
             out
         };
         let (xs, ys) = (starts(&widths), starts(&heights));
+        // One that is read from the right begins at the right side of its
+        // frame.
+        let rtl = on("rtl");
+        let moved;
+        let m = if rtl {
+            moved = m.then_inner(Matrix::shift(wide - xs[count_c], 0.0));
+            &moved
+        } else {
+            m
+        };
         let place = |c: &Cell| {
             let (x, y) = (xs[c.c], ys[c.r]);
-            (x, y, xs[c.c + c.cols] - x, ys[c.r + c.rows] - y)
+            let (w, h) = (xs[c.c + c.cols] - x, ys[c.r + c.rows] - y);
+            // Read from the right the first column is the last one.
+            (if rtl { xs[count_c] - x - w } else { x }, y, w, h)
         };
         if let Some(ground) = style.as_ref().and_then(|s| s.child(ns::A, "tblBg")) {
             let fill = ground
@@ -3136,14 +3368,22 @@ impl<'d, 'a> Page<'d, 'a> {
             let (x, y, w, h) = place(cell);
             let (end_r, end_c) = (cell.r + cell.rows, cell.c + cell.cols);
             let parts = pieces(cell.r, cell.c);
+            // Left is where the first column is.
+            let (near, far) = if rtl { (x + w, x) } else { (x, x + w) };
             let sides = [
-                ("lnL", "left", "insideV", cell.c == 0, [(x, y), (x, y + h)]),
+                (
+                    "lnL",
+                    "left",
+                    "insideV",
+                    cell.c == 0,
+                    [(near, y), (near, y + h)],
+                ),
                 (
                     "lnR",
                     "right",
                     "insideV",
                     end_c == count_c,
-                    [(x + w, y), (x + w, y + h)],
+                    [(far, y), (far, y + h)],
                 ),
                 ("lnT", "top", "insideH", cell.r == 0, [(x, y), (x + w, y)]),
                 (
@@ -3299,7 +3539,7 @@ impl<'d, 'a> Page<'d, 'a> {
     }
 
     /// Draws a fill or a line of a chart.
-    pub fn chart_fill(&mut self, o: &Outline, m: &Matrix, fill: &Fill, w: f64, h: f64, part: &str) {
+    pub fn chart_fill(&mut self, o: &Outline, m: &Matrix, fill: &Fill, w: f64, h: f64) {
         if let Some(marks) = &mut self.marks {
             marks.push(Drawn {
                 outline: o.clone(),
@@ -3313,8 +3553,9 @@ impl<'d, 'a> Page<'d, 'a> {
             h,
             ..Frame::default()
         };
+        let part = self.chart.clone();
         let source = Source {
-            part,
+            part: &part,
             group_fill: None,
             drawing: false,
         };
@@ -3330,8 +3571,9 @@ impl<'d, 'a> Page<'d, 'a> {
             });
             return;
         }
+        let part = self.chart.clone();
         let source = Source {
-            part: "",
+            part: &part,
             group_fill: None,
             drawing: false,
         };
@@ -3353,6 +3595,14 @@ fn guides(el: &Element) -> Vec<(String, f64)> {
             Some((g.attr("name")?.to_owned(), v))
         })
         .collect()
+}
+
+/// What stands before the paragraphs of a list: the first that is said
+/// about it.
+fn mark_of_list<'e>(all: &[&'e Element]) -> Option<&'e Element> {
+    all.iter()
+        .flat_map(|l| l.elements())
+        .find(|e| matches!(e.local(), "buNone" | "buChar" | "buAutoNum" | "buBlip"))
 }
 
 /// Which way the lines of a text run.
@@ -3486,7 +3736,7 @@ impl Page<'_, '_> {
             for mark in marks {
                 match &mark.paint {
                     MarkPaint::Fill(fill, w, h) => {
-                        page.chart_fill(&mark.outline, &mark.m, fill, *w, *h, "");
+                        page.chart_fill(&mark.outline, &mark.m, fill, *w, *h);
                     }
                     MarkPaint::Line(line) => page.chart_line(&mark.outline, &mark.m, line),
                 }

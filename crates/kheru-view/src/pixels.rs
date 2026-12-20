@@ -246,6 +246,39 @@ impl Pixels {
         }
     }
 
+    /// The picture with other colours. They are handed over not multiplied
+    /// with how much they cover.
+    pub fn recolored(&self, change: impl Fn([u8; 4]) -> [u8; 4]) -> Self {
+        // Neighbours are often alike.
+        let mut last: Option<([u8; 4], [u8; 4])> = None;
+        let data = self
+            .data
+            .iter()
+            .map(|d| {
+                if let Some((from, to)) = last
+                    && from == *d
+                {
+                    return to;
+                }
+                let own = u32::from(d[3]).max(1);
+                let full = |v: u8| ((u32::from(v) * 255 + own / 2) / own).min(255) as u8;
+                let c = change([full(d[0]), full(d[1]), full(d[2]), d[3]]);
+                let part = |v: u8| ((u32::from(v) * u32::from(c[3]) + 127) / 255) as u8;
+                let c = [part(c[0]), part(c[1]), part(c[2]), c[3]];
+                last = Some((*d, c));
+                c
+            })
+            .collect();
+        Self {
+            width: self.width,
+            height: self.height,
+            data,
+            natural: self.natural,
+            notes: self.notes.clone(),
+            half: OnceCell::new(),
+        }
+    }
+
     /// The picture at half the size, kept for the next time: many small
     /// ones may show the same picture.
     pub fn half(&self) -> Rc<Self> {

@@ -1,6 +1,8 @@
 //! WMF: the metafiles of Windows before NT, with numbers of two bytes.
 
-use super::dib;
+use std::rc::Rc;
+use std::time::Instant;
+
 use super::play::{Blit, Brush, Font, Object, Pen, Player, rgb, tile};
 use super::{Bytes, Drawing, MAX_RECORDS, Point};
 
@@ -82,7 +84,7 @@ impl Record<'_> {
     }
 }
 
-pub fn read(data: &[u8]) -> Result<Drawing, String> {
+pub fn read(data: &[u8], end: Option<Instant>) -> Result<Drawing, String> {
     let b = Bytes(data);
     let mut start = 0;
     let mut place = None;
@@ -131,7 +133,7 @@ pub fn read(data: &[u8]) -> Result<Drawing, String> {
         }
         _ => (None, 1440.0),
     };
-    let mut p = Player::new(1.0, (inch / 25.4, inch / 25.4));
+    let mut p = Player::new(1.0, (inch / 25.4, inch / 25.4), end);
     if let Some([l, t, r, d]) = paper {
         let (w, h) = ((r - l).abs(), (d - t).abs());
         // Lines without a width are as thin as on a small screen.
@@ -146,9 +148,6 @@ pub fn read(data: &[u8]) -> Result<Drawing, String> {
         }
         let _ = step(&mut p, kind, r);
     }
-    if p.sheet.is_full() {
-        p.sheet.note("the end of a very large metafile");
-    }
     let view = match paper {
         Some([l, t, r, d]) => [0.0, 0.0, (r - l).abs(), (d - t).abs()],
         None => p.sheet.reach.ok_or("it draws nothing")?,
@@ -161,6 +160,7 @@ pub fn read(data: &[u8]) -> Result<Drawing, String> {
 }
 
 fn step(p: &mut Player, kind: u16, r: Record) -> Option<()> {
+    p.sheet.spend(r.0.0.len() + 20);
     match kind {
         0x201 => p.state.ground = rgb(r.0.u32(0)?),
         0x209 => p.state.text_color = rgb(r.0.u32(0)?),
@@ -303,9 +303,8 @@ fn step(p: &mut Player, kind: u16, r: Record) -> Option<()> {
                 return None;
             }
             let blend = (kind == 0x12A).then_some("x-xor");
-            for one in list {
-                p.fill(one, &brush, blend);
-            }
+            p.sheet.spend(list.len());
+            p.fill_all(&list, &brush, blend);
         }
         0x12C => {
             // Places of the sheet, which a WMF does not know; of use is only
@@ -313,7 +312,7 @@ fn step(p: &mut Player, kind: u16, r: Record) -> Option<()> {
             match p.object(r.0.u16(0)?.into()) {
                 Some(Object::Region(list)) => {
                     let mut t = super::Trace::default();
-                    for [l, top, right, b] in list.clone() {
+                    for &[l, top, right, b] in list.iter() {
                         t.polygon(&[(l, top), (right, top), (right, b), (l, b)]);
                     }
                     p.clip(&t, false, 5);
@@ -362,12 +361,9 @@ fn step(p: &mut Player, kind: u16, r: Record) -> Option<()> {
         }
         0x142 => {
             let two = r.0.u16(0)? == 3;
-            p.add(Object::Brush(tile(
-                r.0.from(4).0,
-                None,
-                r.0.u16(2)? == 1,
-                two,
-            )));
+            let indexed = r.0.u16(2)? == 1;
+            let brush = tile(&mut p.sheet, r.0.from(4).0, None, indexed, two);
+            p.add(Object::Brush(brush));
         }
         0x1F9 => {
             p.sheet.note("a pattern of a very old kind");
@@ -390,7 +386,7 @@ fn step(p: &mut Player, kind: u16, r: Record) -> Option<()> {
                 }
                 at += 8 + n * 2;
             }
-            p.add(Object::Region(list));
+            p.add(Object::Region(Rc::new(list)));
         }
         0x220 => p.sheet.note("a part that is cut out in a rare way"),
         _ => {}
@@ -442,10 +438,7 @@ fn bitmap(p: &mut Player, kind: u16, r: Record) -> Option<()> {
         );
         return Some(());
     }
-    let Some(content) = dib::read(data, None, usage == 1) else {
-        p.sheet.note("a bitmap of a kind that is not read");
-        return None;
-    };
+    let content = p.sheet.bitmap(data, None, usage == 1)?;
     let long = long.unwrap_or(size);
     let mut from = [source.0, source.1, long.0, long.1];
     if matches!(kind, 0xF43 | 0xD33) {

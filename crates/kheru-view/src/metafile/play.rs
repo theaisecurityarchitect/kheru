@@ -1,8 +1,12 @@
 //! The state Windows keeps while it draws, and the drawing itself. EMF and
 //! WMF differ in how calls are written down, not in what they do.
 
-use super::dib::{self, Bitmap, Content};
-use super::{Ink, Point, Rgb, Sheet, Stroke, Trace, Words, around};
+use std::borrow::Cow;
+use std::rc::Rc;
+use std::time::Instant;
+
+use super::dib::{Bitmap, Content};
+use super::{Ink, Point, Rgb, Sheet, Stroke, Trace, Words};
 use crate::canvas::Matrix;
 
 /// The most states that are put aside.
@@ -27,13 +31,13 @@ pub struct Pen {
     pub wide: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub enum Brush {
     None,
     Plain(Rgb),
     Hatch(u32, Rgb),
     /// A bitmap; the colours of one with two are those of text and ground.
-    Tile(Bitmap, bool),
+    Tile(Rc<Bitmap>, bool),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -49,13 +53,13 @@ pub struct Font {
     pub family: String,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub enum Object {
     Pen(Pen),
     Brush(Brush),
     Font(Font),
     /// Rectangles.
-    Region(Vec<[f64; 4]>),
+    Region(Rc<Vec<[f64; 4]>>),
     Other,
 }
 
@@ -64,7 +68,16 @@ pub enum Object {
 struct Clip {
     id: usize,
     /// The outline alone, if it is not within another one.
-    trace: Option<Trace>,
+    trace: Option<Rc<Trace>>,
+    /// Whether the outline is that of one call, so that no figure of it is
+    /// taken to lie upon another one.
+    single: bool,
+}
+
+/// What is put aside while a part is put together.
+pub struct Held {
+    outer: Option<Clip>,
+    before: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -95,6 +108,11 @@ pub struct Player {
     pub state: State,
     saved: Vec<State>,
     objects: Vec<Option<Object>>,
+    /// No place before this one is free.
+    free: usize,
+    /// What all that drawing is kept to lies within, while a part is put
+    /// together.
+    within: Option<usize>,
     /// The outline that is being collected.
     pub path: Option<Trace>,
     /// The one that was collected last.
@@ -139,9 +157,9 @@ pub fn arc(
 }
 
 impl Player {
-    pub fn new(hair: f64, per_mm: Point) -> Self {
+    pub fn new(hair: f64, per_mm: Point, end: Option<Instant>) -> Self {
         Self {
-            sheet: Sheet::new(),
+            sheet: Sheet::new(end),
             state: State {
                 window: ((0.0, 0.0), (1.0, 1.0)),
                 view: ((0.0, 0.0), (1.0, 1.0)),
@@ -173,6 +191,8 @@ impl Player {
             },
             saved: Vec::new(),
             objects: Vec::new(),
+            free: 0,
+            within: None,
             path: None,
             ready: Trace::default(),
             per_mm,
@@ -214,8 +234,10 @@ impl Player {
 
     /// Keeps an object in the first free place.
     pub fn add(&mut self, object: Object) {
-        let free = self.objects.iter().position(Option::is_none);
-        self.keep(free.unwrap_or(self.objects.len()), object);
+        while matches!(self.objects.get(self.free), Some(Some(_))) {
+            self.free += 1;
+        }
+        self.keep(self.free, object);
     }
 
     pub fn object(&self, at: usize) -> Option<&Object> {
@@ -225,6 +247,7 @@ impl Player {
     pub fn delete(&mut self, at: usize) {
         if let Some(o) = self.objects.get_mut(at) {
             *o = None;
+            self.free = self.free.min(at);
         }
     }
 
@@ -339,38 +362,17 @@ impl Player {
                     (true, [r, g, b]) => [r, g, b, 255],
                     _ => [0; 4],
                 };
-                let data = (0..64)
-                    .map(|i| {
-                        if on(i % 8, i / 8) {
-                            [r, g, b, 255]
-                        } else {
-                            ground
-                        }
-                    })
-                    .collect();
-                let map = Bitmap {
-                    width: 8,
-                    height: 8,
-                    data,
-                };
                 let m = Matrix::scale(self.hair, self.hair);
                 self.sheet
-                    .tile(map, &m)
+                    .hatch((false, *kind), [[r, g, b, 255], ground], &m, on)
                     .map_or(Ink::Plain(*color, 1.0), Ink::Named)
             }
             Brush::Tile(map, two) => {
-                let mut map = map.clone();
-                if *two {
-                    let (dark, light) = (self.state.text_color, self.state.ground);
-                    for p in &mut map.data {
-                        let [r, g, b] = if p[0] < 128 { dark } else { light };
-                        *p = [r, g, b, 255];
-                    }
-                }
+                let two = two.then_some([self.state.text_color, self.state.ground]);
                 let m = Matrix::scale(self.hair, self.hair);
                 let first = map.data.first().map_or([0; 3], |c| [c[0], c[1], c[2]]);
                 self.sheet
-                    .tile(map, &m)
+                    .tile(map, two, &m)
                     .map_or(Ink::Plain(first, 1.0), Ink::Named)
             }
         }
@@ -387,13 +389,8 @@ impl Player {
                 self.sheet.note("an outline with too many corners");
                 return;
             }
-            path.d.push_str(&trace.d);
-            path.at = trace.at;
-            path.start = trace.start;
-            if let Some([l, t, r, b]) = trace.reach {
-                path.reach = Some(around(path.reach, (l, t)));
-                path.reach = Some(around(path.reach, (r, b)));
-            }
+            self.sheet.spend(trace.d.len() + 100);
+            path.join(&trace);
             return;
         }
         self.paint(&trace, fill, line);
@@ -621,42 +618,107 @@ impl Player {
     }
 
     /// Keeps drawing to an outline: 1 both, 2 one of them, 3 not both, 4
-    /// without it, 5 to it alone.
+    /// without it, 5 to it alone, 6 to it without what was there.
     pub fn clip(&mut self, trace: &Trace, even: bool, how: u32) {
         let now = self.state.clip.take();
-        let whole = |sheet: &mut Sheet, trace: &Trace| Clip {
-            id: sheet.clip(trace, even, None),
-            trace: (!even).then(|| trace.clone()),
+        let within = self.within;
+        let alone = |sheet: &mut Sheet, trace: &Trace| Clip {
+            id: sheet.clip(trace, even, within),
+            trace: (!even || trace.area.is_some()).then(|| Rc::new(trace.clone())),
+            single: true,
         };
-        self.state.clip = match (how, now) {
-            (5, _) | (1, None) => Some(whole(&mut self.sheet, trace)),
-            (1, Some(c)) => Some(Clip {
-                id: self.sheet.clip(trace, even, Some(c.id)),
+        // Both figures, of which what lies in one of them counts.
+        let apart = |sheet: &mut Sheet, a: &Trace, b: &Trace, within| {
+            let mut both = a.clone();
+            both.join(b);
+            Clip {
+                id: sheet.clip(&both, true, within),
                 trace: None,
-            }),
-            (4, c) => {
-                let mut rest = Trace::default();
-                let far = 1.0e6;
-                rest.polygon(&[(-far, -far), (far, -far), (far, far), (-far, far)]);
-                rest.d.push_str(&trace.d);
-                Some(Clip {
-                    id: self.sheet.clip(&rest, true, c.map(|c| c.id)),
-                    trace: None,
-                })
+                single: false,
             }
-            (2, Some(Clip { trace: Some(t), .. })) if t.d.len() < MAX_TRACE => {
-                let mut both = t;
-                both.d.push_str(&trace.d);
+        };
+        let sheet = &mut self.sheet;
+        self.state.clip = match (how, now) {
+            (5, _) | (1, None) => Some(alone(sheet, trace)),
+            (1, Some(c)) => Some(match (c.trace.as_ref().and_then(|t| t.area), trace.area) {
+                (Some(a), Some(b)) => {
+                    let (l, t) = (a[0].max(b[0]), a[1].max(b[1]));
+                    let both = [l, t, a[2].min(b[2]).max(l), a[3].min(b[3]).max(t)];
+                    if both == a {
+                        c
+                    } else {
+                        alone(sheet, &Trace::upright(both))
+                    }
+                }
+                _ => Clip {
+                    id: sheet.clip(trace, even, Some(c.id)),
+                    trace: None,
+                    single: false,
+                },
+            }),
+            (4, c) => Some(apart(
+                sheet,
+                &Trace::far(),
+                trace,
+                c.map(|c| c.id).or(within),
+            )),
+            (2, Some(Clip { trace: Some(t), .. })) if t.d.len() < MAX_TRACE && !even => {
+                let mut both = Trace::clone(&t);
+                both.join(trace);
                 Some(Clip {
-                    id: self.sheet.clip(&both, false, None),
-                    trace: Some(both),
+                    id: sheet.clip(&both, false, within),
+                    trace: Some(Rc::new(both)),
+                    single: false,
                 })
             }
             (2, None) => None,
+            (3, None) => Some(apart(sheet, &Trace::far(), trace, within)),
+            (
+                3,
+                Some(Clip {
+                    trace: Some(t),
+                    single: true,
+                    ..
+                }),
+            ) => Some(apart(sheet, &t, trace, within)),
+            (6, None) => Some(alone(sheet, &Trace::nothing())),
+            (
+                6,
+                Some(Clip {
+                    trace: Some(t),
+                    single: true,
+                    ..
+                }),
+            ) => {
+                let first = sheet.clip(trace, even, within);
+                Some(apart(sheet, &Trace::far(), &t, Some(first)))
+            }
             (_, c) => {
-                self.sheet.note("a part that is cut out in a rare way");
+                sheet.note("a part that is cut out in a rare way");
                 c
             }
+        };
+    }
+
+    /// Begins a part that is put together from nothing within what drawing
+    /// is kept to now; [`Self::release`] ends it.
+    pub fn hold(&mut self) -> Held {
+        let outer = self.state.clip.take();
+        let before = self.within;
+        self.within = outer.as_ref().map(|c| c.id).or(before);
+        Held { outer, before }
+    }
+
+    pub fn release(&mut self, held: Held) {
+        self.within = held.before;
+        // What is known of it is true only within the outer one.
+        self.state.clip = match self.state.clip.take() {
+            Some(c) => Some(Clip {
+                id: c.id,
+                trace: None,
+                single: false,
+            }),
+            None => held.outer,
         };
     }
 
@@ -667,6 +729,10 @@ impl Player {
     /// Text that begins at a point. `steps` is how far it goes on after each
     /// character.
     pub fn text(&mut self, text: &str, at: Point, steps: &[f64]) {
+        self.sheet.spend(text.len().saturating_mul(30));
+        if self.sheet.is_full() {
+            return;
+        }
         let font = self.state.font.clone();
         let follows = self.state.align & 1 != 0;
         let at = if follows { self.state.at } else { at };
@@ -786,6 +852,19 @@ impl Player {
         self.sheet.shape(&t, (&ink, false), None, clip, blend);
     }
 
+    /// Fills several boxes.
+    pub fn fill_all(&mut self, list: &[[f64; 4]], brush: &Brush, blend: Option<&'static str>) {
+        if matches!(brush, Brush::None) {
+            return;
+        }
+        for one in list {
+            if self.sheet.is_full() {
+                return;
+            }
+            self.fill(*one, brush, blend);
+        }
+    }
+
     /// Copies a bitmap, or fills with the brush where there is none.
     pub fn blit(&mut self, map: Option<Content>, how: &Blit) {
         let [x, y, w, h] = how.to;
@@ -809,31 +888,39 @@ impl Player {
             return;
         };
         let m = self.matrix().then_inner(Matrix([w, 0.0, 0.0, h, x, y]));
-        self.lay(map, how.from, how.rop, &m, 1.0);
+        self.lay(Cow::Owned(map), how.from, how.rop, &m, 1.0);
     }
 
     /// Lays a bitmap on the sheet: `m` is where the unit square goes.
     pub fn lay(
         &mut self,
-        map: Content,
+        map: Cow<'_, Content>,
         from: Option<[f64; 4]>,
         rop: u32,
         m: &Matrix,
         opacity: f64,
     ) {
         let clip = self.clip_id();
-        let mut map = match map {
-            Content::Pixels(b) => b,
-            Content::Png(d) => return self.sheet.picture("png", &d, m, opacity, clip, None),
-            Content::Jpeg(d) => return self.sheet.picture("jpeg", &d, m, opacity, clip, None),
-        };
+        match &*map {
+            Content::Pixels(b) => {
+                self.sheet.spend(b.width + b.height);
+                if self.sheet.is_full() {
+                    return;
+                }
+            }
+            Content::Png(d) => return self.sheet.picture("png", d, m, opacity, clip, None),
+            Content::Jpeg(d) => return self.sheet.picture("jpeg", d, m, opacity, clip, None),
+        }
         let mut m = *m;
-        if let Some(from) = from {
-            let (part, flip) = cut(&map, from);
-            let Some(part) = part else {
-                return;
-            };
-            map = part;
+        let (part, flip) = match (map, from) {
+            (map, Some(from)) => cut(map, from),
+            (map, None) => (pixels(map), (false, false)),
+        };
+        let Some(mut map) = part else {
+            return;
+        };
+        self.sheet.spend(map.data.len());
+        {
             for (turned, f) in [
                 (flip.0, Matrix([-1.0, 0.0, 0.0, 1.0, 1.0, 0.0])),
                 (flip.1, Matrix([1.0, 0.0, 0.0, -1.0, 0.0, 1.0])),
@@ -900,14 +987,17 @@ impl Player {
             0xAA => return,
             _ => self.sheet.note("a rare way of mixing colours"),
         }
-        if let Some(png) = self.sheet.png(map) {
+        if let Some(png) = self.sheet.png(&map) {
             self.sheet.picture("png", &png, &m, opacity, clip, blend);
         }
     }
 }
 
 /// A part of a bitmap, and whether it is mirrored across or down.
-fn cut(map: &Bitmap, [x, y, w, h]: [f64; 4]) -> (Option<Bitmap>, (bool, bool)) {
+fn cut(map: Cow<'_, Content>, [x, y, w, h]: [f64; 4]) -> (Option<Bitmap>, (bool, bool)) {
+    let Content::Pixels(all) = &*map else {
+        return (None, (false, false));
+    };
     let flip = (w < 0.0, h < 0.0);
     let span = |at: f64, long: f64, most: usize| {
         let (a, b) = (at.min(at + long), at.max(at + long));
@@ -917,21 +1007,29 @@ fn cut(map: &Bitmap, [x, y, w, h]: [f64; 4]) -> (Option<Bitmap>, (bool, bool)) {
             b.ceil().clamp(0.0, most) as usize,
         )
     };
-    let (l, r) = span(x, w, map.width);
-    let (t, b) = span(y, h, map.height);
+    let (l, r) = span(x, w, all.width);
+    let (t, b) = span(y, h, all.height);
     if r <= l || b <= t {
         return (None, flip);
     }
-    if (l, t, r, b) == (0, 0, map.width, map.height) {
-        return (Some(map.clone()), flip);
+    if (l, t, r, b) == (0, 0, all.width, all.height) {
+        return (pixels(map), flip);
     }
-    let rows = map.data.chunks_exact(map.width).skip(t).take(b - t);
+    let rows = all.data.chunks_exact(all.width).skip(t).take(b - t);
     let part = Bitmap {
         width: r - l,
         height: b - t,
         data: rows.flat_map(|row| &row[l..r]).copied().collect(),
     };
     (Some(part), flip)
+}
+
+fn pixels(map: Cow<'_, Content>) -> Option<Bitmap> {
+    match map {
+        Cow::Owned(Content::Pixels(b)) => Some(b),
+        Cow::Borrowed(Content::Pixels(b)) => Some(b.clone()),
+        _ => None,
+    }
 }
 
 /// Adds a point and the curves behind it.
@@ -1000,9 +1098,15 @@ pub fn stock(which: u32) -> Option<Object> {
 }
 
 /// A brush made of a bitmap.
-pub fn tile(head: &[u8], bits: Option<&[u8]>, indexed: bool, two: bool) -> Brush {
-    match dib::read(head, bits, indexed) {
-        Some(Content::Pixels(map)) if map.data.len() <= 1 << 20 => Brush::Tile(map, two),
+pub fn tile(
+    sheet: &mut Sheet,
+    head: &[u8],
+    bits: Option<&[u8]>,
+    indexed: bool,
+    two: bool,
+) -> Brush {
+    match sheet.bitmap(head, bits, indexed) {
+        Some(Content::Pixels(map)) if map.data.len() <= 1 << 20 => Brush::Tile(Rc::new(map), two),
         _ => Brush::Plain([128; 3]),
     }
 }

@@ -334,7 +334,6 @@ impl Board<'_> {
                     frame: *frame,
                     opacity: 1.0,
                     tiles: None,
-                    changes: &[],
                 };
                 self.canvas.fill(&mark.outline, m, &paint);
             }
@@ -1111,7 +1110,12 @@ impl Row {
         while k < self.pieces.len() {
             let first = k;
             let mut end = self.pieces[k].x;
-            while let Some(p) = self.pieces.get(k).filter(|p| (p.x - end).abs() < 0.01) {
+            let follows = |k: usize, end: f64| {
+                let next = self.pieces.get(k);
+                // The first one always belongs to it, whatever its place.
+                next.filter(|p| k == first || (p.x - end).abs() < 0.01)
+            };
+            while let Some(p) = follows(k, end) {
                 end = p.x + p.width;
                 k += 1;
             }
@@ -1154,6 +1158,9 @@ fn in_sight(pieces: &[Piece], rtl: bool, last: bool, apart: bool) -> Vec<Stretch
     }
     if last {
         line.truncate(line.trim_end_matches(' ').len());
+    }
+    if line.is_empty() {
+        return Vec::new();
     }
     let base = if rtl { Level::rtl() } else { Level::ltr() };
     let info = ParagraphBidiInfo::new(&line, Some(base));

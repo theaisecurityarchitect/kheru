@@ -447,9 +447,14 @@ pub fn bend(kept: &mut Kept, name: &str, guides: &[(String, f64)], frame: [f64; 
         mark.outline = mark.outline.moved(&shift);
     }
     // Fills go over what a line has become.
-    for (i, row) in kept.rows.iter_mut().enumerate() {
-        let own = marks.iter().filter(|m| m.row == i && m.letters);
-        if let Some([l, t, r, b]) = own.filter_map(|m| m.outline.bounds()).reduce(joined) {
+    let mut bounds: Vec<Option<[f64; 4]>> = vec![None; rows];
+    for mark in marks.iter().filter(|m| m.letters) {
+        if let (Some(all), Some(own)) = (bounds.get_mut(mark.row), mark.outline.bounds()) {
+            *all = Some(all.map_or(own, |a| joined(a, own)));
+        }
+    }
+    for (row, own) in kept.rows.iter_mut().zip(bounds) {
+        if let Some([l, t, r, b]) = own {
             row.frame = [l, t, r - l, b - t];
             row.base = b;
         }

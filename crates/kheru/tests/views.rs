@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 
 use common::{sound, text};
 use kheru::{Assets, Limits, render};
+use kheru_ooxml::image::{draw_png, solid_png};
+use kheru_ooxml::opc::Package;
 use kheru_view::Picture;
 
 const RED: &str = r#"<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill>"#;
@@ -18,11 +20,35 @@ const BLUE: &str = r#"<a:solidFill><a:srgbClr val="0000FF"/></a:solidFill>"#;
 /// Draws a slide of 960 by 540 with these shapes and charts. The charts fill
 /// the slide one after the other, in halves from left to right.
 fn draw(shapes: &str, charts: &[String]) -> Picture {
+    draw_with(charts, 960, |_| shapes.to_owned())
+}
+
+const SLIDE: &str = "/ppt/slides/slide1.xml";
+
+/// The same for shapes that need parts of their own in the file.
+fn draw_with(
+    charts: &[String],
+    width: usize,
+    shapes: impl FnOnce(&mut Package) -> String,
+) -> Picture {
+    let options = kheru_view::Options {
+        width,
+        slides: Vec::new(),
+    };
+    let limits = kheru_view::Limits::default();
+    let file = file_with(charts, shapes);
+    kheru_view::draw(&file, &options, &limits)
+        .unwrap()
+        .remove(0)
+}
+
+/// The file itself.
+fn file_with(charts: &[String], shapes: impl FnOnce(&mut Package) -> String) -> Vec<u8> {
     let json = r#"{"kheru": 1, "slides": [{"layout": "blank", "title": "T"}]}"#;
     let out = render(json.as_bytes(), &Assets::new(), &Limits::default()).unwrap();
     let mut pkg = sound(&out.pptx);
-    let name = "/ppt/slides/slide1.xml";
-    let mut more = shapes.to_owned();
+    let name = SLIDE;
+    let mut more = String::new();
     for (i, chart) in charts.iter().enumerate() {
         let part = format!("/ppt/charts/chart{}.xml", i + 1);
         let xml = format!(
@@ -49,15 +75,22 @@ fn draw(shapes: &str, charts: &[String]) -> Picture {
         )
         .unwrap();
     }
+    let more = shapes(&mut pkg) + &more;
     let slide = text(&pkg, name).replace("</p:spTree>", &format!("{more}</p:spTree>"));
     pkg.get_mut(name).unwrap().data = slide.into_bytes();
-    let options = kheru_view::Options {
-        width: 960,
-        slides: Vec::new(),
+    pkg.write().unwrap()
+}
+
+/// Puts a picture or ink into the file and says how a part calls it.
+fn lay_in(pkg: &mut Package, source: &str, part: &str, data: Vec<u8>) -> String {
+    let (kind, rel) = match part.rsplit_once('.').unwrap().1 {
+        "png" => ("image/png", "image"),
+        "svg" => ("image/svg+xml", "image"),
+        _ => ("application/inkml+xml", "customXml"),
     };
-    let limits = kheru_view::Limits::default();
-    let mut all = kheru_view::draw(&pkg.write().unwrap(), &options, &limits).unwrap();
-    all.remove(0)
+    pkg.put(part, kind, data).unwrap();
+    let rel = format!("http://schemas.openxmlformats.org/officeDocument/2006/relationships/{rel}");
+    pkg.relate(source, &rel, part)
 }
 
 fn at(p: &Picture, x: usize, y: usize) -> [u8; 3] {
@@ -522,4 +555,631 @@ fn left_is_left_also_for_text_read_from_the_right() {
     ] {
         assert_eq!(one(props), side, "{props}");
     }
+}
+
+const R: &str = r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships""#;
+
+/// A picture at 100, 100 of 400 by 200 points.
+fn picture(id: &str, props: &str) -> String {
+    format!(
+        r#"<p:pic><p:nvPicPr><p:cNvPr id="79" name="p"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip {R} r:embed="{id}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="1270000" y="1270000"/><a:ext cx="5080000" cy="2540000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>{props}</p:spPr></p:pic>"#
+    )
+}
+
+/// Red letters.
+fn run(size: u32, more: &str, words: &str) -> String {
+    format!(
+        r#"<a:r><a:rPr lang="en-US" sz="{}"{more}>{RED}</a:rPr><a:t>{words}</a:t></a:r>"#,
+        size * 100
+    )
+}
+
+#[test]
+fn lines_without_width_do_no_harm() {
+    let start = Instant::now();
+    let wide = r#" spc="1e308""#;
+    for wrap in ["none", "square"] {
+        for inner in [
+            format!(r#"<a:pPr rtl="1"/>{}"#, run(18, "", "   ")),
+            format!(r#"<a:pPr rtl="1"/>{}"#, run(18, "", "שלום \t")),
+            run(18, "", "שלום\t  "),
+            format!(r#"<a:pPr rtl="1"/>{}"#, run(18, wide, &"word ".repeat(60))),
+            run(18, r#" spc="-1e308""#, &"word ".repeat(60)),
+        ] {
+            let body = format!(
+                r#"<a:bodyPr wrap="{wrap}"/><a:p>{}</a:p><a:p>{inner}</a:p>"#,
+                run(18, "", "abc")
+            );
+            let p = draw(&shape("", &body), &[]);
+            assert!(count(&p, ALL, reddish) > 20);
+        }
+    }
+    assert!(start.elapsed() < Duration::from_secs(120));
+}
+
+#[test]
+fn filters_and_shadows_of_huge_size_do_no_harm() {
+    let svg = |size: f64, scale: f64| {
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {size} {size}" width="100" height="100"><filter id="f"><feConvolveMatrix order="3" kernelMatrix="1 1 1 1 1 1 1 1 1"/></filter><g transform="scale({scale})"><rect width="{0}" height="{0}" fill="red" filter="url(#f)"/></g></svg>"#,
+            size / scale
+        )
+    };
+    for data in [svg(1e-20, 1.0), svg(100.0, 1e20)] {
+        draw_with(&[], 960, |pkg| {
+            let id = lay_in(pkg, SLIDE, "/ppt/media/own.svg", data.into_bytes());
+            picture(&id, "")
+        });
+    }
+    // Shadows that are blown up with the group they lie in.
+    let shadow = r#"<a:effectLst><a:outerShdw blurRad="50800" dist="9e18" dir="2700000" sx="110000" sy="2000000000"><a:srgbClr val="0000FF"/></a:outerShdw></a:effectLst>"#;
+    let tiny = group("", &shape(&format!("{RED}{shadow}"), EMPTY)).replace(
+        r#"<a:chExt cx="12192000" cy="6858000"/>"#,
+        r#"<a:chExt cx="4e-30" cy="4e-30"/>"#,
+    );
+    draw(&tiny, &[]);
+    let p = draw(&shape(&format!("{RED}{shadow}"), EMPTY), &[]);
+    assert!(red(at(&p, 300, 200)));
+}
+
+fn ink(traces: &str, side: f64) -> Vec<u8> {
+    format!(
+        r##"<i:ink xmlns:i="http://www.w3.org/2003/InkML"><i:definitions><i:brush xml:id="b"><i:brushProperty name="width" value="{side}" units="cm"/><i:brushProperty name="height" value="{side}" units="cm"/><i:brushProperty name="color" value="#FF0000"/></i:brush></i:definitions>{traces}</i:ink>"##
+    )
+    .into_bytes()
+}
+
+#[test]
+fn much_ink_has_an_end() {
+    let place = r#"<p14:xfrm xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main"><a:off x="1270000" y="1270000"/><a:ext cx="5080000" cy="2540000"/></p14:xfrm>"#;
+    let drawn = |data: Vec<u8>, times: usize| {
+        draw_with(&[], 960, |pkg| {
+            let id = lay_in(pkg, SLIDE, "/ppt/ink/ink1.xml", data);
+            format!(r#"<p:contentPart {R} r:id="{id}">{place}</p:contentPart>"#).repeat(times)
+        })
+    };
+    let line = r##"<i:trace brushRef="#b">0 0,4000 2000</i:trace>"##;
+    let p = drawn(ink(line, 0.2), 1);
+    assert!(count(&p, INSIDE, red) > 500, "{:?}", p.notes);
+    // The same ink again and again is read once; huge brushes are cut.
+    let start = Instant::now();
+    let dash = r##"<i:trace brushRef="#b">9 9,40 40</i:trace>"##;
+    let many = ink(&(line.to_owned() + &dash.repeat(20_000)), 0.05);
+    let p = drawn(many, 100);
+    assert!(
+        count(&p, INSIDE, reddish) > 100,
+        "{:?} {:?}",
+        p.notes,
+        start.elapsed()
+    );
+    drawn(ink(line, 1e300), 5);
+    drawn(
+        ink(
+            r##"<i:trace brushRef="#b">1e300 -1e300,0 1e308,5 5</i:trace>"##,
+            1e-300,
+        ),
+        5,
+    );
+    assert!(start.elapsed() < Duration::from_secs(240));
+}
+
+#[test]
+fn letters_far_outside_cost_what_is_seen() {
+    let glow =
+        r#"<a:effectLst><a:glow rad="63500"><a:srgbClr val="0000FF"/></a:glow></a:effectLst>"#;
+    let body = format!(
+        r#"<a:bodyPr wrap="none" anchor="ctr"/><a:p><a:pPr algn="ctr"/>{}</a:p>"#,
+        run(4000, "", "MMMM").replace("</a:rPr>", &format!("{glow}</a:rPr>"))
+    );
+    let start = Instant::now();
+    let p = draw(&shape("", &body), &[]);
+    assert_eq!((p.width, p.height), (960, 540));
+    assert!(start.elapsed() < Duration::from_secs(60));
+}
+
+#[test]
+fn a_picture_with_gaps_shows_its_fill() {
+    // The left half is blue, the right one is clear.
+    let half = draw_png(40, 20, |x, _| {
+        if x < 20 {
+            [0, 0, 255, 255]
+        } else {
+            [0, 0, 0, 0]
+        }
+    });
+    let drawn = |props: &str| {
+        draw_with(&[], 960, |pkg| {
+            let id = lay_in(pkg, SLIDE, "/ppt/media/own.png", half.clone());
+            picture(&id, props)
+        })
+    };
+    let p = drawn("");
+    assert!(blue(at(&p, 200, 200)) && !inked(at(&p, 400, 200)));
+    let p = drawn(RED);
+    assert!(blue(at(&p, 200, 200)) && red(at(&p, 400, 200)));
+    // Also in the mirror and in space.
+    let mirror = r#"<a:effectLst><a:reflection stA="100000" endA="100000" endPos="50000" dir="5400000" sy="-100000" algn="bl" rotWithShape="0"/></a:effectLst>"#;
+    let p = drawn(&format!("{RED}{mirror}"));
+    assert!(blue(at(&p, 200, 200)) && red(at(&p, 400, 200)));
+    assert!(blue(at(&p, 200, 330)) && red(at(&p, 400, 330)));
+    let deep = r#"<a:scene3d><a:camera prst="orthographicFront"/><a:lightRig rig="flat" dir="t"/></a:scene3d><a:sp3d><a:bevelT w="63500" h="63500"/></a:sp3d>"#;
+    let p = drawn(&format!("{RED}{deep}"));
+    let (left, right) = (at(&p, 200, 200), at(&p, 400, 200));
+    assert!(left[2] > 150 && left[0] < 90, "{left:?}");
+    assert!(reddish(right), "{right:?}");
+}
+
+#[test]
+fn the_largest_pictures_are_whole() {
+    let all = shape(RED, EMPTY)
+        .replace(r#"x="1270000" y="1270000""#, r#"x="0" y="0""#)
+        .replace(
+            r#"cx="5080000" cy="2540000""#,
+            r#"cx="12192000" cy="6858000""#,
+        );
+    let p = draw_with(&[], 8000, |_| all);
+    assert_eq!((p.width, p.height), (8000, 4500));
+    for (x, y) in [(5, 5), (7990, 5), (4000, 2250), (5, 4490), (7990, 4490)] {
+        assert!(red(at(&p, x, y)), "{x} {y}");
+    }
+    assert!(p.notes.is_empty(), "{:?}", p.notes);
+}
+
+/// A table of two rows at 100, 100. The cells hold their text and what is
+/// said of them.
+fn table(props: &str, wide: [u32; 2], cells: [(&str, &str); 4]) -> String {
+    let cell = |(words, more): (&str, &str)| {
+        let text = if words.is_empty() {
+            String::new()
+        } else {
+            run(18, "", words)
+        };
+        // Attributes come first, then what is within.
+        let (attrs, inner) = more.split_once('|').unwrap_or((more, ""));
+        format!(
+            r#"<a:tc><a:txBody><a:bodyPr/><a:p>{text}</a:p></a:txBody><a:tcPr {attrs}>{inner}</a:tcPr></a:tc>"#
+        )
+    };
+    let [a, b, c, d] = cells.map(cell);
+    format!(
+        r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="78" name="t"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="1270000" y="1270000"/><a:ext cx="5080000" cy="1270000"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr {props}/><a:tblGrid><a:gridCol w="{}"/><a:gridCol w="{}"/></a:tblGrid><a:tr h="635000">{a}{b}</a:tr><a:tr h="635000">{c}{d}</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>"#,
+        wide[0] * 12700,
+        wide[1] * 12700,
+    )
+}
+
+#[test]
+fn upright_words_leave_the_rows_as_they_are() {
+    let fill = format!("|{BLUE}");
+    let below = |words: &str, attrs: &str| {
+        let t = table(
+            "",
+            [60, 340],
+            [(words, attrs), ("", ""), ("", &fill), ("", &fill)],
+        );
+        let p = draw(&t, &[]);
+        (100..540).find(|y| blue(at(&p, 130, *y))).unwrap()
+    };
+    let words = "Words that go on and on";
+    assert!((150..=151).contains(&below("", "")));
+    assert!((150..=151).contains(&below(words, r#"vert="vert270""#)));
+    // The same words across the cell need more lines than there is room.
+    assert!(below(words, "") > 170);
+}
+
+#[test]
+fn a_table_read_from_the_right_begins_there() {
+    let fill = format!("|{BLUE}");
+    let line = format!(r#"|<a:lnR w="50800">{RED}</a:lnR>"#);
+    let t = |props| {
+        draw(
+            &table(
+                props,
+                [100, 300],
+                [("", &fill), ("", ""), ("", &line), ("", "")],
+            ),
+            &[],
+        )
+    };
+    let p = t("");
+    assert!(blue(at(&p, 110, 125)) && blue(at(&p, 190, 125)) && !inked(at(&p, 300, 125)));
+    assert!(red(at(&p, 200, 175)));
+    // The first column is the last one; its right line is now at its left.
+    let p = t(r#"rtl="1""#);
+    assert!(blue(at(&p, 410, 125)) && blue(at(&p, 490, 125)) && !inked(at(&p, 300, 125)));
+    let reds = |x: usize| count(&p, (x - 3, 160, x + 3, 190), red);
+    assert!(reds(400) > 0 && reds(497) == 0);
+}
+
+#[test]
+fn signs_of_lists_and_sums_need_fonts_too() {
+    let sum = r#"<a14:m xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main"><m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:nary><m:naryPr><m:chr m:val="∮"/></m:naryPr><m:e/></m:nary></m:oMath></a14:m>"#;
+    let body = format!(
+        r#"<a:bodyPr/><a:p><a:pPr><a:buFont typeface="Arial"/><a:buChar char="✓"/></a:pPr>{0}</a:p><a:p><a:pPr><a:buAutoNum type="circleNumDbPlain"/></a:pPr>{0}</a:p><a:p>{sum}</a:p>"#,
+        run(18, "", "a")
+    );
+    let file = file_with(&[], |_| shape("", &body));
+    let needs = kheru_view::font_needs(&file, &kheru_view::Limits::default()).unwrap();
+    for sign in ['✓', '①', '⑳', '∮'] {
+        assert!(needs.letters.contains(&sign), "{sign}");
+    }
+}
+
+/// Bars over dates.
+fn dated(days: &[f64], values: &[f64], axis: &str) -> String {
+    let cat = numbers("cat", days);
+    let plot = bars(&(series(0, RED, values, &cat) + r#"<c:gapWidth val="0"/>"#));
+    plot.replace("catAx", "dateAx")
+        .replace("</c:dateAx>", &format!("{axis}</c:dateAx>"))
+}
+
+/// Where the red bars are, from left to right: start and end of each.
+fn blocks(p: &Picture) -> Vec<(usize, usize)> {
+    let mut all = Vec::new();
+    let mut open = None;
+    for x in 0..p.width {
+        let here = count(p, (x, 0, x + 1, p.height), red) > 5;
+        match (here, open) {
+            (true, None) => open = Some(x),
+            (false, Some(from)) => {
+                all.push((from, x));
+                open = None;
+            }
+            _ => {}
+        }
+    }
+    all.extend(open.map(|from| (from, p.width)));
+    all
+}
+
+#[test]
+fn days_without_a_value_keep_their_place() {
+    let unit = |u: &str| format!(r#"<c:baseTimeUnit val="{u}"/>"#);
+    // The 1st, 2nd and 10th of a month; the order in the file does not
+    // matter.
+    let p = draw(
+        "",
+        &[dated(
+            &[46_032.0, 46_023.0, 46_024.0],
+            &[3.0; 3],
+            &unit("days"),
+        )],
+    );
+    let found = blocks(&p);
+    let [a, b] = found[..] else {
+        panic!("{found:?}")
+    };
+    let day = (b.1 - a.0) as f64 / 10.0;
+    assert!(((a.1 - a.0) as f64 - 2.0 * day).abs() < 4.0, "{found:?}");
+    assert!(((b.0 - a.1) as f64 - 7.0 * day).abs() < 8.0, "{found:?}");
+    // January, February and June by months, found by itself.
+    let months = [46_023.0, 46_054.0, 46_174.0];
+    for axis in [unit("months"), String::new()] {
+        let found = blocks(&draw("", &[dated(&months, &[3.0; 3], &axis)]));
+        let [a, b] = found[..] else {
+            panic!("{found:?}")
+        };
+        let month = (b.1 - a.0) as f64 / 6.0;
+        assert!(((b.0 - a.1) as f64 - 3.0 * month).abs() < 8.0, "{found:?}");
+    }
+    // Dates that are none, or thousands of years, do no harm.
+    for days in [
+        vec![f64::MAX, -1.0, 1e300],
+        vec![1.0, 2_900_000.0, 5.0],
+        vec![0.0; 3],
+    ] {
+        for axis in [
+            unit("days"),
+            unit("years"),
+            r#"<c:majorUnit val="1e300"/><c:majorTimeUnit val="days"/>"#.to_owned(),
+        ] {
+            draw("", &[dated(&days, &[1.0, 2.0, 3.0], &axis)]);
+        }
+    }
+}
+
+#[test]
+fn a_chart_may_have_a_picture_behind_it() {
+    let plain = bars(&series(0, RED, &[4.0, 8.0], ""));
+    let file = |pkg: &mut Package| {
+        let part = "/ppt/charts/chart1.xml";
+        let id = lay_in(
+            pkg,
+            part,
+            "/ppt/media/own.png",
+            solid_png(8, 8, [0, 0, 255, 255]),
+        );
+        let xml = text(pkg, part).replace(
+            "</c:chartSpace>",
+            &format!(r#"<c:spPr><a:blipFill><a:blip {R} r:embed="{id}"/><a:stretch><a:fillRect/></a:stretch></a:blipFill></c:spPr></c:chartSpace>"#),
+        );
+        pkg.get_mut(part).unwrap().data = xml.into_bytes();
+        String::new()
+    };
+    let p = draw_with(&[plain], 960, file);
+    assert!(count(&p, ALL, blue) > 100_000, "{:?}", p.notes);
+    assert!(count(&p, ALL, red) > 10_000);
+}
+
+#[test]
+fn names_of_several_levels_stand_below_each_other() {
+    let pt = |i: usize, v: &str| format!(r#"<c:pt idx="{i}"><c:v>{v}</c:v></c:pt>"#);
+    let level = |all: &[(usize, &str)]| {
+        let all: String = all.iter().map(|(i, v)| pt(*i, v)).collect();
+        format!("<c:lvl>{all}</c:lvl>")
+    };
+    let chart = |levels: &str| {
+        let cat = format!(
+            r#"<c:cat><c:multiLvlStrRef><c:f>S!A1</c:f><c:multiLvlStrCache><c:ptCount val="4"/>{levels}</c:multiLvlStrCache></c:multiLvlStrRef></c:cat>"#
+        );
+        bars(&series(0, RED, &[4.0; 4], &cat)).replacen(
+            r#"<c:delete val="1"/>"#,
+            r#"<c:delete val="0"/>"#,
+            1,
+        )
+    };
+    let quarters = level(&[(0, "Q1"), (1, "Q2"), (2, "Q1"), (3, "Q2")]);
+    let years = level(&[(0, "2025"), (2, "2026")]);
+    let p = draw(
+        "",
+        &[chart(&quarters), chart(&format!("{quarters}{years}"))],
+    );
+    // The bars make room for the second line.
+    let low = |x0, x1| {
+        (0..540)
+            .rev()
+            .find(|y| count(&p, (x0, *y, x1, y + 1), red) > 60)
+            .unwrap()
+    };
+    let (one, two) = (low(0, 480), low(480, 960));
+    assert!(one > two + 10, "{one} {two}");
+    // The names of a year stand in the middle of its quarters.
+    let words = |x0: usize, x1: usize| count(&p, (x0, two + 30, x1, 540), inked);
+    assert!(words(560, 640) > 20 && words(800, 880) > 20);
+}
+
+#[test]
+fn a_straight_trend_bends_on_a_scale_of_powers() {
+    let trend = format!(
+        r#"<c:trendline><c:spPr><a:ln w="38100">{BLUE}</a:ln></c:spPr><c:trendlineType val="linear"/></c:trendline>"#
+    );
+    let ser = series(0, RED, &[1.0, 334.0, 667.0, 1000.0], &trend);
+    let line = |scaling: &str| {
+        chart(&format!(
+            r#"<c:lineChart><c:grouping val="standard"/>{ser}{IDS}</c:lineChart>{}"#,
+            axes("catAx", "").replace(
+                r#"<c:axId val="2"/><c:scaling>"#,
+                &format!(r#"<c:axId val="2"/><c:scaling>{scaling}"#)
+            )
+        ))
+    };
+    let p = draw("", &[line(""), line(r#"<c:logBase val="10"/>"#)]);
+    let middle = |x0: usize, x1: usize| {
+        let seen = |x: usize| (0..540).find(|y| blue(at(&p, x, *y)));
+        let all: Vec<usize> = (x0..x1).filter(|x| seen(*x).is_some()).collect();
+        let (a, b) = (all[2], all[all.len() - 3]);
+        let [a, m, b] = [a, usize::midpoint(a, b), b].map(|x| seen(x).unwrap() as f64);
+        // How far the middle lies above the straight line, as a share.
+        ((a + b) / 2.0 - m) / (a - b)
+    };
+    let (even, powers) = (middle(0, 480), middle(480, 960));
+    assert!(even.abs() < 0.03, "{even}");
+    assert!(powers > 0.25, "{powers}");
+}
+
+#[test]
+fn very_many_points_are_drawn_or_named() {
+    let line = |n: usize| {
+        let values: Vec<f64> = (0..n).map(|i| if i < 12_000 { 1.0 } else { 9.0 }).collect();
+        chart(&format!(
+            r#"<c:lineChart><c:grouping val="standard"/>{}{IDS}</c:lineChart>{}"#,
+            series(0, RED, &values, ""),
+            axes("catAx", "")
+        ))
+    };
+    let p = draw("", &[line(15_000)]);
+    // The last fifth is at the top.
+    assert!(count(&p, (800, 0, 960, 200), red) > 100);
+    assert!(p.notes.is_empty(), "{:?}", p.notes);
+    let p = draw("", &[line(200_005)]);
+    assert!(p.notes.iter().any(|n| n.contains("too many points")));
+}
+
+#[test]
+fn blurred_and_tinted_shapes() {
+    let with = |effects: &str| {
+        draw(
+            &shape(&format!("{RED}<a:effectLst>{effects}</a:effectLst>"), EMPTY),
+            &[],
+        )
+    };
+    let p = with(r#"<a:blur rad="254000" grow="1"/>"#);
+    // The edge has become soft, on both sides of where it was.
+    let [out, edge, inner] = [92, 100, 108].map(|x| at(&p, x, 200)[1]);
+    assert!(out > edge && edge > inner && out < 255 && inner > 0);
+    assert!(red(at(&p, 300, 200)));
+    let over = |blend: &str| {
+        let p = with(&format!(
+            r#"<a:fillOverlay blend="{blend}">{BLUE}</a:fillOverlay>"#
+        ));
+        assert!(!inked(at(&p, 50, 200)));
+        at(&p, 300, 200)
+    };
+    // Measured in PowerPoint: what is light stays light.
+    assert_eq!(over("over"), [255, 0, 0]);
+    assert_eq!(over("mult"), [0, 0, 0]);
+    assert_eq!(over("screen"), [255, 0, 255]);
+}
+
+#[test]
+fn effects_may_work_on_each_other() {
+    let net = |steps: &str, body: &str| {
+        let props = format!(
+            r#"{RED}<a:ln w="50800"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln><a:effectDag name="">{steps}</a:effectDag>"#
+        );
+        draw(&shape(&props, body), &[])
+    };
+    let of = |what: &str, steps: &str| {
+        format!(r#"<a:cont type="tree" name=""><a:effect ref="{what}"/>{steps}</a:cont>"#)
+    };
+    let shadow = |angle: u32, color: &str| {
+        format!(
+            r#"<a:outerShdw dist="254000" dir="{}" algn="ctr"><a:srgbClr val="{color}"/></a:outerShdw>"#,
+            angle * 60_000
+        )
+    };
+    let own = r#"<a:effect ref="fillLine"/>"#;
+    let black = |c: [u8; 3]| c == [0; 3];
+    // Like a stamp: a shadow on either side and the shape on top.
+    let stamp =
+        of("fillLine", &shadow(180, "00FF00")) + &of("fillLine", &shadow(0, "0000FF")) + own;
+    let p = net(&stamp, EMPTY);
+    assert_eq!(at(&p, 88, 200), [0, 255, 0]);
+    assert!(red(at(&p, 300, 200)) && blue(at(&p, 512, 200)) && black(at(&p, 100, 200)));
+    // The order decides what lies on top; alone, a shadow is all there is.
+    let words = format!("<a:bodyPr/><a:p>{}</a:p>", run(40, "", "HHHH"));
+    let p = net(&(own.to_owned() + &shadow(0, "0000FF")), &words);
+    assert!(red(at(&p, 110, 280)) && blue(at(&p, 300, 280)));
+    assert!(count(&p, (125, 105, 400, 160), red) > 300);
+    let p = net(&shadow(0, "0000FF"), EMPTY);
+    assert!(!inked(at(&p, 110, 200)) && blue(at(&p, 300, 200)));
+    // Parts of the shape, and what is moved, pressed, weakened and cut.
+    let p = net(&of("fill", ""), EMPTY);
+    assert!(red(at(&p, 101, 200)) && !inked(at(&p, 99, 200)));
+    let p = net(&of("line", ""), EMPTY);
+    assert!(black(at(&p, 99, 200)) && !inked(at(&p, 300, 200)));
+    let moved = r#"<a:relOff tx="50000" ty="0"/>"#;
+    let p = net(&of("fill", moved), EMPTY);
+    assert!(!inked(at(&p, 295, 200)) && red(at(&p, 310, 200)) && red(at(&p, 690, 200)));
+    let p = net(&of("fill", r#"<a:xfrm sx="50000" sy="50000"/>"#), EMPTY);
+    assert!(red(at(&p, 290, 190)) && !inked(at(&p, 310, 190)) && !inked(at(&p, 290, 210)));
+    let p = net(&of("fill", r#"<a:alphaModFix amt="50000"/>"#), EMPTY);
+    assert!(at(&p, 300, 200)[1].abs_diff(127) < 4);
+    let half = of("fill", moved);
+    let p = net(
+        &of("fill", &format!("<a:alphaMod>{half}</a:alphaMod>")),
+        EMPTY,
+    );
+    assert!(!inked(at(&p, 290, 200)) && red(at(&p, 310, 200)) && !inked(at(&p, 510, 200)));
+    for (by, out, inner) in [("254000", true, true), ("-254000", false, false)] {
+        let p = net(
+            &of("fill", &format!(r#"<a:alphaOutset rad="{by}"/>"#)),
+            EMPTY,
+        );
+        assert_eq!(
+            (inked(at(&p, 88, 200)), inked(at(&p, 108, 200))),
+            (out, inner)
+        );
+        assert!(red(at(&p, 300, 200)));
+    }
+    // A chain is called again by its name.
+    let named = of("fill", moved).replace(r#"name="""#, r#"name="A""#);
+    let p = net(
+        &of("fill", "").replace(
+            "</a:cont>",
+            &format!(
+                r#"{named}<a:effect ref="A"/>{}</a:cont>"#,
+                shadow(0, "0000FF")
+            ),
+        ),
+        EMPTY,
+    );
+    assert!(!inked(at(&p, 315, 200)) && blue(at(&p, 330, 200)));
+    // A group is what lies in it and has no fill.
+    let inner = shape(RED, EMPTY);
+    for (what, seen) in [("children", true), ("fillLine", true), ("fill", false)] {
+        let g = group("", &inner).replace(
+            "<a:effectLst></a:effectLst>",
+            &format!("<a:effectDag>{}</a:effectDag>", of(what, "")),
+        );
+        assert_eq!(red(at(&draw(&g, &[]), 300, 200)), seen, "{what}");
+    }
+    // Letters get the grey shadow of old, as PowerPoint gives them.
+    let letters = |steps: &str| {
+        let net = format!("<a:effectDag>{steps}</a:effectDag></a:rPr>");
+        let text = run(60, "", "HHHH").replace("</a:rPr>", &net);
+        let p = draw(&shape("", &format!("<a:bodyPr/><a:p>{text}</a:p>")), &[]);
+        let grey = |c: [u8; 3]| c[0] < 190 && c[0] == c[1] && c[1] == c[2];
+        (count(&p, INSIDE, red) > 1000, count(&p, INSIDE, grey) > 50)
+    };
+    assert_eq!(letters(&stamp), (true, true));
+    assert_eq!(letters(&shadow(0, "0000FF")), (true, false));
+}
+
+#[test]
+fn nets_of_effects_have_an_end() {
+    let start = Instant::now();
+    let net = |steps: &str| {
+        draw(
+            &shape(&format!("{RED}<a:effectDag>{steps}</a:effectDag>"), EMPTY),
+            &[],
+        )
+    };
+    let mut deep = r#"<a:blur rad="999999999"/>"#.to_owned();
+    for i in 0..40 {
+        deep = format!(
+            r#"<a:cont name="{i}">{deep}{deep2}</a:cont>"#,
+            deep2 = r#"<a:effect ref="0"/><a:alphaOutset rad="99999999"/>"#
+        );
+    }
+    let p = net(&deep);
+    assert!(p.notes.iter().any(|n| n.contains("very deep")));
+    let p = net(&r#"<a:cont type="tree"><a:alphaOutset rad="9999999"/><a:relOff tx="-99999999999" ty="1e300"/></a:cont><a:xfrm sx="0" sy="1e300" kx="5400000" tx="1e300"/><a:outerShdw dist="1e300" sx="99999999"/>"#.repeat(60));
+    assert!(p.notes.iter().any(|n| n.contains("very many effects")));
+    let p = net("<a:unheard/>");
+    assert!(p.notes.iter().any(|n| n.contains("rare kind")));
+    assert!(start.elapsed() < Duration::from_secs(120));
+}
+
+#[test]
+fn pictures_mark_lists() {
+    let body = |id: &str| {
+        format!(
+            r#"<a:bodyPr lIns="0" tIns="0"/><a:p><a:pPr marL="635000" indent="-635000"><a:buSzPct val="100000"/><a:buBlip><a:blip {R} r:embed="{id}"/></a:buBlip></a:pPr>{}</a:p>"#,
+            run(36, "", "item")
+        )
+    };
+    let p = draw_with(&[], 960, |pkg| {
+        let id = lay_in(
+            pkg,
+            SLIDE,
+            "/ppt/media/own.png",
+            solid_png(8, 8, [0, 0, 255, 255]),
+        );
+        shape("", &body(&id))
+    });
+    assert!(count(&p, (100, 100, 150, 160), blue) > 200);
+    assert!(p.notes.is_empty(), "{:?}", p.notes);
+    let p = draw(&shape("", &body("rId999")), &[]);
+    assert!(p.notes.iter().any(|n| n.contains("shown as a dot")));
+}
+
+#[test]
+fn exchanged_colours_leave_no_rim() {
+    // A red block on white, made much larger: blue and white do not mix.
+    let small = draw_png(8, 4, |x, _| match x {
+        0..3 => [255, 255, 255, 255],
+        3..6 => [255, 0, 0, 255],
+        _ => [0, 200, 0, 0],
+    });
+    let drawn = |change: &str| {
+        draw_with(&[], 960, |pkg| {
+            let id = lay_in(pkg, SLIDE, "/ppt/media/own.png", small.clone());
+            picture(&id, "").replace(
+                &format!(r#"r:embed="{id}"/>"#),
+                &format!(r#"r:embed="{id}">{change}</a:blip>"#),
+            )
+        })
+    };
+    let p = drawn(
+        r#"<a:clrChange><a:clrFrom><a:srgbClr val="FFFFFF"/></a:clrFrom><a:clrTo><a:srgbClr val="0000FF"/></a:clrTo></a:clrChange>"#,
+    );
+    assert!(blue(at(&p, 150, 200)) && red(at(&p, 320, 200)));
+    assert_eq!(count(&p, (102, 102, 360, 298), |c| c[1] > 20), 0);
+    // As PowerPoint does it: turned around it is black where it was clear,
+    // and an opacity goes for what was clear as well.
+    let p = drawn("<a:alphaInv/>");
+    assert!(!inked(at(&p, 320, 200)) && at(&p, 480, 200) == [0, 0, 0]);
+    let p = drawn(r#"<a:alphaRepl a="50000"/>"#);
+    assert!(at(&p, 480, 200)[0].abs_diff(127) < 3 && at(&p, 320, 200)[0] > 250);
 }

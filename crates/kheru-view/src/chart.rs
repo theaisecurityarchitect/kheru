@@ -1,5 +1,6 @@
 //! Charts, drawn from the values the file holds beside them.
 
+mod dates;
 mod look;
 mod space;
 mod trend;
@@ -22,7 +23,7 @@ const SYMBOLS: [&str; 9] = [
 
 /// The most series and points that are drawn.
 const MAX_SERIES: usize = 256;
-const MAX_POINTS: usize = 10_000;
+const MAX_POINTS: usize = MAX_ALL;
 /// The most points of all series together, names and sizes counted as well.
 const MAX_ALL: usize = 200_000;
 /// The most labels of points, and the most characters of one.
@@ -54,7 +55,12 @@ struct Series<'e> {
     el: &'e Element,
     name: String,
     index: usize,
+    /// The names of the points, with those of all levels if there are more.
     labels: Vec<String>,
+    /// The levels of names, the innermost first: where each name begins.
+    levels: Vec<Vec<(usize, String)>>,
+    /// The format of names that are numbers.
+    label_code: String,
     xs: Vec<Option<f64>>,
     values: Vec<Option<f64>>,
     sizes: Vec<Option<f64>>,
@@ -169,9 +175,14 @@ fn points(el: Option<&Element>, room: &mut usize) -> (Vec<Option<String>>, Optio
     let count = num(cache, "ptCount").unwrap_or(0.0).clamp(0.0, most as f64) as usize;
     out.resize(count, None);
     for p in cache.children_named(ns::C, "pt") {
-        let Some(i) = number(p, "idx").filter(|i| (0.0..most as f64).contains(i)) else {
+        let Some(i) = number(p, "idx").filter(|i| *i >= 0.0) else {
             continue;
         };
+        if i >= most as f64 {
+            // Then it is said that some are missing.
+            *room = 0;
+            return (out, code);
+        }
         let i = i as usize;
         if out.len() <= i {
             out.resize(i + 1, None);
@@ -180,6 +191,39 @@ fn points(el: Option<&Element>, room: &mut usize) -> (Vec<Option<String>>, Optio
     }
     *room -= out.len();
     (out, code)
+}
+
+/// How far the levels of names are from each other beside and below a chart,
+/// in sizes of their letters. Measured in PowerPoint.
+const PITCH: (f64, f64) = (2.0, 1.8);
+
+/// The most levels of names below an axis.
+const MAX_LEVELS: usize = 8;
+
+/// The levels of names that stand in groups, the innermost first; nothing if
+/// there is only one.
+fn levels(el: Option<&Element>, room: &mut usize) -> Vec<Vec<(usize, String)>> {
+    let cache = el
+        .and_then(|e| c(e, "multiLvlStrRef"))
+        .and_then(|r| c(r, "multiLvlStrCache"));
+    let Some(cache) = cache else {
+        return Vec::new();
+    };
+    let mut out: Vec<Vec<(usize, String)>> = Vec::new();
+    for level in cache.children_named(ns::C, "lvl").take(MAX_LEVELS) {
+        let mut names: Vec<(usize, String)> = level
+            .children_named(ns::C, "pt")
+            .take(MAX_POINTS.min(*room))
+            .filter_map(|p| {
+                let i = number(p, "idx").filter(|i| (0.0..MAX_POINTS as f64).contains(i))?;
+                Some((i as usize, short(&c(p, "v")?.text())))
+            })
+            .collect();
+        *room -= names.len();
+        names.sort_by_key(|n| n.0);
+        out.push(names);
+    }
+    if out.len() < 2 { Vec::new() } else { out }
 }
 
 fn numbers(list: &[Option<String>]) -> Vec<Option<f64>> {
@@ -198,11 +242,29 @@ fn read_series<'e>(
     el: &'e Element,
     group: &'e Element,
     signs: Signs,
+    // Whether the axis is one of time, and what its numbers lack to the
+    // usual count of days; and whether the other one is one of powers.
+    (dated, shift, powers): (bool, f64, bool),
     room: &mut usize,
 ) -> Series<'e> {
     let cats = c(el, "cat").or_else(|| c(el, "xVal"));
     let (values, code) = points(c(el, "val").or_else(|| c(el, "yVal")), room);
-    let (labels, label_code) = points(cats, room);
+    let (mut labels, label_code) = points(cats, room);
+    let levels = levels(cats, room);
+    if !levels.is_empty() {
+        // Where only one line is shown, all names stand in it.
+        for (i, label) in labels.iter_mut().enumerate() {
+            let all: Vec<&str> = levels
+                .iter()
+                .rev()
+                .filter_map(|l| {
+                    let next = l.partition_point(|n| n.0 <= i);
+                    Some(l.get(next.checked_sub(1)?)?.1.as_str())
+                })
+                .collect();
+            *label = Some(short(&all.join(" ")));
+        }
+    }
     let labelled = c(el, "dLbls").or_else(|| c(group, "dLbls"));
     let name = c(el, "tx").map(|t| match c(t, "v") {
         Some(v) => short(&v.text()),
@@ -213,7 +275,12 @@ fn read_series<'e>(
             .next()
             .unwrap_or_default(),
     });
-    let xs = numbers(&labels);
+    let mut xs = numbers(&labels);
+    if dated {
+        for x in xs.iter_mut().flatten() {
+            *x += shift;
+        }
+    }
     let values = numbers(&values);
     // One across and one along is all there is.
     let bars = el.children_named(ns::C, "errBars").take(2);
@@ -222,7 +289,14 @@ fn read_series<'e>(
     let trends = el
         .children_named(ns::C, "trendline")
         .take(4)
-        .map(|t| trend_of(t, points_.then_some(&xs), &values, signs))
+        .map(|t| {
+            trend_of(
+                t,
+                (points_ || dated).then_some(&xs),
+                &values,
+                (signs, dated, powers),
+            )
+        })
         .collect();
     let order = num(el, "idx").unwrap_or(0.0).clamp(0.0, 1.0e6) as usize;
     Series {
@@ -238,6 +312,8 @@ fn read_series<'e>(
                 _ => l.clone().unwrap_or_default(),
             })
             .collect(),
+        levels,
+        label_code: label_code.unwrap_or_default(),
         xs,
         values,
         sizes: numbers(&points(c(el, "bubbleSize"), room).0),
@@ -255,17 +331,20 @@ fn trend_of<'e>(
     el: &'e Element,
     xs: Option<&Vec<Option<f64>>>,
     values: &[Option<f64>],
-    signs: Signs,
+    (signs, sorted, powers): (Signs, bool, bool),
 ) -> Trend<'e> {
     let x_of = |i: usize| {
         xs.and_then(|x| x.get(i).copied().flatten())
             .unwrap_or(i as f64 + 1.0)
     };
-    let p: Vec<(f64, f64)> = values
+    let mut p: Vec<(f64, f64)> = values
         .iter()
         .enumerate()
         .filter_map(|(i, v)| Some((x_of(i), (*v)?)))
         .collect();
+    if sorted {
+        p.sort_by(|a, b| a.0.total_cmp(&b.0));
+    }
     let mut out = Trend {
         el,
         points: Vec::new(),
@@ -289,7 +368,8 @@ fn trend_of<'e>(
         .fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p.0), b.max(p.0)));
     let further = |n: &str| num(el, n).unwrap_or(0.0).clamp(0.0, 1.0e6);
     let (low, high) = (low - further("backward"), high + further("forward"));
-    let steps = if kind == "linear" { 1 } else { 120 };
+    // On an axis of powers a straight line is bent.
+    let steps = if kind == "linear" && !powers { 1 } else { 120 };
     out.points = (0..=steps)
         .map(|i| low + (high - low) * f64::from(i) / f64::from(steps))
         .filter_map(|x| Some((x, curve.at(x)?)))
@@ -297,10 +377,11 @@ fn trend_of<'e>(
     let code = c(el, "trendlineLbl")
         .and_then(|l| c(l, "numFmt"))
         .and_then(|f| f.attr("formatCode"));
-    if on(el, "dispEq") == Some(true) {
+    // What is not said is shown, as PowerPoint does it.
+    if on(el, "dispEq") != Some(false) {
         out.says.push(curve.equation(code, signs));
     }
-    if on(el, "dispRSqr") == Some(true) {
+    if on(el, "dispRSqr") != Some(false) {
         let fits = trend::figure(curve.fits(&p), code, signs);
         out.says.push(vec![(format!("R² = {fits}"), false)]);
     }
@@ -510,6 +591,12 @@ pub fn draw(page: &mut Page, root: &Element, m: &Matrix, w: f64, h: f64) {
     let mut groups = Vec::new();
     let mut left = MAX_SERIES;
     let mut room = MAX_ALL;
+    // Some files count their days from 1904 on.
+    let shift = if on(root, "date1904") == Some(true) {
+        1462.0
+    } else {
+        0.0
+    };
     for el in plot.elements() {
         let name = el.local();
         if !name.ends_with("Chart") {
@@ -527,10 +614,22 @@ pub fn draw(page: &mut Page, root: &Element, m: &Matrix, w: f64, h: f64) {
             "radarChart" => Kind::Radar,
             _ => return page.missing(m, w, h, "a chart of a rare kind"),
         };
+        let mine = |a: &&Element| {
+            let id = val(a, "axId");
+            el.children_named(ns::C, "axId")
+                .any(|i| i.attr("val") == id)
+        };
+        let dated = plot
+            .elements()
+            .any(|a| a.local() == "dateAx" && mine(&a) && !name.contains("3D"));
+        let powers = plot
+            .elements()
+            .filter(mine)
+            .any(|a| c(a, "scaling").is_some_and(|s| c(s, "logBase").is_some()));
         let series: Vec<Series> = el
             .children_named(ns::C, "ser")
             .take(left)
-            .map(|s| read_series(s, el, signs, &mut room))
+            .map(|s| read_series(s, el, signs, (dated, shift, powers), &mut room))
             .collect();
         left -= series.len();
         groups.push(Group {
@@ -600,7 +699,7 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
     fn rect(&mut self, (x, y, w, h): Area, fill: &Fill) {
         let m = self.m.then_inner(Matrix::shift(x, y));
         self.page
-            .chart_fill(&Outline::rect(0.0, 0.0, w, h), &m, fill, w, h, "");
+            .chart_fill(&Outline::rect(0.0, 0.0, w, h), &m, fill, w, h);
     }
 
     /// The box behind something.
@@ -1123,7 +1222,7 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                 } else {
                     Outline::rect(0.0, 0.0, key, key)
                 };
-                self.page.chart_fill(&o, &m, &fill, key, key, "");
+                self.page.chart_fill(&o, &m, &fill, key, key);
                 if let Some(l) = &e.line {
                     self.page.chart_line(&o, &m, l);
                 }
@@ -1294,7 +1393,7 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                 o.0.push(Step::Close);
                 let fill = self.fill_for(s, i, vary);
                 self.page
-                    .chart_fill(&o, &self.m, &fill, 2.0 * full, 2.0 * full, "");
+                    .chart_fill(&o, &self.m, &fill, 2.0 * full, 2.0 * full);
                 if let Some(l) = self.edge_for(s, i) {
                     self.page.chart_line(&o, &self.m, &l);
                 }
@@ -1462,8 +1561,7 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                 let swing = value / total * 360.0;
                 (cx, mid, r) = (c1, at + swing / 2.0, r1);
                 let o = slice(c1, r1, at, swing);
-                self.page
-                    .chart_fill(&o, &self.m, &fill, 2.0 * r1, 2.0 * r1, "");
+                self.page.chart_fill(&o, &self.m, &fill, 2.0 * r1, 2.0 * r1);
                 if let Some(l) = line {
                     self.page.chart_line(&o, &self.m, &l);
                 }
@@ -1485,8 +1583,7 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                 let swing = value / part * 360.0;
                 (cx, mid, r) = (c2, inner + swing / 2.0, r2);
                 let o = slice(c2, r2, inner, swing);
-                self.page
-                    .chart_fill(&o, &self.m, &fill, 2.0 * r2, 2.0 * r2, "");
+                self.page.chart_fill(&o, &self.m, &fill, 2.0 * r2, 2.0 * r2);
                 if let Some(l) = line {
                     self.page.chart_line(&o, &self.m, &l);
                 }
@@ -1523,8 +1620,7 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                 None => self.fill_for(s, usize::MAX, false),
             };
             let o = slice(c1, r1, -half, 2.0 * half);
-            self.page
-                .chart_fill(&o, &self.m, &fill, 2.0 * r1, 2.0 * r1, "");
+            self.page.chart_fill(&o, &self.m, &fill, 2.0 * r1, 2.0 * r1);
         }
         self.end(s);
         for (text, p, side, look) in labels {
@@ -1593,7 +1689,7 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                 self.begin(s);
                 if filled {
                     let fill = self.fill_for(s, usize::MAX, false);
-                    self.page.chart_fill(&o, &self.m, &fill, w, h, "");
+                    self.page.chart_fill(&o, &self.m, &fill, w, h);
                 }
                 let usual = (!filled).then(|| self.accent(s.index));
                 if let Some(l) = self.line_for(c(s.el, "spPr"), usual, self.wide()) {
@@ -1796,6 +1892,60 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
             (1..=cats).map(|i| i.to_string()).collect()
         };
 
+        // An axis of time has a place for every day, month or year.
+        let dates = all.iter().find(|a| !a.values).and_then(|a| {
+            let series: Vec<&Series> = groups.iter().flat_map(|g| &g.series).collect();
+            dates::Dates::of(a.el, &series, cats)
+        });
+        if dates.is_some() && c(plot, "dTable").is_some() {
+            self.page
+                .look
+                .note("a time axis with a table below it has its points evenly apart");
+        }
+        let dates = dates.filter(|_| c(plot, "dTable").is_none());
+        let places = dates.as_ref().map_or(cats, |d| d.count);
+        // Names in groups have a line for each level.
+        let levels: &[Vec<(usize, String)>] = groups
+            .iter()
+            .flat_map(|g| &g.series)
+            .map(|s| s.levels.as_slice())
+            .find(|l| !l.is_empty())
+            .filter(|_| {
+                let single = |a: &Axis| !a.values && on(a.el, "noMultiLvlLbl") == Some(true);
+                c(plot, "dTable").is_none() && !all.iter().any(single)
+            })
+            .unwrap_or_default();
+        let names: Vec<String> = match levels.first() {
+            Some(inner) => {
+                let mut own = vec![String::new(); cats];
+                for (i, name) in inner.iter().filter(|n| n.0 < cats) {
+                    own[*i].clone_from(name);
+                }
+                own
+            }
+            None => names,
+        };
+        let code_of_days = groups
+            .iter()
+            .flat_map(|g| &g.series)
+            .map(|s| s.label_code.as_str())
+            .find(|l| !l.is_empty())
+            .unwrap_or("General");
+        let signs = self.signs;
+        let days = |axis: &Axis, look: &Span, long: f64, lies: bool| -> Vec<(f64, String)> {
+            let Some(d) = &dates else { return Vec::new() };
+            let fits = |all: &[(f64, String)], share: f64| {
+                let need = if lies {
+                    let wide = |t: &(f64, String)| longest_word(&t.1, look);
+                    all.iter().map(wide).fold(0.0, f64::max) + look.size * 0.3
+                } else {
+                    look.size * 1.1
+                };
+                share * long >= need
+            };
+            d.ticks(&dates::code_of(axis, code_of_days), signs, fits)
+        };
+
         // The table below: a row for the names and one for each series.
         let table = c(plot, "dTable").filter(|_| !flat).map(|el| {
             let look = self.style(Some(el), 10.0);
@@ -1901,6 +2051,11 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                 } else if side % 2 == 1 {
                     let lines = if axis.values {
                         1
+                    } else if dates.is_some() {
+                        let ticks = days(axis, &look, w * 0.9, true);
+                        let room = w * 0.9 / ticks.len().max(1) as f64;
+                        let lines = |t: &(f64, String)| wrapped(&t.1, &look, room).len();
+                        ticks.iter().map(lines).max().unwrap_or(1).min(3)
                     } else {
                         let room = w * 0.9 / cats as f64;
                         names
@@ -1917,7 +2072,13 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                         over = over.max(9.6 - pad + last / 2.0);
                         widest_of[i] = last;
                     }
-                    let full = 9.0 - pad + look.size * (0.15 + 1.2 * lines as f64);
+                    let more = if axis.values {
+                        0
+                    } else {
+                        levels.len().saturating_sub(1)
+                    };
+                    let full =
+                        9.0 - pad + look.size * (0.15 + 1.2 * lines as f64 + PITCH.1 * more as f64);
                     // What lies within the plot needs no room beside it.
                     let other = all
                         .iter()
@@ -1945,6 +2106,11 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                                 text::width(&look, &show(*v / axis.unit, &code[i], self.signs))
                             })
                             .fold(0.0, f64::max)
+                    } else if dates.is_some() {
+                        days(axis, &look, h * 0.9, false)
+                            .iter()
+                            .map(|t| text::width(&look, &t.1))
+                            .fold(0.0, f64::max)
                     } else {
                         names
                             .iter()
@@ -1952,7 +2118,12 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                             .map(|n| text::width(&look, n))
                             .fold(0.0, f64::max)
                     };
-                    widest.min(w * 0.4) + look.size + 5.2 - pad
+                    let more = if axis.values {
+                        0
+                    } else {
+                        levels.len().saturating_sub(1)
+                    };
+                    widest.min(w * 0.4) + look.size * (1.0 + PITCH.0 * more as f64) + 5.2 - pad
                 };
                 let title = self.heading(c(axis.el, "title"), true);
                 // Beside the chart a title runs upwards unless it says otherwise.
@@ -2052,12 +2223,19 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
             })
             && !groups.iter().any(|g| g.kind == Kind::Bar);
         let turned = all.iter().find(|a| !a.values).is_some_and(|a| a.reversed);
-        let cat_at = |i: usize, shift: f64| {
-            let t = if edge && cats > 1 {
-                i as f64 / (cats as f64 - 1.0)
+        let share_of = |place: f64, shift: f64| {
+            if edge && places > 1 {
+                place / (places as f64 - 1.0)
             } else {
-                (i as f64 + 0.5 + shift) / cats as f64
+                (place + 0.5 + shift) / places as f64
+            }
+        };
+        let cat_at = |i: usize, shift: f64| {
+            let i = match &dates {
+                Some(d) => d.place(i).unwrap_or(0.0),
+                None => i as f64,
             };
+            let t = share_of(i, shift);
             if turned { 1.0 - t } else { t }
         };
 
@@ -2090,6 +2268,11 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                         .filter(|s| *s > 0.0 && *s < axis.step)
                         .unwrap_or(axis.step / 5.0);
                     fine.ticks().iter().map(|v| axis.at(*v)).collect()
+                } else if dates.is_some() {
+                    (0..=places)
+                        .filter(|_| places <= MAX_TICKS)
+                        .map(|i| i as f64 / places as f64)
+                        .collect()
                 } else {
                     // In the middle of each category.
                     (0..cats.min(MAX_TICKS))
@@ -2098,6 +2281,20 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                 }
             } else if axis.values {
                 axis.ticks().iter().map(|v| axis.at(*v)).collect()
+            } else if dates.is_some() {
+                let long = if lies(axis) { pw } else { ph };
+                let look = self.style(Some(axis.el), 10.0);
+                let mut at: Vec<f64> = days(axis, &look, long, lies(axis))
+                    .iter()
+                    .map(|(i, _)| share_of(*i, -0.5))
+                    .collect();
+                if !edge {
+                    at.push(1.0);
+                }
+                if turned {
+                    at.iter_mut().for_each(|t| *t = 1.0 - *t);
+                }
+                at
             } else {
                 (0..=cats.min(MAX_TICKS))
                     .map(|i| i as f64 / cats as f64)
@@ -2189,7 +2386,13 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                         return;
                     }
                     let value = s.values.get(i).copied().flatten();
-                    let Some(value) = value.or((g.kind == Kind::Area).then_some(0.0)) else {
+                    // What has no date has no place.
+                    let value = value.filter(|_| {
+                        points_(g) || dates.as_ref().is_none_or(|d| d.place(i).is_some())
+                    });
+                    let empty = dates.is_some();
+                    let Some(value) = value.or((g.kind == Kind::Area && !empty).then_some(0.0))
+                    else {
                         tops.push(None);
                         reached.push(None);
                         feet.push((0.0, 0.0));
@@ -2234,11 +2437,11 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                     let mid = cat_at(i, shift);
                     let rect = if flat {
                         // The first category is at the bottom.
-                        let t = thick * ph / cats as f64;
+                        let t = thick * ph / places as f64;
                         let y = py + ph * (1.0 - mid) - t / 2.0;
                         (px + pw * a.min(b), y, pw * (a - b).abs(), t)
                     } else {
-                        let t = thick * pw / cats as f64;
+                        let t = thick * pw / places as f64;
                         let x = px + pw * mid - t / 2.0;
                         (x, py + ph * (1.0 - a.max(b)), t, ph * (a - b).abs())
                     };
@@ -2287,16 +2490,25 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                         });
                     }
                 }
+                let order: Vec<usize> = match &dates {
+                    Some(d) if !points_(g) => {
+                        let mine = |i: &&usize| **i < tops.len() && d.place(**i).is_some();
+                        d.order.iter().filter(mine).copied().collect()
+                    }
+                    _ => (0..tops.len()).collect(),
+                };
                 match g.kind {
                     Kind::Area => {
-                        let mut ring: Vec<(f64, f64)> = tops.iter().flatten().copied().collect();
-                        ring.extend(feet.iter().rev());
+                        let there = order.iter().filter(|i| tops[**i].is_some());
+                        let mut ring: Vec<(f64, f64)> =
+                            order.iter().filter_map(|i| tops[*i]).collect();
+                        ring.extend(there.rev().map(|i| feet[*i]));
                         let o = Outline::polygon(&ring);
                         let fill = self.fill_for(s, usize::MAX, false);
                         let at = self.m.then_inner(Matrix::shift(px, py));
                         let back = Matrix::shift(-px, -py);
                         let moved = o.moved(&back);
-                        self.page.chart_fill(&moved, &at, &fill, pw, ph, "");
+                        self.page.chart_fill(&moved, &at, &fill, pw, ph);
                         if let Some(l) = self.line_for(c(s.el, "spPr"), None, 0.75) {
                             self.page.chart_line(&o, &self.m, &l);
                         }
@@ -2308,7 +2520,8 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                         if let Some(l) = self.line_for(c(s.el, "spPr"), usual, self.wide()) {
                             // A line that does not say so is round.
                             let round = on(s.el, "smooth").unwrap_or(g.kind == Kind::Line);
-                            let o = curve(&tops, round, spans);
+                            let sorted: Vec<_> = order.iter().map(|i| tops[*i]).collect();
+                            let o = curve(&sorted, round, spans);
                             self.page.chart_line(&o, &self.m, &l);
                         }
                     }
@@ -2326,7 +2539,7 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                                 self.ball((*x, *y), r, color);
                                 continue;
                             }
-                            self.page.chart_fill(&o, &at, &fill, 2.0 * r, 2.0 * r, "");
+                            self.page.chart_fill(&o, &at, &fill, 2.0 * r, 2.0 * r);
                             if let Some(l) = self.edge_for(s, i) {
                                 self.page.chart_line(&o, &at, &l);
                             }
@@ -2339,6 +2552,9 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                 let along = |v: f64| axis.at(v).clamp(0.0, 1.0);
                 let sideways = |v: f64| match &x_axis {
                     Some(a) if points_(g) => a.at(v).clamp(0.0, 1.0),
+                    _ if dates.is_some() => {
+                        share_of(dates.as_ref().map_or(0.0, |d| d.place_of(v)), 0.0)
+                    }
                     _ if edge && cats > 1 => (v - 1.0) / (cats as f64 - 1.0),
                     _ => (v - 0.5) / cats as f64,
                 };
@@ -2419,7 +2635,7 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
             }
             if !flat {
                 let foot = py + ph * (1.0 - axis.at(axis.zero()).clamp(0.0, 1.0));
-                self.between(g, &every, foot, (px, pw, cats));
+                self.between(g, &every, foot, (px, pw, places));
             }
         }
 
@@ -2492,6 +2708,35 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                         };
                         self.say(&text, x, y, side, &d.look);
                     }
+                } else if dates.is_some() {
+                    let long = if lies { pw } else { ph };
+                    let ticks = days(axis, &d.look, long, lies);
+                    let each = long / ticks.len().max(1) as f64;
+                    let tall = d.look.size * 1.2;
+                    for (i, text) in &ticks {
+                        let t = share_of(*i, 0.0);
+                        let t = if turned { 1.0 - t } else { t };
+                        if !lies {
+                            let y = py + ph * (1.0 - t);
+                            let (x, side) = if d.side == 0 {
+                                (base - aside, 1.0)
+                            } else {
+                                (base + aside, 0.0)
+                            };
+                            self.say(text, x, y, side, &d.look);
+                            continue;
+                        }
+                        let lines = wrapped(text, &d.look, each);
+                        let shown = lines.len().min(3);
+                        let first = if d.side == 1 {
+                            base - gap - d.look.size * 0.5 - tall * (shown - 1) as f64
+                        } else {
+                            base + gap + d.look.size * 0.5
+                        };
+                        for (k, line) in lines.iter().take(shown).enumerate() {
+                            self.say(line, px + pw * t, first + tall * k as f64, 0.5, &d.look);
+                        }
+                    }
                 } else {
                     let long = if lies { pw } else { ph };
                     let each = long / cats as f64;
@@ -2500,6 +2745,7 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                         names
                             .iter()
                             .take(500)
+                            .chain(names.iter().rev().take(500))
                             .map(|n| longest_word(n, &d.look))
                             .fold(0.0, f64::max)
                             + d.look.size * 0.3
@@ -2540,6 +2786,76 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                             }
                         }
                     }
+                }
+            }
+            if !axis.values && d.named && levels.len() > 1 {
+                let size = d.look.size;
+                let line = self.thin(c(axis.el, "spPr")).filter(|_| axis.shown);
+                let place = |i: usize| {
+                    let t = share_of(i as f64, if edge { 0.0 } else { -0.5 }).min(1.0);
+                    if turned { 1.0 - t } else { t }
+                };
+                // How far the middle of the first group of names is from the
+                // axis, and how far each reaches beyond its middle.
+                let widest = names.iter().take(500).map(|n| text::width(&d.look, n));
+                let (first, pitch) = if lies {
+                    let each = pw / cats as f64 * 0.95;
+                    let rows = names
+                        .iter()
+                        .take(500)
+                        .map(|n| wrapped(n, &d.look, each).len());
+                    let rows = rows.max().unwrap_or(1).min(3) as f64;
+                    (
+                        gap + size * (0.5 + 1.2 * (rows - 1.0) + PITCH.1),
+                        PITCH.1 * size,
+                    )
+                } else {
+                    let widest = widest.fold(0.0, f64::max).min(d.labels);
+                    (aside + widest + size * 1.45, PITCH.0 * size)
+                };
+                let out = if matches!(d.side, 0 | 1) { -1.0 } else { 1.0 };
+                let mut o = Outline::default();
+                let mut part = |t: f64, far: f64| {
+                    let far = base + out * far;
+                    let (a, b) = if lies {
+                        ((px + pw * t, base), (px + pw * t, far))
+                    } else {
+                        let y = py + ph * (1.0 - t);
+                        ((base, y), (far, y))
+                    };
+                    o.0.extend([Step::Move(a.0, a.1), Step::Line(b.0, b.1)]);
+                };
+                let end = |k: usize| first + pitch * k as f64 + size * 0.6;
+                for t in [0.0, 1.0] {
+                    part(t, end(levels.len() - 2));
+                }
+                let mut left = MAX_LABELS;
+                for (k, level) in levels[1..].iter().enumerate() {
+                    let middle = base + out * (first + pitch * k as f64);
+                    for (n, (from, name)) in level.iter().enumerate().take(left) {
+                        if *from >= cats || self.page.canvas.late() {
+                            break;
+                        }
+                        let to = level.get(n + 1).map_or(cats, |l| l.0.min(cats));
+                        let (a, b) = (place(*from), place(to));
+                        if *from > 0 {
+                            part(a, end(k));
+                        }
+                        let t = f64::midpoint(a, b);
+                        if lies {
+                            self.say(name, px + pw * t, middle, 0.5, &d.look);
+                        } else {
+                            let y = py + ph * (1.0 - t);
+                            let keep = self.m;
+                            self.m = self.m.then_inner(Matrix::turn(-90.0, middle, y));
+                            self.say(name, middle, y, 0.5, &d.look);
+                            self.m = keep;
+                        }
+                    }
+                    left = left.saturating_sub(level.len());
+                }
+                if let Some(line) = line {
+                    self.page.chart_line(&o, &self.m, &line);
                 }
             }
             if let Some((text, look)) = &d.units {
@@ -2715,9 +3031,7 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
         if alpha < 255 {
             let o = Outline::ellipse(x - r, y - r, 2.0 * r, 2.0 * r);
             let fill = Fill::Solid([red, green, blue, alpha]);
-            return self
-                .page
-                .chart_fill(&o, &self.m, &fill, 2.0 * r, 2.0 * r, "");
+            return self.page.chart_fill(&o, &self.m, &fill, 2.0 * r, 2.0 * r);
         }
         let count = (r * 1.5).clamp(8.0, 32.0) as usize;
         for k in 0..count {
@@ -2738,7 +3052,7 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
             let o = Outline::ellipse(at.0 - own, at.1 - own, 2.0 * own, 2.0 * own);
             let fill = Fill::Solid([f(red), f(green), f(blue), 255]);
             self.page
-                .chart_fill(&o, &self.m, &fill, 2.0 * own, 2.0 * own, "");
+                .chart_fill(&o, &self.m, &fill, 2.0 * own, 2.0 * own);
         }
     }
 
@@ -3090,7 +3404,7 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
             }
             _ => Outline::ellipse(0.0, 0.0, d, d),
         };
-        self.page.chart_fill(&o, &at, &mark.fill, d, d, "");
+        self.page.chart_fill(&o, &at, &mark.fill, d, d);
         if let Some(l) = &mark.line {
             self.page.chart_line(&o, &at, l);
         }

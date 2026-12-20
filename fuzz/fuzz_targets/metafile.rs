@@ -11,7 +11,7 @@ fuzz_target!(|bytes: &[u8]| -> Corpus {
     let mut limits = package_limits();
     limits.max_xml_bytes = u64::MAX;
     let ink = kheru_view::ink_svg(bytes, &limits);
-    let drawing = kheru_view::metafile_svg(bytes).map(|d| d.0);
+    let drawing = kheru_view::metafile_svg(bytes, std::time::Duration::from_secs(60)).map(|d| d.0);
     kheru_view::font_names(&mut std::io::Cursor::new(bytes));
     kheru_view::FontBook::new(vec![bytes.to_vec()]);
     for svg in [ink, drawing].into_iter().flatten() {

@@ -964,7 +964,6 @@ pub enum Paint<'a> {
         /// Whether it is laid side by side over everything, and whether
         /// every second one is mirrored across and down.
         tiles: Option<(bool, bool)>,
-        changes: &'a [Change],
     },
 }
 
@@ -991,7 +990,7 @@ pub enum Change {
     /// How opaque it is.
     Alpha(Alpha),
     /// A colour laid over it.
-    Over(Rgba, Overlay),
+    Over(Rgba, crate::style::Blend),
 }
 
 /// A change to how opaque a picture is.
@@ -1009,18 +1008,9 @@ pub enum Alpha {
     Ceiling,
 }
 
-/// How a colour is laid over a picture.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Overlay {
-    Over,
-    Multiply,
-    Screen,
-    Darken,
-    Lighten,
-}
-
 impl Change {
-    fn of(self, c: Rgba) -> Rgba {
+    /// What becomes of a colour.
+    pub fn of(self, c: Rgba) -> Rgba {
         let light = |c: Rgba| {
             (0.2126 * f64::from(c[0]) + 0.7152 * f64::from(c[1]) + 0.0722 * f64::from(c[2])) / 255.0
         };
@@ -1079,26 +1069,14 @@ impl Change {
                     Alpha::Floor => f64::from(u8::from(c[3] == 255)),
                     Alpha::Ceiling => f64::from(u8::from(c[3] > 0)),
                 };
-                [
-                    c[0],
-                    c[1],
-                    c[2],
-                    (a * 255.0).round().clamp(0.0, 255.0) as u8,
-                ]
+                // Turned around, PowerPoint leaves nothing but black.
+                let black = matches!(how, Alpha::Inverse);
+                let [r, g, b] = [0, 1, 2].map(|i| if black { 0 } else { c[i] });
+                [r, g, b, (a * 255.0).round().clamp(0.0, 255.0) as u8]
             }
             Self::Over(over, how) => {
-                let share = f64::from(over[3]) / 255.0;
-                with(&|i| {
-                    let (a, b) = (f64::from(c[i]) / 255.0, f64::from(over[i]) / 255.0);
-                    let both = match how {
-                        Overlay::Over => b,
-                        Overlay::Multiply => a * b,
-                        Overlay::Screen => a + b - a * b,
-                        Overlay::Darken => a.min(b),
-                        Overlay::Lighten => a.max(b),
-                    };
-                    a + (both - a) * share
-                })
+                let [r, g, b] = [0, 1, 2].map(|i| how.tint(c[i], over[i], over[3]));
+                [r, g, b, c[3]]
             }
         }
     }
@@ -1216,7 +1194,6 @@ impl Paint<'_> {
                 frame,
                 opacity,
                 tiles,
-                changes,
             } => {
                 let mut u = (x - frame.0) / frame.2.max(1.0e-9);
                 let mut v = (y - frame.1) / frame.3.max(1.0e-9);
@@ -1232,9 +1209,6 @@ impl Paint<'_> {
                     (u, v) = (one(u, *across), one(v, *down));
                 }
                 let mut c = pixels.sample(u * pixels.width as f64, v * pixels.height as f64);
-                if c[3] > 0 {
-                    c = changes.iter().fold(c, |c, change| change.of(c));
-                }
                 c[3] = (f64::from(c[3]) * opacity).round() as u8;
                 c
             }
@@ -1784,6 +1758,146 @@ impl Layer {
         self
     }
 
+    /// With a colour over all of it, as far as it covers anything itself.
+    pub fn tinted(self, color: Rgba, blend: crate::style::Blend) -> Self {
+        self.recolored(|c| Change::Over(color, blend).of(c))
+    }
+
+    /// One colour wherever something is covered.
+    pub fn plain(mut cover: Cover, color: Rgba) -> Self {
+        let times = |a: u8, b: u8| ((u32::from(a) * u32::from(b) + 127) / 255) as u8;
+        let dots = cover.alpha.iter_mut().map(|a| {
+            *a = times(*a, color[3]);
+            [0, 1, 2].map(|i| times(color[i], *a))
+        });
+        Self {
+            color: dots.collect(),
+            cover,
+        }
+    }
+
+    /// With other colours, which are handed over at full strength.
+    pub fn recolored(mut self, change: impl Fn(Rgba) -> Rgba) -> Self {
+        for (a, c) in self.cover.alpha.iter_mut().zip(&mut self.color) {
+            let own = u32::from(*a).max(1);
+            let full = c.map(|v| (u32::from(v) * 255 / own).min(255) as u8);
+            let new = change([full[0], full[1], full[2], *a]);
+            *a = new[3];
+            *c = [0, 1, 2].map(|i| (u32::from(new[i]) * u32::from(*a) / 255) as u8);
+        }
+        self
+    }
+
+    /// Only what lies between left, top, right and bottom.
+    pub fn cropped(self, [l, t, r, b]: [i64; 4]) -> Option<Self> {
+        let c = &self.cover;
+        let right = c.left.saturating_add(c.width as i64);
+        let bottom = c.top.saturating_add(c.height as i64);
+        if c.left >= l && c.top >= t && right <= r && bottom <= b {
+            return Some(self);
+        }
+        let (l, t, r, b) = (l.max(c.left), t.max(c.top), r.min(right), b.min(bottom));
+        if r <= l || b <= t {
+            return None;
+        }
+        let columns = (l - c.left) as usize..(r - c.left) as usize;
+        let rows = (t - c.top) as usize..(b - c.top) as usize;
+        let of = |y: usize| y * c.width + columns.start..y * c.width + columns.end;
+        let mut color = Vec::with_capacity(columns.len() * rows.len());
+        let mut alpha = Vec::with_capacity(columns.len() * rows.len());
+        for y in rows.clone() {
+            color.extend_from_slice(&self.color[of(y)]);
+            alpha.extend_from_slice(&c.alpha[of(y)]);
+        }
+        Some(Self {
+            color,
+            cover: Cover {
+                alpha,
+                left: l,
+                top: t,
+                width: columns.len(),
+                height: rows.len(),
+            },
+        })
+    }
+
+    /// With another one on top, which mixes with it where both are. Neither
+    /// may lie far away.
+    pub fn below(self, top: &Self, blend: crate::style::Blend) -> Self {
+        let (a, b) = (&self.cover, &top.cover);
+        let (left, up) = (a.left.min(b.left), a.top.min(b.top));
+        let right = (a.left + a.width as i64).max(b.left + b.width as i64);
+        let bottom = (a.top + a.height as i64).max(b.top + b.height as i64);
+        let (width, height) = ((right - left) as usize, (bottom - up) as usize);
+        let mut color = vec![[0u8; 3]; width * height];
+        let mut alpha = vec![0u8; width * height];
+        for (at, one, first) in [(a, &self, true), (b, top, false)] {
+            let (x, y) = ((at.left - left) as usize, (at.top - up) as usize);
+            for row in 0..at.height {
+                let from = row * at.width..(row + 1) * at.width;
+                let to = (y + row) * width + x;
+                let to = to..to + at.width;
+                if first {
+                    color[to.clone()].copy_from_slice(&one.color[from.clone()]);
+                    alpha[to].copy_from_slice(&at.alpha[from]);
+                    continue;
+                }
+                let below = color[to.clone()].iter_mut().zip(&mut alpha[to]);
+                let above = one.color[from.clone()].iter().zip(&at.alpha[from]);
+                for ((c, a), (new, on)) in below.zip(above) {
+                    let (old, on) = (u32::from(*a), u32::from(*on));
+                    for (c, new) in c.iter_mut().zip(new) {
+                        // Where both are, they mix; elsewhere each is itself.
+                        let full = |v: u8, a: u32| (u32::from(v) * 255 / a.max(1)).min(255) as u8;
+                        let both = u32::from(blend.mix(full(*c, old), full(*new, on)));
+                        let v = u32::from(*c) * (255 - on)
+                            + u32::from(*new) * (255 - old)
+                            + both * on * old / 255;
+                        *c = ((v + 127) / 255).min(255) as u8;
+                    }
+                    *a = (old + on - (old * on + 127) / 255) as u8;
+                }
+            }
+        }
+        Self {
+            color,
+            cover: Cover {
+                alpha,
+                left,
+                top: up,
+                width,
+                height,
+            },
+        }
+    }
+
+    /// Larger by so many pixels on every side, in the colours of what is
+    /// near; or smaller.
+    pub fn grown(&self, by: f64) -> Self {
+        let wide = by.abs();
+        if wide < 0.5 {
+            return self.clone();
+        }
+        let strong = |a: &mut u8| *a = a.saturating_mul(16);
+        if by < 0.0 {
+            let room = (wide.min(MAX_BLUR as f64) as usize + 1) * 3;
+            let mut around = self.cover.padded(room);
+            for a in &mut around.alpha {
+                *a = 255 - *a;
+            }
+            let mut hole = around.blurred(wide * 1.5);
+            hole.alpha.iter_mut().for_each(strong);
+            return self.clone().within(&self.cover.without(&hole));
+        }
+        let mut out = self.clone().blurred(wide * 1.5);
+        for (a, c) in out.cover.alpha.iter_mut().zip(&mut out.color) {
+            let own = u32::from(*a).max(1);
+            strong(a);
+            *c = c.map(|v| (u32::from(v) * u32::from(*a) / own).min(255) as u8);
+        }
+        out
+    }
+
     /// Blurred as a whole.
     pub fn blurred(self, radius: f64) -> Self {
         if radius < 1.0 {
@@ -1953,8 +2067,12 @@ impl Canvas {
         let (width, height) = (side(left, b[2]), side(top, b[3]));
         let outline = outline.moved(&Matrix::shift(-left, -top));
         let late = || self.late();
+        let alpha = raster::fill(&outline, width, height, rule, &late);
+        if alpha.is_none() && !late() {
+            self.dropped.set(true);
+        }
         Some(Cover {
-            alpha: raster::fill(&outline, width, height, rule, &late)?,
+            alpha: alpha?,
             left: left as i64,
             top: top as i64,
             width,

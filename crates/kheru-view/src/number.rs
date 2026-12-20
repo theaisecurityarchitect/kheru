@@ -109,7 +109,7 @@ pub fn general(v: f64, signs: Signs) -> String {
 }
 
 /// The day, month and year of a number of days as Excel counts them.
-fn date(serial: f64) -> Option<(i64, i64, i64)> {
+pub fn date(serial: f64) -> Option<(i64, i64, i64)> {
     if !(1.0..3.0e6).contains(&serial) {
         return None;
     }
@@ -123,6 +123,28 @@ fn date(serial: f64) -> Option<(i64, i64, i64)> {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     Some((d, m, yoe + era * 400 + i64::from(m <= 2)))
+}
+
+/// The number of days of a date. A day the month does not have is its last.
+pub fn serial(day: i64, month: i64, year: i64) -> Option<f64> {
+    if !(1800..10_000).contains(&year) || !(1..=12).contains(&month) {
+        return None;
+    }
+    let long = match month {
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    let (y, m) = if month > 2 {
+        (year, month - 3)
+    } else {
+        (year - 1, month + 9)
+    };
+    let (era, yoe) = (y.div_euclid(400), y.rem_euclid(400));
+    let doy = (153 * m + 2) / 5 + day.clamp(1, long) - 1;
+    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some((days - 719_468 + 25_569) as f64)
 }
 
 const MONTHS: [&str; 12] = [
@@ -472,6 +494,23 @@ pub fn show(v: f64, code: &str, signs: Signs) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn days_and_dates_fit() {
+        for (day, month, year, n) in [
+            (1, 3, 1900, 61.0),
+            (29, 2, 2024, 45_351.0),
+            (1, 1, 2026, 46_023.0),
+            (31, 12, 9999, 2_958_465.0),
+        ] {
+            assert_eq!(serial(day, month, year), Some(n));
+            assert_eq!(date(n), Some((day, month, year)));
+        }
+        // A day the month does not have is its last.
+        assert_eq!(serial(31, 2, 2025), serial(28, 2, 2025));
+        assert_eq!(serial(1, 13, 2025), None);
+        assert_eq!(serial(1, 1, i64::MAX), None);
+    }
 
     #[test]
     fn digits_are_those_that_were_written() {

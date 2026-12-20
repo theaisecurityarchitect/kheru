@@ -83,8 +83,9 @@ fn unpacked(data: &[u8], width: usize, height: usize, four: bool) -> Vec<u8> {
 
 /// Reads a bitmap whose head, with the colours behind it, is `head` and
 /// whose pixels are `bits`. Without `bits` they follow the head. `indexed`
-/// says that the colours are numbers into the palette of the device.
-pub fn read(head: &[u8], bits: Option<&[u8]>, indexed: bool) -> Option<Content> {
+/// says that the colours are numbers into the palette of the device, `room`
+/// how many pixels may still be read.
+pub fn read(head: &[u8], bits: Option<&[u8]>, indexed: bool, room: &mut usize) -> Option<Content> {
     let h = Bytes(head);
     let size = h.u32(0)? as usize;
     let old = size == 12;
@@ -112,7 +113,8 @@ pub fn read(head: &[u8], bits: Option<&[u8]>, indexed: bool) -> Option<Content> 
             Content::Png(data)
         });
     }
-    if width == 0 || height == 0 || width.checked_mul(height)? > MAX_PIXELS {
+    let pixels = width.checked_mul(height)?;
+    if pixels == 0 || pixels > MAX_PIXELS || pixels > *room {
         return None;
     }
     // Masks for the colours, within the head or behind it.
@@ -160,6 +162,16 @@ pub fn read(head: &[u8], bits: Option<&[u8]>, indexed: bool) -> Option<Content> 
         Some(b) => b,
         None => head.get(at + colors * step..)?,
     };
+    // A large one of which next to nothing is there would take room for
+    // nothing. Two bytes stand for 255 pixels at most if it is packed.
+    let least = match packed {
+        1 | 2 => pixels / 1024,
+        _ => pixels.checked_mul(usize::from(depth))? / 64,
+    };
+    if pixels > 1 << 20 && bits.len() < least {
+        return None;
+    }
+    *room -= pixels;
     let of = |i: u8| {
         palette
             .get(usize::from(i))
@@ -261,7 +273,7 @@ mod tests {
     }
 
     fn pixels(head: &[u8], bits: &[u8]) -> Vec<[u8; 4]> {
-        match read(head, Some(bits), false) {
+        match read(head, Some(bits), false, &mut usize::MAX.clone()) {
             Some(Content::Pixels(b)) => b.data,
             other => panic!("{other:?}"),
         }
@@ -293,7 +305,23 @@ mod tests {
         assert_eq!(sixteen, [RED]);
         let long = pixels(&head(1, 1, 24, 0, &[]), &[0, 0, 255, 0]);
         assert_eq!(long, [RED]);
-        assert!(read(&head(1, 1, 5, 0, &[]), Some(&[0; 8]), false).is_none());
-        assert!(read(&head(i32::MAX, i32::MIN, 1, 0, &[]), Some(&[0; 8]), false).is_none());
+        assert!(
+            read(
+                &head(1, 1, 5, 0, &[]),
+                Some(&[0; 8]),
+                false,
+                &mut usize::MAX.clone()
+            )
+            .is_none()
+        );
+        assert!(
+            read(
+                &head(i32::MAX, i32::MIN, 1, 0, &[]),
+                Some(&[0; 8]),
+                false,
+                &mut usize::MAX.clone()
+            )
+            .is_none()
+        );
     }
 }

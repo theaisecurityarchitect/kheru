@@ -3,13 +3,15 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::rc::Rc;
 
 use kheru_ooxml::theme::Theme;
 use kheru_ooxml::{Element, ns};
 use zeno::{Cap, Join};
 
-use crate::canvas::{Alpha, Change, Overlay, Pen, Rgba};
+use crate::canvas::{Alpha, Change, Pen, Rgba};
 use crate::preset::Shade;
+use crate::slide::Net;
 
 /// A fill with its colours worked out.
 #[derive(Debug, Clone, PartialEq)]
@@ -133,7 +135,7 @@ impl Lean {
         turns: false,
     };
 
-    fn read(e: &Element) -> Self {
+    pub fn read(e: &Element) -> Self {
         let size = |n: &str| share(e, n).unwrap_or(1.0).clamp(-100.0, 100.0);
         let skew = |n: &str| {
             let a = number(e, n).unwrap_or(0.0) / 60_000.0;
@@ -179,6 +181,65 @@ pub struct Effects {
     pub inner: Vec<Soft>,
     pub edge: f64,
     pub mirror: Option<Mirror>,
+    /// How far all of it is blurred.
+    pub blur: f64,
+    /// A colour that is laid over all of it.
+    pub over: Option<(Rgba, Blend)>,
+    /// Effects that work on each other, instead of all the others.
+    pub net: Option<Rc<Net>>,
+}
+
+/// How a colour meets the one below it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Blend {
+    Over,
+    /// Darker where it is dark, lighter where it is light. Files call it
+    /// "over".
+    Overlay,
+    Multiply,
+    Screen,
+    Darken,
+    Lighten,
+}
+
+impl Blend {
+    /// The one an effect names.
+    pub fn of(e: &Element) -> Self {
+        match e.attr("blend") {
+            Some("mult") => Self::Multiply,
+            Some("screen") => Self::Screen,
+            Some("darken") => Self::Darken,
+            Some("lighten") => Self::Lighten,
+            _ => Self::Overlay,
+        }
+    }
+
+    /// A colour with another one over it that covers so much. The ways are
+    /// those of PowerPoint, also that a pale colour is a dark one when it is
+    /// laid over.
+    pub fn tint(self, below: u8, above: u8, on: u8) -> u8 {
+        let times = |a: u8, b: u32| (u32::from(a) * b + 127) / 255;
+        let on = u32::from(on);
+        if self == Self::Overlay {
+            return self.mix(below, times(above, on) as u8);
+        }
+        let v = u32::from(self.mix(below, above)) * on + u32::from(below) * (255 - on);
+        ((v + 127) / 255) as u8
+    }
+
+    pub fn mix(self, below: u8, above: u8) -> u8 {
+        let (b, a) = (u32::from(below), u32::from(above));
+        let v = match self {
+            Self::Over => a,
+            Self::Overlay if b < 128 => 2 * a * b / 255,
+            Self::Overlay => 255 - 2 * (255 - a) * (255 - b) / 255,
+            Self::Multiply => a * b / 255,
+            Self::Screen => 255 - (255 - a) * (255 - b) / 255,
+            Self::Darken => a.min(b),
+            Self::Lighten => a.max(b),
+        };
+        v as u8
+    }
 }
 
 impl Effects {
@@ -187,6 +248,18 @@ impl Effects {
     /// further away.
     pub fn on_letters(&self, size: f64) -> Self {
         let mut out = self.clone();
+        if out.net.take().is_some_and(|n| !n.starts_with_shadow()) {
+            // Measured with letters of 18, 36 and 54 points.
+            let by = 0.5 + size / 50.0;
+            out.soft.push(Soft {
+                lean: Lean::NONE,
+                color: [0, 0, 0, 82],
+                blur: 0.0,
+                dx: by,
+                dy: by,
+                grow: 0.0,
+            });
+        }
         let by = (size / 64.0).min(1.0);
         out.edge *= by;
         for s in &mut out.inner {
@@ -597,6 +670,46 @@ impl Look {
         }
     }
 
+    /// A change to the colours of a picture or of a shape.
+    pub fn change(&self, e: &Element, ph: Option<Rgba>) -> Option<Change> {
+        let hue = || number(e, "hue").unwrap_or(0.0) / 21_600_000.0;
+        Some(match e.local() {
+            "duotone" => {
+                let mut two = e.elements().take(2).map(|c| self.color(c, ph));
+                Change::Two(two.next()??, two.next()??)
+            }
+            "lum" => Change::Light {
+                bright: share(e, "bright").unwrap_or(0.0).clamp(-1.0, 1.0),
+                contrast: share(e, "contrast").unwrap_or(0.0).clamp(-1.0, 1.0),
+            },
+            "grayscl" => Change::Grey,
+            "biLevel" => Change::BlackWhite(share(e, "thresh").unwrap_or(0.5)),
+            "clrChange" => {
+                let side = |n| self.color_in(e.child(ns::A, n)?, ph);
+                Change::Swap(side("clrFrom")?, side("clrTo")?)
+            }
+            "clrRepl" => Change::All(self.color_in(e, ph)?),
+            "hsl" => {
+                let of = |n| share(e, n).unwrap_or(1.0).clamp(0.0, 100.0);
+                Change::Hsl(hue(), of("sat"), of("lum"))
+            }
+            "tint" => Change::Tint(hue(), share(e, "amt").unwrap_or(0.0)),
+            "alphaInv" => Change::Alpha(Alpha::Inverse),
+            "alphaFloor" => Change::Alpha(Alpha::Floor),
+            "alphaCeiling" => Change::Alpha(Alpha::Ceiling),
+            "alphaBiLevel" => Change::Alpha(Alpha::Step(share(e, "thresh").unwrap_or(0.5))),
+            "alphaRepl" => {
+                let a = share(e, "a").unwrap_or(1.0).clamp(0.0, 1.0);
+                Change::Alpha(Alpha::All(a))
+            }
+            "fillOverlay" => match self.fill(fill_of(e)?, ph) {
+                Fill::Solid(c) => Change::Over(c, Blend::of(e)),
+                _ => return None,
+            },
+            _ => return None,
+        })
+    }
+
     /// A picture as a fill, from `a:blipFill` or `p:blipFill`.
     pub fn picture_fill(&self, el: &Element, ph: Option<Rgba>) -> Option<Fill> {
         let blip = el.child(ns::A, "blip")?;
@@ -618,64 +731,11 @@ impl Look {
             })
         };
         let stretch = el.child(ns::A, "stretch");
-        let mut changes = Vec::new();
-        for e in blip.elements().take(20) {
-            match e.local() {
-                "duotone" => {
-                    let mut two = e.elements().take(2).map(|c| self.color(c, ph));
-                    if let (Some(Some(a)), Some(Some(b))) = (two.next(), two.next()) {
-                        changes.push(Change::Two(a, b));
-                    }
-                }
-                "lum" => changes.push(Change::Light {
-                    bright: share(e, "bright").unwrap_or(0.0).clamp(-1.0, 1.0),
-                    contrast: share(e, "contrast").unwrap_or(0.0).clamp(-1.0, 1.0),
-                }),
-                "grayscl" => changes.push(Change::Grey),
-                "biLevel" => changes.push(Change::BlackWhite(share(e, "thresh").unwrap_or(0.5))),
-                "clrChange" => {
-                    let side = |n| self.color_in(e.child(ns::A, n)?, ph);
-                    if let (Some(from), Some(to)) = (side("clrFrom"), side("clrTo")) {
-                        changes.push(Change::Swap(from, to));
-                    }
-                }
-                "clrRepl" => changes.extend(self.color_in(e, ph).map(Change::All)),
-                "hsl" => {
-                    let of = |n| share(e, n).unwrap_or(1.0).clamp(0.0, 100.0);
-                    let hue = number(e, "hue").unwrap_or(0.0) / 21_600_000.0;
-                    changes.push(Change::Hsl(hue, of("sat"), of("lum")));
-                }
-                "tint" => {
-                    let hue = number(e, "hue").unwrap_or(0.0) / 21_600_000.0;
-                    changes.push(Change::Tint(hue, share(e, "amt").unwrap_or(0.0)));
-                }
-                "alphaInv" => changes.push(Change::Alpha(Alpha::Inverse)),
-                "alphaFloor" => changes.push(Change::Alpha(Alpha::Floor)),
-                "alphaCeiling" => changes.push(Change::Alpha(Alpha::Ceiling)),
-                "alphaBiLevel" => {
-                    let from = share(e, "thresh").unwrap_or(0.5);
-                    changes.push(Change::Alpha(Alpha::Step(from)));
-                }
-                "alphaRepl" => {
-                    let a = share(e, "a").unwrap_or(1.0).clamp(0.0, 1.0);
-                    changes.push(Change::Alpha(Alpha::All(a)));
-                }
-                "fillOverlay" => {
-                    let how = match e.attr("blend") {
-                        Some("mult") => Overlay::Multiply,
-                        Some("screen") => Overlay::Screen,
-                        Some("darken") => Overlay::Darken,
-                        Some("lighten") => Overlay::Lighten,
-                        _ => Overlay::Over,
-                    };
-                    let fill = fill_of(e).map(|f| self.fill(f, ph));
-                    if let Some(Fill::Solid(c)) = fill {
-                        changes.push(Change::Over(c, how));
-                    }
-                }
-                _ => {}
-            }
-        }
+        let changes = blip
+            .elements()
+            .take(20)
+            .filter_map(|e| self.change(e, ph))
+            .collect();
         let tile = el.child(ns::A, "tile").map(|t| {
             let side = |n: &str| share(t, n).unwrap_or(1.0).abs().clamp(0.01, 100.0);
             let flip = t.attr("flip").unwrap_or("none");
@@ -877,63 +937,86 @@ impl Look {
         let Some(list) = own.or_else(themed) else {
             return out;
         };
+        if list.local() == "effectDag" {
+            let net = Net::read(list, self, ph);
+            out.net = net.map(Rc::new);
+            return out;
+        }
         // Each kind stands there once.
         let mut seen = BTreeSet::new();
         for e in list.elements().take(20).filter(|e| seen.insert(e.local())) {
-            match e.local() {
-                "outerShdw" | "innerShdw" => {
-                    let dist = length(e, "dist").unwrap_or(0.0);
-                    let dir = number(e, "dir").unwrap_or(0.0) / 60_000.0;
-                    let (s, c) = dir.to_radians().sin_cos();
-                    let list = if e.local() == "innerShdw" {
-                        &mut out.inner
-                    } else {
-                        &mut out.soft
-                    };
-                    list.push(Soft {
-                        color: self.color_in(e, ph).unwrap_or([0, 0, 0, 100]),
-                        lean: Lean::read(e),
-                        blur: length(e, "blurRad").unwrap_or(0.0),
-                        dx: dist * c,
-                        dy: dist * s,
-                        grow: 0.0,
-                    });
-                }
-                "glow" => {
-                    let r = length(e, "rad").unwrap_or(0.0);
-                    out.soft.push(Soft {
-                        color: self.color_in(e, ph).unwrap_or([0, 0, 0, 0]),
-                        lean: Lean::NONE,
-                        blur: r * 0.7,
-                        dx: 0.0,
-                        dy: 0.0,
-                        grow: r * 0.4,
-                    });
-                }
-                "softEdge" => out.edge = length(e, "rad").unwrap_or(0.0),
-                "reflection" => {
-                    let of = |n: &str, usual: f64| {
-                        number(e, n)
-                            .map_or(usual, |v| v / 100_000.0)
-                            .clamp(0.0, 1.0)
-                    };
-                    let dir = number(e, "dir").unwrap_or(0.0) / 60_000.0;
-                    let (s, c) = dir.to_radians().sin_cos();
-                    let dist = length(e, "dist").unwrap_or(0.0);
-                    out.mirror = Some(Mirror {
-                        lean: Lean::read(e),
-                        fades: number(e, "fadeDir").map_or(90.0, |v| v / 60_000.0),
-                        strong: (of("stA", 1.0), of("endA", 0.0)),
-                        reach: (of("stPos", 0.0), of("endPos", 1.0)),
-                        gap: (dist * c, dist * s),
-                        blur: length(e, "blurRad").unwrap_or(0.0),
-                    });
-                }
-                "prstShdw" => self.old_shadow(e, ph, &mut out.soft),
-                _ => {}
-            }
+            self.effect(e, ph, &mut out);
         }
         out
+    }
+
+    /// Reads one effect. Nothing else is one.
+    pub fn effect(&self, e: &Element, ph: Option<Rgba>, out: &mut Effects) -> bool {
+        match e.local() {
+            "outerShdw" | "innerShdw" => {
+                let dist = length(e, "dist").unwrap_or(0.0);
+                let dir = number(e, "dir").unwrap_or(0.0) / 60_000.0;
+                let (s, c) = dir.to_radians().sin_cos();
+                let list = if e.local() == "innerShdw" {
+                    &mut out.inner
+                } else {
+                    &mut out.soft
+                };
+                list.push(Soft {
+                    color: self.color_in(e, ph).unwrap_or([0, 0, 0, 100]),
+                    lean: Lean::read(e),
+                    blur: length(e, "blurRad").unwrap_or(0.0),
+                    dx: dist * c,
+                    dy: dist * s,
+                    grow: 0.0,
+                });
+            }
+            "glow" => {
+                let r = length(e, "rad").unwrap_or(0.0);
+                out.soft.push(Soft {
+                    color: self.color_in(e, ph).unwrap_or([0, 0, 0, 0]),
+                    lean: Lean::NONE,
+                    blur: r * 0.7,
+                    dx: 0.0,
+                    dy: 0.0,
+                    grow: r * 0.4,
+                });
+            }
+            "softEdge" => out.edge = length(e, "rad").unwrap_or(0.0),
+            "reflection" => {
+                let of = |n: &str, usual: f64| {
+                    number(e, n)
+                        .map_or(usual, |v| v / 100_000.0)
+                        .clamp(0.0, 1.0)
+                };
+                let dir = number(e, "dir").unwrap_or(0.0) / 60_000.0;
+                let (s, c) = dir.to_radians().sin_cos();
+                let dist = length(e, "dist").unwrap_or(0.0);
+                out.mirror = Some(Mirror {
+                    lean: Lean::read(e),
+                    fades: number(e, "fadeDir").map_or(90.0, |v| v / 60_000.0),
+                    strong: (of("stA", 1.0), of("endA", 0.0)),
+                    reach: (of("stPos", 0.0), of("endPos", 1.0)),
+                    gap: (dist * c, dist * s),
+                    blur: length(e, "blurRad").unwrap_or(0.0),
+                });
+            }
+            "prstShdw" => self.old_shadow(e, ph, &mut out.soft),
+            "blur" => out.blur = length(e, "rad").unwrap_or(0.0),
+            "fillOverlay" => {
+                let color = fill_of(e).and_then(|f| match self.fill(f, ph) {
+                    Fill::Solid(c) => Some(c),
+                    Fill::None => None,
+                    _ => {
+                        self.note("an effect that lays more than a colour over a shape");
+                        None
+                    }
+                });
+                out.over = color.map(|c| (c, Blend::of(e)));
+            }
+            _ => return false,
+        }
+        true
     }
 
     /// One of the twenty shadows of old, as PowerPoint draws them today.

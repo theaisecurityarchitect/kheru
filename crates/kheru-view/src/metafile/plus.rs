@@ -1,8 +1,11 @@
 //! The records of GDI+, which an EMF may hold within its comments. They are
 //! read where a file has nothing else.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt::Write;
+use std::rc::Rc;
+use std::time::Instant;
 
 use super::dib::{Bitmap, Content};
 use super::play::Player;
@@ -29,7 +32,7 @@ enum Object {
 enum Brush {
     Plain(u32),
     Hatch(u32, u32, u32),
-    Tile(Bitmap, Matrix),
+    Tile(Rc<Bitmap>, Matrix),
     /// From the left to the right edge of a box.
     Line {
         area: [f64; 4],
@@ -70,7 +73,7 @@ enum Region {
     Path(Path),
     Nothing,
     All,
-    Both(u32, std::rc::Rc<(Region, Region)>),
+    Both(u32, Rc<(Region, Region)>),
 }
 
 #[derive(Debug, Clone)]
@@ -196,7 +199,7 @@ fn path(r: &mut Reader) -> Option<Path> {
     Some(Path { points, kinds })
 }
 
-fn image(data: &[u8]) -> Option<Content> {
+fn image(data: &[u8], room: &mut usize) -> Option<Content> {
     let mut r = Reader::new(data);
     r.u32()?;
     if r.u32()? != 1 {
@@ -211,13 +214,13 @@ fn image(data: &[u8]) -> Option<Content> {
             // The head of the file goes before that of the bitmap.
             [b'B', b'M', ..] => {
                 let from = Bytes(bits).u32(10)? as usize;
-                super::dib::read(bits.get(14..)?, Some(bits.get(from..)?), false)
+                super::dib::read(bits.get(14..)?, Some(bits.get(from..)?), false, room)
             }
             _ => None,
         };
     }
     let (w, h, stride) = (w as usize, h as usize, stride.cast_signed());
-    if w == 0 || h == 0 || w.checked_mul(h)? > 64_000_000 {
+    if w == 0 || h == 0 || w.checked_mul(h)? > (*room).min(64_000_000) {
         return None;
     }
     let pitch = stride.unsigned_abs() as usize;
@@ -227,6 +230,10 @@ fn image(data: &[u8]) -> Option<Content> {
     if !matches!(step, 3 | 4) || pitch < w * step {
         return None;
     }
+    if bits.len() < pitch.checked_mul(h - 1)?.checked_add(w * step)? {
+        return None;
+    }
+    *room -= w * h;
     let mut out = Vec::with_capacity(w * h);
     for y in 0..h {
         let line = bits.get(y * pitch..)?;
@@ -273,7 +280,7 @@ fn stops(r: &mut Reader, flags: u32, ends: (u32, u32)) -> Option<Vec<(f64, u32)>
     Some(vec![(0.0, ends.0), (1.0, ends.1)])
 }
 
-fn brush(r: &mut Reader) -> Option<Brush> {
+fn brush(r: &mut Reader, room: &mut usize) -> Option<Brush> {
     r.u32()?;
     Some(match r.u32()? {
         0 => Brush::Plain(r.u32()?),
@@ -286,10 +293,11 @@ fn brush(r: &mut Reader) -> Option<Brush> {
             } else {
                 Matrix::ONE
             };
-            match image(r.rest())? {
-                Content::Pixels(b) => Brush::Tile(b, m),
-                Content::Png(d) | Content::Jpeg(d) => Brush::Tile(decoded(&d)?, m),
-            }
+            let map = match image(r.rest(), room)? {
+                Content::Pixels(b) => b,
+                Content::Png(d) | Content::Jpeg(d) => decoded(&d, room)?,
+            };
+            Brush::Tile(Rc::new(map), m)
         }
         3 => {
             let flags = r.u32()?;
@@ -344,8 +352,9 @@ fn brush(r: &mut Reader) -> Option<Brush> {
 }
 
 /// The pixels of a picture file, the colours not multiplied.
-fn decoded(data: &[u8]) -> Option<Bitmap> {
+fn decoded(data: &[u8], room: &mut usize) -> Option<Bitmap> {
     let info = kheru_ooxml::image::sniff(data, 8192, &Default::default()).ok()?;
+    *room = room.checked_sub(info.width as usize * info.height as usize)?;
     let p = crate::pixels::Pixels::read(data, &info).ok()?;
     Some(Bitmap {
         width: p.width,
@@ -362,7 +371,7 @@ fn decoded(data: &[u8]) -> Option<Bitmap> {
     })
 }
 
-fn pen(r: &mut Reader) -> Option<Pen> {
+fn pen(r: &mut Reader, room: &mut usize) -> Option<Pen> {
     r.u32()?;
     r.u32()?;
     let flags = r.u32()?;
@@ -440,7 +449,7 @@ fn pen(r: &mut Reader) -> Option<Pen> {
             p.arrows = true;
         }
     }
-    p.brush = brush(r)?;
+    p.brush = brush(r, room)?;
     Some(p)
 }
 
@@ -448,7 +457,7 @@ fn region(r: &mut Reader, depth: usize) -> Option<Region> {
     Some(match r.u32()? {
         how @ 1..=5 if depth < MAX_DEPTH => {
             let a = region(r, depth + 1)?;
-            Region::Both(how, std::rc::Rc::new((a, region(r, depth + 1)?)))
+            Region::Both(how, Rc::new((a, region(r, depth + 1)?)))
         }
         0x1000_0000 => Region::Box(r.area(false)?),
         0x1000_0001 => {
@@ -461,23 +470,24 @@ fn region(r: &mut Reader, depth: usize) -> Option<Region> {
     })
 }
 
-fn object(kind: u32, data: &[u8]) -> Option<Object> {
+fn object(kind: u32, data: &[u8], room: &mut usize) -> Option<Object> {
     let mut r = Reader::new(data);
     Some(match kind {
-        1 => Object::Brush(brush(&mut r)?),
-        2 => Object::Pen(pen(&mut r)?),
+        1 => Object::Brush(brush(&mut r, room)?),
+        2 => Object::Pen(pen(&mut r, room)?),
         3 => Object::Path(path(&mut r)?),
         4 => {
             r.u32()?;
             r.u32()?;
             Object::Region(region(&mut r, 0)?)
         }
-        5 => Object::Image(image(data)?),
+        5 => Object::Image(image(data, room)?),
         6 => {
             r.u32()?;
             let (size, unit, style) = (r.f32()?, r.u32()?, r.u32()?);
             r.u32()?;
-            let n = r.count()?;
+            // No name of a typeface is longer.
+            let n = r.count()?.min(100);
             Object::Font(Font {
                 size,
                 unit,
@@ -505,17 +515,38 @@ struct Plus {
     world: Matrix,
     page: f64,
     per_inch: f64,
-    objects: HashMap<u32, Object>,
+    objects: HashMap<u32, Rc<Object>>,
     saved: Vec<(u32, super::play::State, Matrix, f64)>,
     /// An object that comes in parts.
     parts: Vec<u8>,
+    /// Draws the plain records that stand between those of GDI+.
+    plain: Option<Box<Player>>,
+    /// Whether such may follow.
+    open: bool,
 }
 
-/// Draws the records of GDI+ if the file holds no others.
-pub fn read<'a>(comments: impl Iterator<Item = &'a [u8]>, per_mm: Point) -> Option<Sheet> {
+/// Draws the records of GDI+ if the file says that they are all it holds.
+/// Between them plain ones may stand where a program asked for it.
+pub fn read<'a>(
+    records: impl Iterator<Item = (u32, Bytes<'a>)>,
+    per_mm: Point,
+    end: Option<Instant>,
+) -> Option<Sheet> {
     let mut player: Option<Plus> = None;
     let mut seen = 0;
-    for data in comments {
+    for (kind, record) in records {
+        if player.as_ref().is_some_and(|p| p.p.sheet.is_full()) || kind == 14 {
+            break;
+        }
+        let Some(data) = super::emf::comment(kind, record) else {
+            if let Some(p) = player.as_mut().filter(|p| p.open) {
+                p.plain(kind, record, (per_mm, end));
+            }
+            continue;
+        };
+        if let Some(p) = &mut player {
+            p.open = false;
+        }
         let mut at = 0;
         loop {
             let b = Bytes(data);
@@ -540,7 +571,7 @@ pub fn read<'a>(comments: impl Iterator<Item = &'a [u8]>, per_mm: Point) -> Opti
                     if kind != 0x4001 || flags & 1 != 0 {
                         return None;
                     }
-                    let mut p = Player::new(1.0, per_mm);
+                    let mut p = Player::new(1.0, per_mm, end);
                     p.state.even = true;
                     player = Some(Plus {
                         p,
@@ -553,6 +584,8 @@ pub fn read<'a>(comments: impl Iterator<Item = &'a [u8]>, per_mm: Point) -> Opti
                         objects: HashMap::new(),
                         saved: Vec::new(),
                         parts: Vec::new(),
+                        plain: None,
+                        open: false,
                     });
                 }
                 Some(p) if !p.p.sheet.is_full() => {
@@ -622,6 +655,20 @@ fn soft(points: &[Point], tension: f64, closed: bool) -> Vec<Point> {
 }
 
 impl Plus {
+    /// Draws a plain record on the same sheet, by a state of its own.
+    fn plain(&mut self, kind: u32, record: Bytes, (per_mm, end): (Point, Option<Instant>)) {
+        let plain = self
+            .plain
+            .get_or_insert_with(|| Box::new(Player::new(1.0, per_mm, end)));
+        std::mem::swap(&mut self.p.sheet, &mut plain.sheet);
+        let _ = super::emf::step(plain, kind, record);
+        std::mem::swap(&mut self.p.sheet, &mut plain.sheet);
+    }
+
+    fn object(&self, id: u32) -> Option<Rc<Object>> {
+        self.objects.get(&id).cloned()
+    }
+
     fn matrix(&self) -> Matrix {
         Matrix::scale(self.page, self.page).then_inner(self.world)
     }
@@ -680,20 +727,12 @@ impl Plus {
                     let [b, g, r, a] = c.to_le_bytes();
                     [r, g, b, a]
                 };
-                let data = (0..64)
-                    .map(|i| dot(if on(i % 8, i / 8) { fore } else { back }))
-                    .collect();
-                let map = Bitmap {
-                    width: 8,
-                    height: 8,
-                    data,
-                };
                 sheet
-                    .tile(map, &Matrix::ONE)
+                    .hatch((true, *kind), [dot(fore), dot(back)], &Matrix::ONE, on)
                     .map_or(colour(*fore), Ink::Named)
             }
             Brush::Tile(map, own) => sheet
-                .tile(map.clone(), &m.then_inner(*own))
+                .tile(map, None, &m.then_inner(*own))
                 .map_or(Ink::None, Ink::Named),
             Brush::Line {
                 area: [x, y, w, h],
@@ -771,8 +810,8 @@ impl Plus {
         if flags & 0x8000 != 0 {
             return colour(id);
         }
-        match self.objects.get(&id).cloned() {
-            Some(Object::Brush(b)) => self.ink(&b),
+        match self.object(id).as_deref() {
+            Some(Object::Brush(b)) => self.ink(b),
             _ => {
                 self.p.sheet.note("a filling of a kind that is not read");
                 Ink::None
@@ -786,7 +825,8 @@ impl Plus {
     }
 
     fn line(&mut self, t: &Trace, pen: u32) -> Option<()> {
-        let Some(Object::Pen(pen)) = self.objects.get(&(pen & 0xFF)).cloned() else {
+        let object = self.object(pen & 0xFF)?;
+        let Object::Pen(pen) = &*object else {
             return None;
         };
         if pen.arrows {
@@ -893,60 +933,67 @@ impl Plus {
                 self.p.clip(&t, true, how);
             }
             Region::All if matches!(how, 5 | 2) => self.p.unclip(),
-            Region::All => {}
-            Region::Nothing => {
-                let mut t = Trace::default();
-                t.polygon(&[(0.0, 0.0); 3]);
-                self.p.clip(&t, false, how);
-            }
-            Region::Both(join, two) => {
-                // To what is there, or to this alone.
-                if !matches!(how, 1 | 5) {
-                    self.p.sheet.note("a part that is cut out in a rare way");
-                    return;
+            Region::All if how == 1 => {}
+            Region::All => self.p.clip(&Trace::far(), false, how),
+            Region::Nothing => self.p.clip(&Trace::nothing(), false, how),
+            Region::Both(join, two) => match how {
+                1 if self.p.clip_id().is_some() => {
+                    let held = self.p.hold();
+                    self.cut(region, 5);
+                    self.p.release(held);
                 }
-                self.cut(&two.0, how);
-                self.cut(
-                    &two.1,
-                    match join {
-                        1 => 1,
-                        2 => 2,
-                        4 => 4,
-                        _ => 3,
-                    },
-                );
-            }
+                1 | 5 => {
+                    self.cut(&two.0, how);
+                    self.cut(
+                        &two.1,
+                        match join {
+                            5 => 6,
+                            j => *j,
+                        },
+                    );
+                }
+                // To what is there, or to this alone.
+                _ => self.p.sheet.note("a part that is cut out in a rare way"),
+            },
         }
     }
 
     fn text(&mut self, flags: u32, r: &mut Reader) -> Option<()> {
         let id = r.u32()?;
-        let format = match self.objects.get(&r.u32()?) {
+        let format = match self.object(r.u32()?).as_deref() {
             Some(Object::Format(f)) => *f,
             _ => Format::default(),
         };
         let n = r.count()?;
         let [x, y, w, h] = r.area(false)?;
         let text = r.text(n)?;
-        let Some(Object::Font(font)) = self.objects.get(&(flags & 0xFF)).cloned() else {
+        self.p.sheet.spend(n.saturating_mul(30));
+        let object = self.object(flags & 0xFF)?;
+        let Object::Font(font) = &*object else {
             return None;
         };
         if format.flags & 2 != 0 {
             self.p.sheet.note("text that runs downwards");
         }
-        let size = self.size_of(&font);
+        let size = self.size_of(font);
         let (bold, italic) = (font.style & 1 != 0, font.style & 2 != 0);
         let wide = |t: &str| crate::text::width_in(t, &font.family, size, bold, italic);
         let mut lines: Vec<String> = Vec::new();
         for part in text.split(['\n', '\r']).filter(|p| !p.is_empty()) {
             let mut line = String::new();
+            let mut used = 0.0;
             for word in part.split_inclusive(' ') {
-                let fits = w <= 0.0 || format.flags & 0x1000 != 0 || {
-                    let long = format!("{line}{word}");
-                    wide(long.trim_end()) <= w
-                };
-                if !fits && !line.is_empty() {
-                    lines.push(std::mem::take(&mut line));
+                if w > 0.0 && format.flags & 0x1000 == 0 {
+                    let bare = wide(word.trim_end());
+                    if used + bare > w && !line.is_empty() {
+                        lines.push(std::mem::take(&mut line));
+                        used = 0.0;
+                    }
+                    used += if word.ends_with(' ') {
+                        wide(word)
+                    } else {
+                        bare
+                    };
                 }
                 line.push_str(word);
             }
@@ -970,7 +1017,7 @@ impl Plus {
         let ink = self.named(flags, id);
         for (i, text) in lines.iter().enumerate() {
             let at = (left, top + (rise + line * i as f64) * size);
-            self.words(text.trim_end(), &font, size, at, anchor, &ink, Vec::new());
+            self.words(text.trim_end(), font, size, at, anchor, &ink, Vec::new());
         }
         Some(())
     }
@@ -1025,11 +1072,14 @@ impl Plus {
     }
 
     fn step(&mut self, kind: u16, flags: u32, body: &[u8]) -> Option<()> {
+        self.p.sheet.spend(body.len() + 20);
         let mut r = Reader::new(body);
         let packed = flags & 0x4000 != 0;
         match kind {
             0x4008 => {
                 let (id, what) = (flags & 0xFF, flags >> 8 & 0x7F);
+                let before = self.p.sheet.room;
+                let room = &mut self.p.sheet.room;
                 let found = if flags & 0x8000 != 0 {
                     let all = r.place()?;
                     self.parts.extend_from_slice(r.rest());
@@ -1041,29 +1091,30 @@ impl Plus {
                         return Some(());
                     }
                     let whole = std::mem::take(&mut self.parts);
-                    object(what, &whole)
+                    object(what, &whole, room)
                 } else {
                     self.parts.clear();
-                    object(what, body)
+                    object(what, body, room)
                 };
+                let read = before - *room;
+                self.p.sheet.spend(read.saturating_mul(2));
                 match found {
                     Some(o) => {
-                        self.objects.insert(id, o);
+                        self.objects.insert(id, Rc::new(o));
                     }
                     None => {
                         self.objects.remove(&id);
                         if what == 5 {
-                            self.p.sheet.note("a bitmap of a kind that is not read");
+                            self.p
+                                .sheet
+                                .note("a bitmap of a kind that is not read, or too large a one");
                         }
                     }
                 }
             }
             0x4009 => {
                 let ink = colour(r.u32()?);
-                let mut t = Trace::default();
-                let far = 1.0e6;
-                t.polygon(&[(-far, -far), (far, -far), (far, far), (-far, far)]);
-                self.fill(&t, &ink, false);
+                self.fill(&Trace::far(), &ink, false);
             }
             0x400A | 0x400B => {
                 let ink = if kind == 0x400A {
@@ -1073,6 +1124,9 @@ impl Plus {
                     Ink::None
                 };
                 for _ in 0..r.count()? {
+                    if self.p.sheet.is_full() {
+                        break;
+                    }
                     let t = self.boxed(r.area(packed)?);
                     if kind == 0x400A {
                         self.fill(&t, &ink, false);
@@ -1120,22 +1174,20 @@ impl Plus {
             }
             0x4013 => {
                 let id = r.u32()?;
-                let Some(Object::Region(region)) = self.objects.get(&(flags & 0xFF)).cloned()
-                else {
+                let object = self.object(flags & 0xFF)?;
+                let Object::Region(region) = &*object else {
                     return None;
                 };
                 let ink = self.named(flags, id);
                 let before = self.p.state.clone();
-                self.cut(&region, 1);
-                let mut t = Trace::default();
-                let far = 1.0e6;
-                t.polygon(&[(-far, -far), (far, -far), (far, far), (-far, far)]);
-                self.fill(&t, &ink, false);
+                self.cut(region, 1);
+                self.fill(&Trace::far(), &ink, false);
                 self.p.state = before;
             }
             0x4014 | 0x4015 => {
                 let id = r.u32()?;
-                let Some(Object::Path(path)) = self.objects.get(&(flags & 0xFF)) else {
+                let object = self.object(flags & 0xFF)?;
+                let Object::Path(path) = &*object else {
                     return None;
                 };
                 let t = path.trace(&self.matrix());
@@ -1191,18 +1243,27 @@ impl Plus {
                     let [a, b, c] = *p.first_chunk::<3>()?;
                     Matrix([b.0 - a.0, b.1 - a.1, c.0 - a.0, c.1 - a.1, a.0, a.1])
                 };
-                let Some(Object::Image(content)) = self.objects.get(&(flags & 0xFF)).cloned()
-                else {
+                let id = flags & 0xFF;
+                let mut object = self.object(id)?;
+                if let Object::Image(Content::Png(d) | Content::Jpeg(d)) = &*object
+                    && !whole(d, from)
+                {
+                    // Its pixels are kept, as more parts of it may follow.
+                    let map = decoded(d, &mut self.p.sheet.room);
+                    let Some(map) = map else {
+                        self.p.sheet.note("very large bitmaps");
+                        return None;
+                    };
+                    self.p.sheet.spend(map.data.len().saturating_mul(4));
+                    object = Rc::new(Object::Image(Content::Pixels(map)));
+                    self.objects.insert(id, object.clone());
+                }
+                let Object::Image(content) = &*object else {
                     return None;
                 };
-                let content = match content {
-                    Content::Png(d) | Content::Jpeg(d) if !whole(&d, from) => {
-                        Content::Pixels(decoded(&d)?)
-                    }
-                    c => c,
-                };
                 let m = self.matrix().then_inner(own);
-                self.p.lay(content, Some(from), 0xCC_0020, &m, 1.0);
+                self.p
+                    .lay(Cow::Borrowed(content), Some(from), 0xCC_0020, &m, 1.0);
             }
             0x401C => self.text(flags, &mut r)?,
             0x4036 => {
@@ -1233,10 +1294,11 @@ impl Plus {
                 }
                 let at = at?;
                 let first = *at.first()?;
-                let Some(Object::Font(font)) = self.objects.get(&(flags & 0xFF)).cloned() else {
+                let object = self.object(flags & 0xFF)?;
+                let Object::Font(font) = &*object else {
                     return None;
                 };
-                let size = self.size_of(&font);
+                let size = self.size_of(font);
                 let ink = self.named(flags, id);
                 let level = at.iter().all(|p| (p.1 - first.1).abs() < 0.01 * size);
                 let places = if one || !level || text.chars().count() != n {
@@ -1249,7 +1311,7 @@ impl Plus {
                     let m = r.matrix()?;
                     self.world = self.world.then_inner(m);
                 }
-                self.words(&text, &font, size, first, "start", &ink, places);
+                self.words(&text, font, size, first, "start", &ink, places);
                 self.world = before;
             }
             0x4025 | 0x4027 | 0x4028 => {
@@ -1300,18 +1362,25 @@ impl Plus {
             }
             0x4031 => self.p.unclip(),
             0x4032..=0x4034 => {
-                let region = match (kind, self.objects.get(&(flags & 0xFF))) {
-                    (0x4032, _) => Region::Box(r.area(false)?),
-                    (0x4033, Some(Object::Path(p))) => Region::Path(p.clone()),
-                    (0x4034, Some(Object::Region(g))) => g.clone(),
-                    _ => return None,
-                };
                 let how = match flags >> 8 & 15 {
                     0 => 5,
+                    5 => 6,
                     n => n,
                 };
-                self.cut(&region, how);
+                if kind == 0x4032 {
+                    self.cut(&Region::Box(r.area(false)?), how);
+                    return Some(());
+                }
+                match (kind, &*self.object(flags & 0xFF)?) {
+                    (0x4033, Object::Path(p)) => {
+                        let t = p.trace(&self.matrix());
+                        self.p.clip(&t, true, how);
+                    }
+                    (0x4034, Object::Region(g)) => self.cut(g, how),
+                    _ => return None,
+                }
             }
+            0x4004 => self.open = true,
             0x4035 => self.p.sheet.note("a part that is cut out in a rare way"),
             _ => {}
         }

@@ -217,7 +217,7 @@ pub fn font_needs(pptx: &[u8], limits: &crate::Limits) -> Result<FontNeeds, Stri
         // Slides, layouts, masters, themes, charts and diagrams, but no
         // pictures and no notes.
         if crate::metafile::is_one(&part.data) {
-            if let Ok(d) = crate::metafile::to_svg(&part.data)
+            if let Ok(d) = crate::metafile::to_svg(&part.data, end)
                 && faces.len() + d.families.len() < MAX_TYPEFACES
                 && letters.len() + d.letters.len() < MAX_LETTERS
             {
@@ -270,8 +270,27 @@ pub fn font_needs(pptx: &[u8], limits: &crate::Limits) -> Result<FontNeeds, Stri
             {
                 faces.insert(face.chars().take(100).collect::<String>());
             }
-            if matches!(e.local(), "t" | "v" | "pt") && letters.len() < MAX_LETTERS {
-                letters.extend(e.text().chars().filter(|c| *c > '\u{2BF}'));
+            if letters.len() >= MAX_LETTERS {
+                return;
+            }
+            let far =
+                |text: String| -> Vec<char> { text.chars().filter(|c| *c > '\u{2BF}').collect() };
+            match e.local() {
+                "t" | "v" | "pt" => letters.extend(far(e.text())),
+                // The signs of sums, of brackets and of what stands above.
+                "chr" | "begChr" | "endChr" | "sepChr" => {
+                    let sign = e.attrs.iter().find(|a| a.name.ends_with("val"));
+                    letters.extend(far(sign.map(|a| a.value.clone()).unwrap_or_default()));
+                }
+                "buAutoNum" if e.attr("type").is_some_and(|t| t.starts_with("circle")) => {
+                    letters.extend('①'..='⑳');
+                }
+                _ => {}
+            }
+            // The sign of a list is one of its font.
+            if let Some(sign) = e.child(ns::A, "buChar").and_then(|b| b.attr("char")) {
+                let font = e.child(ns::A, "buFont").and_then(|f| f.attr("typeface"));
+                letters.extend(far(crate::slide::symbol(sign, font.unwrap_or_default())));
             }
         });
     }

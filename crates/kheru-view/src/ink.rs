@@ -58,14 +58,19 @@ fn centimetres(value: f64, unit: Option<&str>) -> f64 {
         }
 }
 
+/// A side of the tip of a pen. None is wider than a metre.
+fn side(value: Option<f64>, unit: Option<&str>) -> f64 {
+    centimetres(value.unwrap_or(0.05), unit).abs().min(100.0)
+}
+
 fn brush(e: &Element) -> Brush {
     let mut b = Brush::default();
     for p in e.elements().filter(|p| p.local() == "brushProperty") {
         let value = p.attr("value").unwrap_or_default();
         let number = value.parse::<f64>().ok().filter(|v| v.is_finite());
         match p.attr("name") {
-            Some("width") => b.width = centimetres(number.unwrap_or(0.05), p.attr("units")),
-            Some("height") => b.height = centimetres(number.unwrap_or(0.05), p.attr("units")),
+            Some("width") => b.width = side(number, p.attr("units")),
+            Some("height") => b.height = side(number, p.attr("units")),
             Some("color")
                 if value.len() == 7
                     && value.starts_with('#')
@@ -197,7 +202,7 @@ fn scale(e: &Element) -> Scale {
             let per = e.attr("value").and_then(|v| v.parse::<f64>().ok());
             let per = per.filter(|v| v.is_finite() && *v > 0.0);
             let unit = e.attr("units").and_then(|u| u.strip_prefix("1/"));
-            if let Some(per) = per.map(|v| centimetres(1.0 / v, unit)) {
+            if let Some(per) = per.map(|v| centimetres(1.0 / v, unit).clamp(1.0e-9, 1.0e3)) {
                 match e.attr("channel") {
                     Some("X") => out.per.0 = per,
                     Some("Y") => out.per.1 = per,
@@ -219,6 +224,8 @@ pub struct Ink {
     pub size: (f64, f64),
     /// How far the lines reach beyond it.
     pub edge: f64,
+    /// Whether there were too many points for all to be read.
+    pub cut: bool,
 }
 
 /// The smallest figure without dents around some points, always the same way
@@ -333,7 +340,10 @@ pub fn read(root: &Element) -> Result<Ink, String> {
                 d.press = None;
             }
         }
-        let at = |p: &Dot| (p.x * s.per.0 * 1000.0, p.y * s.per.1 * 1000.0);
+        let at = |p: &Dot| {
+            let far = |v: f64| (v * 1000.0).clamp(-1.0e8, 1.0e8);
+            (far(p.x * s.per.0), far(p.y * s.per.1))
+        };
         let wide = (b.width.max(b.height) * 1000.0).clamp(1.0, 1.0e5);
         let by = |d: &Dot| d.press.map_or(1.0, |p| 0.25 + 1.5 * p);
         let most = list.iter().map(by).fold(0.0, f64::max);
@@ -379,6 +389,7 @@ pub fn read(root: &Element) -> Result<Ink, String> {
         ),
         size: (r - l, b - t),
         edge,
+        cut: left == 0,
     })
 }
 

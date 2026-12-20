@@ -1,8 +1,11 @@
 //! EMF: the metafiles of Windows since NT.
 
+use std::borrow::Cow;
+use std::time::Instant;
+
 use super::dib::{self, Content};
 use super::play::{Blit, Brush, Font, Object, Pen, Player, rgb, stock, tile};
-use super::{Bytes, Drawing, Ink, MAX_RECORDS, Point, Trace, num, plus};
+use super::{Bytes, Drawing, Ink, MAX_RECORDS, Point, Sheet, Trace, num, plus};
 use crate::canvas::Matrix;
 
 pub fn is_one(data: &[u8]) -> bool {
@@ -66,11 +69,16 @@ fn region(b: Bytes) -> Vec<[f64; 4]> {
 
 /// A bitmap named by four numbers: where its head and its pixels are and how
 /// long they are.
-fn bitmap(b: Bytes<'_>, at: usize, usage: usize) -> Option<(Content, &[u8], &[u8])> {
+fn bitmap<'a>(
+    sheet: &mut Sheet,
+    b: Bytes<'a>,
+    at: usize,
+    usage: usize,
+) -> Option<(Content, &'a [u8], &'a [u8])> {
     let head = b.part(b.place(at)?, b.place(at + 4)?)?;
     let bits = b.from(b.place(at + 8)?).0;
     let bits = &bits[..bits.len().min(b.place(at + 12)?)];
-    let content = dib::read(head, Some(bits), b.u32(usage)? == 1)?;
+    let content = sheet.bitmap(head, Some(bits), b.u32(usage)? == 1)?;
     Some((content, head, bits))
 }
 
@@ -78,7 +86,7 @@ fn wide(b: Bytes, at: usize, count: usize) -> Vec<u16> {
     (0..count).map_while(|i| b.u16(at + i * 2)).collect()
 }
 
-pub fn read(data: &[u8]) -> Result<Drawing, String> {
+pub fn read(data: &[u8], end: Option<Instant>) -> Result<Drawing, String> {
     let b = Bytes(data);
     let bad = || "its head is damaged".to_owned();
     let frame = rect(b, 24).ok_or_else(bad)?;
@@ -112,10 +120,10 @@ pub fn read(data: &[u8]) -> Result<Drawing, String> {
         (view[3] - view[1]) / per.1 / 25.4 * 72.0,
     );
     // A file may hold its drawing in the writing of GDI+ alone.
-    if let Some(sheet) = plus::read(records(data).filter_map(|(k, r)| comment(k, r)), per) {
+    if let Some(sheet) = plus::read(records(data), per, end) {
         return sheet.done(view, size);
     }
-    let mut p = Player::new(1.0, per);
+    let mut p = Player::new(1.0, per, end);
     for (kind, r) in records(data) {
         if kind == 14 || p.sheet.is_full() {
             break;
@@ -123,14 +131,11 @@ pub fn read(data: &[u8]) -> Result<Drawing, String> {
         // A record that is too short does nothing.
         let _ = step(&mut p, kind, r);
     }
-    if p.sheet.is_full() {
-        p.sheet.note("the end of a very large metafile");
-    }
     p.sheet.done(view, size)
 }
 
 /// What a comment holds for GDI+.
-fn comment(kind: u32, r: Bytes<'_>) -> Option<&[u8]> {
+pub fn comment(kind: u32, r: Bytes<'_>) -> Option<&[u8]> {
     if kind != 70 || r.part(12, 4)? != b"EMF+" {
         return None;
     }
@@ -139,7 +144,8 @@ fn comment(kind: u32, r: Bytes<'_>) -> Option<&[u8]> {
     Some(&data[..data.len().min(length)])
 }
 
-fn step(p: &mut Player, kind: u32, r: Bytes) -> Option<()> {
+pub fn step(p: &mut Player, kind: u32, r: Bytes) -> Option<()> {
+    p.sheet.spend(r.0.len() + 20);
     match kind {
         // Lines and curves: with long numbers, with short ones.
         2..=6 | 85..=89 => {
@@ -297,9 +303,7 @@ fn step(p: &mut Player, kind: u32, r: Bytes) -> Option<()> {
             } else {
                 (p.state.brush.clone(), 28)
             };
-            for one in region(r.from(at)) {
-                p.fill(one, &brush, None);
-            }
+            p.fill_all(&region(r.from(at)), &brush, None);
         }
         72 => {
             let brush = match p.object(r.place(28)?) {
@@ -308,20 +312,18 @@ fn step(p: &mut Player, kind: u32, r: Bytes) -> Option<()> {
             };
             let (w, h) = pair(r, 32)?;
             for [l, t, right, b] in region(r.from(40)) {
-                for side in [
+                let sides = [
                     [l, t, right, t + h],
                     [l, b - h, right, b],
                     [l, t, l + w, b],
                     [right - w, t, right, b],
-                ] {
-                    p.fill(side, &brush, None);
-                }
+                ];
+                p.fill_all(&sides, &brush, None);
             }
         }
         73 => {
-            for one in region(r.from(28)) {
-                p.fill(one, &Brush::Plain([255; 3]), Some("x-xor"));
-            }
+            let white = Brush::Plain([255; 3]);
+            p.fill_all(&region(r.from(28)), &white, Some("x-xor"));
         }
         75 => {
             let how = r.u32(12)?;
@@ -338,21 +340,21 @@ fn step(p: &mut Player, kind: u32, r: Bytes) -> Option<()> {
             }
             if t.is_empty() {
                 // Nothing is left to draw on.
-                t.polygon(&[(0.0, 0.0), (0.0, 0.0), (0.0, 0.0)]);
+                t = Trace::nothing();
             }
             p.clip(&t, false, how);
         }
         76 | 77 | 78 | 114 | 116 => bit_blit(p, kind, r)?,
         79 => {
-            let (content, ..) = bitmap(r, 96, 92)?;
+            let (content, ..) = bitmap(&mut p.sheet, r, 96, 92)?;
             let (a, b, c) = (pair(r, 24)?, pair(r, 32)?, pair(r, 40)?);
             let m = Matrix([b.0 - a.0, b.1 - a.1, c.0 - a.0, c.1 - a.1, a.0, a.1]);
             let ((x, y), (w, h)) = (pair(r, 48)?, pair(r, 56)?);
             let m = p.matrix().then_inner(m);
-            p.lay(content, Some([x, y, w, h]), 0xCC_0020, &m, 1.0);
+            p.lay(Cow::Owned(content), Some([x, y, w, h]), 0xCC_0020, &m, 1.0);
         }
         80 | 81 => {
-            let (content, head, _) = bitmap(r, 48, 64)?;
+            let (content, head, _) = bitmap(&mut p.sheet, r, 48, 64)?;
             let ((x, y), (sx, sy), (sw, sh)) = (pair(r, 24)?, pair(r, 32)?, pair(r, 40)?);
             let (rop, (w, h)) = if kind == 81 {
                 (r.u32(68)?, pair(r, 72)?)
@@ -389,6 +391,9 @@ fn step(p: &mut Player, kind: u32, r: Bytes) -> Option<()> {
         83 | 84 => text_out(p, r, 36, kind == 84)?,
         96 | 97 => {
             for i in 0..r.place(36)?.min(100_000) {
+                if p.sheet.is_full() {
+                    break;
+                }
                 text_out(p, r, 40 + i * 40, kind == 97)?;
             }
         }
@@ -411,7 +416,7 @@ fn step(p: &mut Player, kind: u32, r: Bytes) -> Option<()> {
         93 | 94 => {
             let head = r.part(r.place(16)?, r.place(20)?)?;
             let bits = r.from(r.place(24)?).0;
-            let brush = tile(head, Some(bits), r.u32(12)? != 0, kind == 93);
+            let brush = tile(&mut p.sheet, head, Some(bits), r.u32(12)? != 0, kind == 93);
             p.keep(r.place(8)?, Object::Brush(brush));
         }
         95 => {
@@ -473,7 +478,11 @@ fn bit_blit(p: &mut Player, kind: u32, r: Bytes) -> Option<()> {
     } else {
         (w, h)
     };
-    let found = (r.u32(88)? > 0).then(|| bitmap(r, 84, 80)).flatten();
+    let found = if r.u32(88)? > 0 {
+        bitmap(&mut p.sheet, r, 84, 80)
+    } else {
+        None
+    };
     let mut opacity = 1.0;
     let map = match found {
         Some((mut content, head, bits)) => {
@@ -499,7 +508,7 @@ fn bit_blit(p: &mut Player, kind: u32, r: Bytes) -> Option<()> {
                         }
                     }
                 } else if kind == 78 {
-                    mask(r, map);
+                    mask(&mut p.sheet, r, map);
                 }
             }
             if kind != 76 && kind != 77 {
@@ -508,10 +517,7 @@ fn bit_blit(p: &mut Player, kind: u32, r: Bytes) -> Option<()> {
             Some(content)
         }
         None if matches!(kind, 114 | 116) => return None,
-        None if r.u32(88)? > 0 => {
-            p.sheet.note("a bitmap of a kind that is not read");
-            return None;
-        }
+        None if r.u32(88)? > 0 => return None,
         None => None,
     };
     let Some(map) = map else {
@@ -527,7 +533,7 @@ fn bit_blit(p: &mut Player, kind: u32, r: Bytes) -> Option<()> {
     };
     let m = p.matrix().then_inner(Matrix([w, 0.0, 0.0, h, x, y]));
     p.lay(
-        map,
+        Cow::Owned(map),
         Some([from.0, from.1, long.0, long.1]),
         rop,
         &m,
@@ -537,8 +543,8 @@ fn bit_blit(p: &mut Player, kind: u32, r: Bytes) -> Option<()> {
 }
 
 /// Takes out what the mask of a picture leaves free.
-fn mask(r: Bytes, map: &mut dib::Bitmap) {
-    if let Some((Content::Pixels(mask), ..)) = bitmap(r, 112, 108)
+fn mask(sheet: &mut Sheet, r: Bytes, map: &mut dib::Bitmap) {
+    if let Some((Content::Pixels(mask), ..)) = bitmap(sheet, r, 112, 108)
         && (mask.width, mask.height) == (map.width, map.height)
     {
         for (c, m) in map.data.iter_mut().zip(&mask.data) {
@@ -552,6 +558,7 @@ fn mask(r: Bytes, map: &mut dib::Bitmap) {
 /// Text as `EMRTEXT` describes it at a place.
 fn text_out(p: &mut Player, r: Bytes, at: usize, unicode: bool) -> Option<()> {
     let count = r.place(at + 8)?.min(1 << 20);
+    p.sheet.spend(count + 100);
     let options = r.u32(at + 16)?;
     if options & 2 != 0 {
         let ground = Brush::Plain(p.state.ground);
@@ -622,6 +629,9 @@ fn gradient(p: &mut Player, r: Bytes) -> Option<()> {
     let clip = p.clip_id();
     let plain = |c: [f64; 3]| Ink::Plain(c.map(|v| v.round().clamp(0.0, 255.0) as u8), 1.0);
     for i in 0..count.min(100_000) {
+        if p.sheet.is_full() {
+            break;
+        }
         if mode < 2 {
             let ((a, ca), (b, cb)) = (of(i * 2)?, of(i * 2 + 1)?);
             let id = p.sheet.next();

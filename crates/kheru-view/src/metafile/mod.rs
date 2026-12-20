@@ -8,8 +8,10 @@ mod play;
 mod plus;
 mod wmf;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write;
+use std::rc::Rc;
+use std::time::Instant;
 
 use crate::canvas::Matrix;
 use dib::Bitmap;
@@ -18,6 +20,15 @@ use dib::Bitmap;
 const MAX_OUT: usize = 48 << 20;
 /// The most pixels of all its bitmaps together.
 const MAX_PIXELS: usize = 96_000_000;
+/// The most pixels that are read, whether they are shown or not.
+const MAX_READ: usize = 96_000_000;
+/// The most steps one metafile may take; one is about a byte that is read or
+/// written.
+const MAX_WORK: usize = 400_000_000;
+/// How many steps lie between two looks at the clock.
+const LOOK: usize = 200_000;
+/// The most that is remembered of what was defined before.
+const MAX_KNOWN: usize = 4096;
 /// The most records that are read.
 const MAX_RECORDS: usize = 2_000_000;
 
@@ -112,6 +123,26 @@ struct Sheet {
     open: Option<usize>,
     /// Whether something counts on the white of the paper.
     paper: bool,
+    /// The steps that were taken, and when the clock is looked at next.
+    work: usize,
+    look: usize,
+    end: Option<Instant>,
+    /// Whether the steps or the time are used up.
+    over: bool,
+    /// How many pixels may still be read.
+    room: usize,
+    clips: HashMap<(Option<usize>, bool, String), usize>,
+    tiles: Vec<Tile>,
+    hatches: HashMap<(bool, u32, [u8; 4], [u8; 4]), usize>,
+}
+
+/// A bitmap that fills areas and is among the definitions.
+struct Tile {
+    map: Rc<Bitmap>,
+    /// The colours its dark and its light pixels have.
+    two: Option<[Rgb; 2]>,
+    m: [f64; 6],
+    id: usize,
 }
 
 /// Writes a number shortly.
@@ -161,10 +192,37 @@ struct Trace {
     at: Point,
     start: Point,
     reach: Option<[f64; 4]>,
+    /// The sides, if it is nothing but a rectangle that stands upright.
+    area: Option<[f64; 4]>,
 }
 
 impl Trace {
+    /// All of the sheet and more.
+    fn far() -> Self {
+        Self::upright([-1.0e6, -1.0e6, 1.0e6, 1.0e6])
+    }
+    /// What nothing lies within.
+    fn nothing() -> Self {
+        Self::upright([0.0; 4])
+    }
+    fn upright([l, t, r, b]: [f64; 4]) -> Self {
+        let mut out = Self::default();
+        out.polygon(&[(l, t), (r, t), (r, b), (l, b)]);
+        out
+    }
+    /// Adds the figures of another one.
+    fn join(&mut self, other: &Self) {
+        self.d.push_str(&other.d);
+        self.at = other.at;
+        self.start = other.start;
+        self.area = None;
+        if let Some([l, t, r, b]) = other.reach {
+            self.reach = Some(around(self.reach, (l, t)));
+            self.reach = Some(around(self.reach, (r, b)));
+        }
+    }
     fn put(&mut self, sign: char, points: &[Point]) {
+        self.area = None;
         self.d.push(sign);
         for (i, p) in points.iter().enumerate() {
             if i > 0 {
@@ -198,12 +256,20 @@ impl Trace {
     }
     /// A closed figure.
     fn polygon(&mut self, points: &[Point]) {
+        let alone = self.is_empty();
         if let Some((first, rest)) = points.split_first() {
             self.move_to(*first);
             for p in rest {
                 self.line_to(*p);
             }
             self.close();
+        }
+        if let [a, b, c, d] = points
+            && alone
+            && (a.1 == b.1 && b.0 == c.0 && c.1 == d.1 && d.0 == a.0
+                || a.0 == b.0 && b.1 == c.1 && c.0 == d.0 && d.1 == a.1)
+        {
+            self.area = self.reach;
         }
     }
 }
@@ -214,7 +280,7 @@ fn around(reach: Option<[f64; 4]>, p: Point) -> [f64; 4] {
 }
 
 impl Sheet {
-    fn new() -> Self {
+    fn new(end: Option<Instant>) -> Self {
         Self {
             defs: String::new(),
             body: String::new(),
@@ -226,7 +292,36 @@ impl Sheet {
             reach: None,
             open: None,
             paper: false,
+            work: 0,
+            look: 0,
+            end,
+            over: false,
+            room: MAX_READ,
+            clips: HashMap::new(),
+            tiles: Vec::new(),
+            hatches: HashMap::new(),
         }
+    }
+
+    /// Counts steps. When there were too many, or the time is over, nothing
+    /// more is drawn.
+    fn spend(&mut self, steps: usize) {
+        self.work = self.work.saturating_add(steps);
+        if self.work >= self.look {
+            self.look = self.work.saturating_add(LOOK);
+            self.over |= self.work > MAX_WORK || self.end.is_some_and(|end| Instant::now() >= end);
+        }
+    }
+
+    /// Reads a bitmap as [`dib::read`] does, as long as there is room.
+    fn bitmap(&mut self, head: &[u8], bits: Option<&[u8]>, indexed: bool) -> Option<dib::Content> {
+        let before = self.room;
+        let found = dib::read(head, bits, indexed, &mut self.room);
+        self.spend((before - self.room).saturating_mul(2));
+        if found.is_none() {
+            self.note("a bitmap of a kind that is not read, or too large a one");
+        }
+        found
     }
 
     fn note(&mut self, what: &'static str) {
@@ -236,7 +331,7 @@ impl Sheet {
     }
 
     fn is_full(&self) -> bool {
-        self.defs.len() + self.body.len() > MAX_OUT
+        self.over || self.defs.len() + self.body.len() > MAX_OUT
     }
 
     fn next(&mut self) -> usize {
@@ -306,6 +401,7 @@ impl Sheet {
         clip: Option<usize>,
         blend: Option<&str>,
     ) {
+        self.spend(trace.d.len() + 100);
         let stroke = stroke.filter(|s| s.ink != Ink::None);
         if trace.is_empty() || (*fill == Ink::None && stroke.is_none()) || self.is_full() {
             return;
@@ -352,7 +448,15 @@ impl Sheet {
     /// A part of the sheet to which what is drawn is kept, within one that
     /// was there before.
     fn clip(&mut self, trace: &Trace, even: bool, within: Option<usize>) -> usize {
+        self.spend(trace.d.len() + 100);
+        let key = (trace.d.len() < 200).then(|| (within, even, trace.d.clone()));
+        if let Some(id) = key.as_ref().and_then(|k| self.clips.get(k)) {
+            return *id;
+        }
         let id = self.next();
+        if let Some(key) = key.filter(|_| self.clips.len() < MAX_KNOWN) {
+            self.clips.insert(key, id);
+        }
         let _ = write!(self.defs, "<clipPath id=\"i{id}\"");
         Self::clipped(&mut self.defs, within, None);
         let _ = write!(
@@ -385,13 +489,14 @@ impl Sheet {
     }
 
     /// The bitmap as a PNG file, unless there are too many.
-    fn png(&mut self, map: Bitmap) -> Option<Vec<u8>> {
-        self.pixels += map.data.len();
-        if self.pixels > MAX_PIXELS || map.data.is_empty() {
+    fn png(&mut self, map: &Bitmap) -> Option<Vec<u8>> {
+        self.spend(map.data.len().saturating_mul(4));
+        if self.pixels + map.data.len() > MAX_PIXELS || map.data.is_empty() || self.is_full() {
             self.note("very large bitmaps");
             return None;
         }
-        let dots = map.data.into_iter().map(|c| {
+        self.pixels += map.data.len();
+        let dots = map.data.iter().map(|c| {
             let a = u32::from(c[3]);
             let f = |v: u8| ((u32::from(v) * a + 127) / 255) as u8;
             [f(c[0]), f(c[1]), f(c[2]), c[3]]
@@ -435,8 +540,67 @@ impl Sheet {
     }
 
     /// A bitmap that fills areas again and again; `m` lays its pixels on the
-    /// sheet.
-    fn tile(&mut self, map: Bitmap, m: &Matrix) -> Option<usize> {
+    /// sheet. `two` are the colours its dark and its light pixels have, if
+    /// not their own.
+    fn tile(&mut self, map: &Rc<Bitmap>, two: Option<[Rgb; 2]>, m: &Matrix) -> Option<usize> {
+        let same = |t: &&Tile| Rc::ptr_eq(&t.map, map) && t.two == two && t.m == m.0;
+        if let Some(known) = self.tiles.iter().rev().take(64).find(same) {
+            return Some(known.id);
+        }
+        let id = match two {
+            None => self.pattern(map, m)?,
+            Some(colors) => {
+                if map.data.len() > self.room {
+                    self.note("very large bitmaps");
+                    return None;
+                }
+                self.room -= map.data.len();
+                let mut map = Bitmap::clone(map);
+                for p in &mut map.data {
+                    let [r, g, b] = colors[usize::from(p[0] >= 128)];
+                    *p = [r, g, b, 255];
+                }
+                self.pattern(&map, m)?
+            }
+        };
+        if self.tiles.len() < MAX_KNOWN {
+            self.tiles.push(Tile {
+                map: map.clone(),
+                two,
+                m: m.0,
+                id,
+            });
+        }
+        Some(id)
+    }
+
+    /// A ground of 8 by 8 pixels, where `on` says which have the first of two
+    /// colours. `kind` names it.
+    fn hatch(
+        &mut self,
+        kind: (bool, u32),
+        [fore, back]: [[u8; 4]; 2],
+        m: &Matrix,
+        on: impl Fn(usize, usize) -> bool,
+    ) -> Option<usize> {
+        let key = (kind.0, kind.1, fore, back);
+        if let Some(id) = self.hatches.get(&key) {
+            return Some(*id);
+        }
+        let dot = |i: usize| if on(i % 8, i / 8) { fore } else { back };
+        let map = Bitmap {
+            width: 8,
+            height: 8,
+            data: (0..64).map(dot).collect(),
+        };
+        let id = self.pattern(&map, m)?;
+        if self.hatches.len() < MAX_KNOWN {
+            self.hatches.insert(key, id);
+        }
+        Some(id)
+    }
+
+    fn pattern(&mut self, map: &Bitmap, m: &Matrix) -> Option<usize> {
         let (w, h) = (map.width, map.height);
         let data = self.png(map)?;
         let id = self.next();
@@ -454,6 +618,7 @@ impl Sheet {
 
     /// Text that begins at the zero point of `m`.
     fn words(&mut self, words: &Words, m: &Matrix, clip: Option<usize>) {
+        self.spend(words.text.len().saturating_mul(4) + 200);
         if self.is_full() || words.text.trim().is_empty() || words.size <= 0.0 {
             return;
         }
@@ -525,6 +690,9 @@ impl Sheet {
         if !view.iter().all(|v| v.is_finite()) || r - l <= 0.0 || b - t <= 0.0 {
             return Err("it has no size".into());
         }
+        if self.is_full() {
+            self.note("the end of a very large metafile");
+        }
         self.enter(None, None);
         let mut svg = String::from("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"");
         for v in [l, t, r - l, b - t] {
@@ -570,12 +738,13 @@ pub fn is_one(data: &[u8]) -> bool {
     emf::is_one(data) || wmf::is_one(data)
 }
 
-/// Turns a metafile into an SVG.
-pub fn to_svg(data: &[u8]) -> Result<Drawing, String> {
+/// Turns a metafile into an SVG. What is not read when the time is over is
+/// left out, which the notes say.
+pub fn to_svg(data: &[u8], end: Option<Instant>) -> Result<Drawing, String> {
     if emf::is_one(data) {
-        emf::read(data)
+        emf::read(data, end)
     } else if wmf::is_one(data) {
-        wmf::read(data)
+        wmf::read(data, end)
     } else {
         Err("it is no metafile".into())
     }

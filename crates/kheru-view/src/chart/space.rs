@@ -275,7 +275,7 @@ impl Drawing<'_, '_, '_, '_> {
         }
         o.0.push(Step::Close);
         let m = self.m.then_inner(Matrix::shift(a.0, a.1));
-        self.page.chart_fill(&o, &m, fill, b.0 - a.0, b.1 - a.1, "");
+        self.page.chart_fill(&o, &m, fill, b.0 - a.0, b.1 - a.1);
         if let Some(l) = line {
             self.page.chart_line(&o, &m, l);
         } else if seal

@@ -14,8 +14,11 @@ use zeno::Fill;
 
 use crate::canvas::{Outline, Step};
 
-/// The most pixels of one cover.
-const MAX_DOTS: usize = 32_000_000;
+/// The most pixels of one cover. The largest slide has fewer, also with what
+/// is drawn around it.
+const MAX_DOTS: usize = 160_000_000;
+/// How many of them are worked out at a time.
+const BAND: usize = 8_000_000;
 /// How far a curve may be from the straight pieces it is drawn as, in pixels.
 const FINE: f64 = 0.04;
 /// After so many rows passed it is looked whether there is time left.
@@ -31,10 +34,46 @@ pub fn fill(
     rule: Fill,
     late: &dyn Fn() -> bool,
 ) -> Option<Vec<u8>> {
-    let dots = (width + 2).checked_mul(height).filter(|n| *n <= MAX_DOTS)?;
+    width.checked_mul(height).filter(|n| *n <= MAX_DOTS)?;
+    in_bands(outline, (width, height), rule, late, BAND)
+}
+
+/// So many pixels at a time.
+fn in_bands(
+    outline: &Outline,
+    (width, height): (usize, usize),
+    rule: Fill,
+    late: &dyn Fn() -> bool,
+    size: usize,
+) -> Option<Vec<u8>> {
+    let rows = (size / (width + 2)).max(1);
+    let mut out = Vec::with_capacity(width * height);
+    for top in (0..height).step_by(rows) {
+        band(
+            outline,
+            width,
+            (top, rows.min(height - top)),
+            rule,
+            late,
+            &mut out,
+        )?;
+    }
+    Some(out)
+}
+
+/// The same for some of the rows: the first one and how many.
+fn band(
+    outline: &Outline,
+    width: usize,
+    (first, height): (usize, usize),
+    rule: Fill,
+    late: &dyn Fn() -> bool,
+    out: &mut Vec<u8>,
+) -> Option<()> {
     let mut sheet = Sheet {
-        sums: vec![0.0; dots],
+        sums: vec![0.0; (width + 2) * height],
         width,
+        first: first as f64,
         height,
         passed: 0,
         late,
@@ -82,7 +121,11 @@ pub fn fill(
         }
     }
     sheet.line(at, begin);
-    (!sheet.stopped).then(|| sheet.alpha(rule))
+    if sheet.stopped {
+        return None;
+    }
+    sheet.alpha(rule, out);
+    Some(())
 }
 
 /// How far the middle of three points lies beside the other two.
@@ -95,6 +138,8 @@ struct Sheet<'a> {
     /// lies at its end.
     sums: Vec<f64>,
     width: usize,
+    /// The row it begins with.
+    first: f64,
     height: usize,
     passed: usize,
     late: &'a dyn Fn() -> bool,
@@ -125,6 +170,7 @@ impl Sheet<'_> {
         if from.1 == to.1 || self.stopped {
             return;
         }
+        let (from, to) = ((from.0, from.1 - self.first), (to.0, to.1 - self.first));
         let sign = if from.1 < to.1 { 1.0 } else { -1.0 };
         let (a, b) = if from.1 < to.1 {
             (from, to)
@@ -190,8 +236,7 @@ impl Sheet<'_> {
         }
     }
 
-    fn alpha(&self, rule: Fill) -> Vec<u8> {
-        let mut out = Vec::with_capacity(self.width * self.height);
+    fn alpha(&self, rule: Fill, out: &mut Vec<u8>) {
         for row in self.sums.chunks_exact(self.width + 2) {
             let mut sum = 0.0f64;
             out.extend(row[..self.width].iter().map(|v| {
@@ -207,7 +252,6 @@ impl Sheet<'_> {
                 (share * 255.0).round() as u8
             }));
         }
-        out
     }
 }
 
@@ -247,6 +291,21 @@ mod tests {
         for (x, v) in d.iter().enumerate() {
             let want = (1.0 - (x as f64 + 0.5) / 8.0) * 255.0;
             assert!((f64::from(*v) - want).abs() < 1.0, "{x} {v} {want}");
+        }
+    }
+
+    #[test]
+    fn bands_leave_no_seams() {
+        let mut o = Outline::polygon(&[(-3.0, 1.3), (31.7, 8.9), (12.2, 39.6), (5.5, -4.0)]);
+        o.0.extend(Outline::rect(6.3, 4.2, 9.9, 21.1).0);
+        for rule in [Fill::NonZero, Fill::EvenOdd] {
+            let whole = drawn(&o, 30, 37, rule);
+            assert!(whole.iter().any(|v| *v > 0 && *v < 255));
+            for size in [1, 64, 200, 900] {
+                let some = in_bands(&o, (30, 37), rule, &|| false, size).unwrap();
+                assert!(some.len() == whole.len());
+                assert!(some.iter().zip(&whole).all(|(a, b)| a.abs_diff(*b) <= 1));
+            }
         }
     }
 
