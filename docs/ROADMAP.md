@@ -15,7 +15,7 @@ brackets say how far an open item is.
 - [ ] Tried with a small model
       (done: nine tasks in plain words with checks of what the slides say, two ways to solve each and many ways to fail, `evals/`. Open: letting a model do them)
 - [x] Files open without a repair message in PowerPoint, LibreOffice and Keynote
-      (the examples and templates in PowerPoint for Mac, `tools/powerpoint.sh`, in LibreOffice 26.8, `tools/libreoffice.sh`, and in Keynote 15.4, `tools/keynote.sh`, each looked at as pictures; what looks different is listed in FORMAT.md for [LibreOffice](FORMAT.md#in-libreoffice) and [Keynote](FORMAT.md#in-keynote). These programs are started by hand, not by the tests. Not yet: how animations run in Keynote)
+      (the examples and templates in PowerPoint for Mac, `tools/powerpoint.sh`, in LibreOffice 26.8, `tools/libreoffice.sh`, and in Keynote 15.4, `tools/keynote.sh`, each looked at as pictures; what looks different is listed in FORMAT.md for [LibreOffice](FORMAT.md#in-libreoffice) and [Keynote](FORMAT.md#in-keynote). These programs are started by hand, not by the tests. Transitions and animations were looked at in films Keynote made, `tools/keynote-movie.sh`)
 - [x] Crate `kheru-ooxml`, shared with Hieratic: ZIP container, relationships, content types, themes, drawings, charts
 
 ## 2. Design
@@ -28,7 +28,7 @@ brackets say how far an open item is.
       (in a shape the room it leaves counts: a triangle has room only in its middle. Measured in PowerPoint for every preset with `tools/text-rooms.sh`, at three sizes; a test compares)
 - [x] Contrast and smallest text size are checked
 - [x] Slides that are good, not only correct
-      (what studies and practice say is collected with sources in `docs/GOOD_SLIDES.md`; content grows into free room, names stand at the lines, `highlight` greys what is beside the point, `source`, the layout `statement`; `advice` says what could be better. The examples `pitch`, `project-status` and `business-figures` and the templates follow it, looked at in PowerPoint; the other examples show what is possible and not how to tell a story. Not yet: judging whether a chart proves its title)
+      (what studies and practice say is collected with sources in `docs/GOOD_SLIDES.md`; content grows into free room, names stand at the lines, `highlight` greys what is beside the point, `source`, the layout `statement`; `advice` says what could be better. The examples `pitch`, `project-status` and `business-figures` and the templates follow it, looked at in PowerPoint; the other examples show what is possible and not how to tell a story. Whether a chart proves its title is checked as far as that can be worked out, see part 7)
 
 ## 3. Content
 - [x] Text with levels, lists, links, columns, all character formats, right-to-left text
@@ -47,7 +47,7 @@ brackets say how far an open item is.
 - [x] Code with highlighting, line numbers and marked lines
       (19 families of languages, with the reader of Medu; numbers are counted by PowerPoint, so a copy does not hold them. Looked at in PowerPoint in light and dark themes)
 - [x] Formulas that can be edited in PowerPoint
-      (the LaTeX notation of Medu, in lines of text, titles, tables and as elements. Looked at in PowerPoint for Mac with about sixty formulas, which PowerPoint also saved again; `examples/technical.json`. The room a formula takes is an estimate, as PowerPoint draws it. Formulas are numbered, and texts refer to them by name. Not yet: how other programs than PowerPoint for Mac show them)
+      (the LaTeX notation of Medu, in lines of text, titles, tables and as elements. Looked at in PowerPoint for Mac with about sixty formulas, which PowerPoint also saved again; `examples/technical.json`. The room a formula takes is an estimate, as PowerPoint draws it. Formulas are numbered, and texts refer to them by name. LibreOffice shows the text that stands in for a formula, and Keynote the formula, but not in cells of a table)
 - [x] Icons
       (181 of Kheru's own, drawn for it, under 451 names; as elements, on cards, figures, steps of a timeline, status lines and people; each one shape that can be recoloured; as marks of lists, which PowerPoint wants as pictures; icons of the author's own by a name. All looked at in PowerPoint; `examples/icons.json`.)
 - [x] Sound and video handed over by the caller
@@ -116,5 +116,7 @@ the reason.
       (bent text in all forms, letters with gradients, pictures, outlines and effects, patterns, double lines, the 74 table styles PowerPoint only names, changed colours of pictures, reflections and shadows that lean, effects within groups with effects; charts with tables, trend lines, error bars, lines and bars between series, second pies, and all kinds in space. About forty slides made for it were laid beside PowerPoint's, `tests/views.rs`. Known to differ a little: very strong perspectives, the shine of bubbles in space, two glows around each other, the mirror image of a body in space within a group)
 - [x] SVG: filters with noise, light and distortion, and the four ways of mixing whole colours
       (also tiles, weights around a point and pictures in a filter; every step and every way laid beside the picture macOS draws)
-- [ ] Looked at: animations in Keynote, formulas in other programs, the mark of a comment, subtitles while a film plays, a click on an element while presenting, a screen reader
+- [x] Looked at: animations in Keynote, formulas in other programs
+      (17 transitions and 93 effects in films Keynote made; what is simpler or missing there is listed in FORMAT.md for [Keynote](FORMAT.md#in-keynote) and [LibreOffice](FORMAT.md#in-libreoffice))
+- [ ] Looked at: the mark of a comment, subtitles while a film plays, a click on an element while presenting, a screen reader
 - [ ] Fuzzing that runs by itself

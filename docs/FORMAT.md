@@ -1657,7 +1657,26 @@ these differences, seen in version 15.4 in the PDFs it writes:
   of a group.
 - A picture used as a mark of a list stands closer to the text.
 
-How transitions and animations run there was not looked at.
+Transitions and animations were looked at in films Keynote made of the slides
+(`tools/keynote-movie.sh`):
+
+- Every transition runs. `reveal`, `split`, `bars` and `dissolve` become a
+  plain fade, `cut` a short one, and `morph` fades what the two slides do not
+  share.
+- Every element that comes in comes in, and every one that leaves leaves,
+  some in a simpler way: `dissolve`, `wheel`, `checkerboard`, `random_bars`
+  and `compress` fade; `box`, `diamond`, `plus` and `wedge` open as a circle;
+  `split` wipes; `peek` and `float_in` fly in from the edge of the slide. The
+  showy ones move the text as a whole, not letter by letter.
+- Lists come point by point, charts series by series and cards one by one.
+  Ways of a move are followed.
+- Of the effects that stress an element `grow`, `spin`, `pulse`, `teeter`,
+  `transparency` and `color_pulse` play, and `wave` and `shimmer` as a short
+  growth. Those that change colours or letters, such as `fill_color`,
+  `text_color`, `darken`, `bold` and `underline`, do not show. So say nothing
+  with them alone if a presentation will be shown there.
+- `afterwards` has no effect: the element stays as it is. `flash` stays too,
+  instead of vanishing again.
 
 ## Accessibility
 
