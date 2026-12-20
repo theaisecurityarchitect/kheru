@@ -765,17 +765,36 @@ fn carry_about(shapes: &mut [Shape], swing: Swing) -> bool {
     stiff
 }
 
-/// The width and height a shape leaves for its text.
-fn text_room(geometry: &Geometry, frame: Rect) -> (f64, f64) {
+/// Gives the lines of an icon another colour.
+pub(crate) fn icon_color(shape: &mut Shape, color: Color) {
+    if let ShapeKind::Text(t) = &mut shape.kind {
+        if let Some(Fill::Solid(c)) = &mut t.fill {
+            *c = color;
+        }
+        if let Some(line) = &mut t.line
+            && let Some(Fill::Solid(c)) = &mut line.fill
+        {
+            *c = color;
+        }
+    }
+}
+
+/// The room a shape leaves for its text.
+pub(crate) fn text_room(geometry: &Geometry, frame: Rect) -> Rect {
     let Geometry::Preset(name, handles) = geometry else {
-        return (frame.w, frame.h);
+        return frame;
     };
     let handle = |n: &str| {
         let found = handles.iter().find(|(h, _)| *h == n);
         found.map(|(_, v)| *v as f64)
     };
     let room = kheru_ooxml::rooms::room(name, &handle, frame.w, frame.h);
-    (room.right - room.left, room.bottom - room.top)
+    Rect::new(
+        frame.x + room.left,
+        frame.y + room.top,
+        room.right - room.left,
+        room.bottom - room.top,
+    )
 }
 
 /// An outline in a square, made smaller about the middle if `edge` around it
@@ -861,8 +880,8 @@ impl Builder<'_> {
         text.anchor = look.valign.unwrap_or(VAlign::Middle);
         // Text stands within the outline: a triangle has room for it only in
         // its middle.
-        let (w, h) = text_room(&geometry, frame);
-        self.fit_text(&mut text, w, h, path);
+        let room = text_room(&geometry, frame);
+        self.fit_text(&mut text, room.w, room.h, path);
         let line = match look.stroke {
             Some(s) => line_of(s, ink, 1.0),
             // A curve without a fill would not be seen without a line.

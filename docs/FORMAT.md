@@ -203,6 +203,7 @@ Text is a string, or a list of pieces:
 | `ref` | `to` is the `label` of a [formula](#formulas): shows "Equation 2" and leads to its slide. |
 | `math` | A formula: `tex`, `alt`, see [Formulas](#formulas). |
 | `linebreak` | A new line in the same paragraph. |
+| `icon` | A small drawing as high as the letters: `icon`, `color`, `alt`, see [Icons](#icons). |
 | `slide_number` | The number of the slide. |
 
 Every piece, paragraph, list, text box and table cell takes these settings:
@@ -433,6 +434,24 @@ size.
 Cards that stand one below the other (`"columns": 1`) have it beside the
 text, others above it. In a `status` it stands before the topic, in a
 `team` in the circle of a person without a portrait.
+
+**In a line of text** an icon is as high as the letters and has their colour,
+unless it is given a `color`:
+
+```json
+{"type": "paragraph", "text": ["Costs ", {"type": "icon", "icon": "trend_down", "color": "good"}, " fell again"]}
+```
+
+This works wherever a slide has text: in titles, lists, cards, shapes and
+cells. An icon alone in a cell, such as a tick, is a line of its own. In the
+`content` of a slide, where an icon may be an element as well, it belongs to
+the line if the text beside it goes on with a space. PowerPoint has no
+drawings that stand in a line, so the line keeps a gap and the icon is laid
+over it. It moves and comes with its text in effects, but not when the text
+is rewritten in PowerPoint: put it where it belongs then, or change the JSON.
+For Arial the place is exact. How wide other fonts run is partly estimated;
+where that may show, Kheru says so. In speaker notes and in new text for a
+shape of an existing file an icon is left out, with a warning.
 
 The `marker` of a list may be an icon as well:
 

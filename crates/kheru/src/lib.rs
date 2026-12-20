@@ -30,6 +30,7 @@ pub mod fill;
 pub mod guide;
 mod highlight;
 mod icons;
+mod inline;
 pub mod layout;
 mod math;
 pub mod media;

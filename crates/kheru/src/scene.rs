@@ -441,6 +441,9 @@ pub struct Shape {
     pub item: Option<u32>,
     /// Whether the shape is the lines of an icon.
     pub icon: bool,
+    /// For an icon that is laid over a line of the shape before it: the
+    /// paragraph it stands in. It does what that paragraph does.
+    pub rides: Option<u32>,
     /// Shadow, glow and the like of a line, a group or a table. What is
     /// text or a picture has its own.
     pub finish: Option<Effects>,
@@ -506,6 +509,7 @@ impl Shape {
             effects: Vec::new(),
             item: None,
             icon: false,
+            rides: None,
             finish: None,
             clip: None,
             chart: None,

@@ -94,7 +94,8 @@ the reason.
       (59 effects and 64 ways. PowerPoint was asked to put each on a slide; what Kheru writes is the same, step by step, but for the slant of a text, which leaves bold as it is. PowerPoint names all of them; those that are put together otherwise were looked at in a film)
 - [x] Bookmarks in films, effects started by them, and films on the web as a link
       (also `play`, `pause` and `stop` as effects, and all of it in a file that is changed; PowerPoint opens it and writes it back. Films from YouTube, Vimeo and TED, only named and never opened)
-- [ ] Icons in a line of text
+- [x] Icons in a line of text
+      (PowerPoint has nothing for that: it aligns a picture that fills a letter to the line, not to the letter. So the line keeps a gap and the icon is laid over it; it comes and goes with its paragraph. Looked at in PowerPoint, Keynote and LibreOffice: in titles, lists, cells, columns, turned shapes, beside larger letters and in justified lines. Other fonts than Arial are measured less exactly, which is told)
 - [ ] A group scaled as a whole; lines that stay at a point a handle moves; the inside of an outline that crosses itself
 - [ ] Attached lines for class and entity relationship diagrams; a diagram in a file changed by its source
 - [ ] Boxes of diagrams (SmartArt) added and taken away

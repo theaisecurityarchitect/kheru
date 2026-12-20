@@ -109,6 +109,9 @@ pub struct Builder<'a> {
     /// On the slide being laid out: the names that stand for an element of
     /// several shapes, of which only the first carries the name.
     pub(crate) composed: Vec<String>,
+    /// Whether an icon in a line of text can be laid over its gap: only
+    /// where Kheru knows the place of the text.
+    icons_in_text: bool,
     /// The number the last shape got that a line is attached to.
     pub(crate) last_mark: u32,
     /// The icons of the document: name, outline, and whether it is filled.
@@ -606,6 +609,7 @@ impl<'a> Builder<'a> {
             diagram_nodes: 0,
             diagrams: BTreeMap::new(),
             composed: Vec::new(),
+            icons_in_text: false,
             last_mark: 0,
             own_icons: Vec::new(),
             code_bytes: 0,
@@ -1008,6 +1012,34 @@ impl<'a> Builder<'a> {
                     style: style.clone(),
                     link: None,
                 }),
+                Span::Icon(i) => {
+                    let Some(icon) = i.icon else { continue };
+                    if !self.icons_in_text {
+                        self.warn(
+                            path,
+                            "an icon can stand in the text of a slide only; here it is left out",
+                            None,
+                        );
+                        continue;
+                    }
+                    let mut inner = style.clone();
+                    if let Some(crate::values::Paint(color)) = i.color {
+                        inner.color = color;
+                        inner.chosen = true;
+                    }
+                    let alt = i.alt.clone().filter(|a| !a.trim().is_empty());
+                    out.push(Run {
+                        kind: RunKind::Icon(Box::new(crate::inline::InlineIcon {
+                            icon,
+                            alt,
+                            path: path.to_owned(),
+                            placed: false,
+                        })),
+                        text: "\u{A0}".into(),
+                        style: inner,
+                        link: link.cloned(),
+                    });
+                }
                 Span::Math(m) => {
                     let mut inner = style.clone();
                     self.apply(&mut inner, &m.0.style, path);
@@ -1339,6 +1371,38 @@ impl<'a> Builder<'a> {
                         };
                     }
                 }
+            }
+            // An icon alone, such as a tick in a table, is a line of text.
+            Block::Icon(e) => {
+                self.unused(
+                    "icon in a text, which is as high as its letters",
+                    path,
+                    &[
+                        ("width", e.place.width.is_some()),
+                        ("height", e.place.height.is_some()),
+                        ("x", e.place.x.is_some()),
+                        ("y", e.place.y.is_some()),
+                        ("area", e.place.area.is_some()),
+                        ("rotate", e.place.rotate.is_some()),
+                        ("flip", e.place.flip.is_some()),
+                        ("name", e.place.name.is_some()),
+                        ("animate", !e.place.animate.list.is_empty()),
+                        ("background", e.background.is_some()),
+                        ("thickness", e.thickness.is_some()),
+                    ],
+                );
+                let par = crate::model::Par {
+                    text: Inline(vec![Span::Icon(Box::new(crate::model::IconInText {
+                        icon: e.icon,
+                        color: e.color,
+                        alt: e.alt.clone(),
+                    }))]),
+                    style: TextStyle {
+                        align: e.align,
+                        ..TextStyle::default()
+                    },
+                };
+                self.block_paragraphs(&Block::Par(par), levels, style, depth, path, out);
             }
             _ => self.error(
                 path,
@@ -2190,10 +2254,12 @@ impl<'a> Builder<'a> {
                     for shape in &mut out[before..] {
                         shape.rotate = 0.0;
                     }
+                    self.place_icons(out, before);
                     crate::draw::carry(&mut out[before..], turn, (false, false));
                 }
             }
         }
+        self.place_icons(out, before);
         if let Some(animate) = animate.filter(|a| !a.list.is_empty()) {
             self.animate_element(animate, before, out, path);
         }
@@ -2223,7 +2289,7 @@ impl<'a> Builder<'a> {
         }
         // What an element inside this one asked for stays as it is.
         let which: Vec<usize> = (before..out.len())
-            .filter(|&i| out[i].effects.is_empty() && !out[i].unseen)
+            .filter(|&i| out[i].effects.is_empty() && !out[i].unseen && out[i].rides.is_none())
             .collect();
         self.animate(animate, out, &which, &at);
     }
@@ -3075,6 +3141,7 @@ impl<'a> Builder<'a> {
             .take()
             .unwrap_or_else(|| format!("/slides/{index}"));
         self.current = index;
+        self.icons_in_text = true;
         self.drawn_shapes = 0;
         let mut kind = Self::infer(slide, index);
         let mut master = match &slide.master {
@@ -4010,6 +4077,9 @@ impl<'a> Builder<'a> {
                 shapes.push(shape);
             }
         }
+
+        self.place_icons(&mut shapes, 0);
+        self.icons_in_text = false;
 
         // Speaker notes.
         let notes = self.notes_text(&slide.notes, &format!("{path}/notes"));

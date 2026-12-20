@@ -481,3 +481,10 @@ impl Sheet {
         self.whole
     }
 }
+
+/// The height of a line of a font and how far its baseline is below the top
+/// of it, in sizes of the text.
+pub fn line_of(font: &str) -> (f64, f64) {
+    let face = text::Face::of(font);
+    (face.line, face.ascent)
+}

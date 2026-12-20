@@ -1773,7 +1773,26 @@ pub(crate) fn write_one(
     let mut items: Vec<Item> = Vec::new();
     // The build list: shape, group and how it is built.
     let mut builds: Vec<(u32, u32, Build)> = Vec::new();
-    for &(id, shape) in shapes {
+    // What the icons in a text do with it.
+    let lent: Vec<Vec<Effect>> = shapes
+        .iter()
+        .enumerate()
+        .map(|(i, (_, shape))| {
+            let rides = shapes.get(i + 1).is_some_and(|(_, s)| s.rides.is_some());
+            let same = |e: &Effect| Effect {
+                paragraphs: false,
+                unit: Unit::Whole,
+                sound: None,
+                ..e.clone()
+            };
+            let all = shape.effects.iter().filter(|_| rides);
+            all.map(same).collect()
+        })
+        .collect();
+    for (i, &(id, shape)) in shapes.iter().enumerate() {
+        let riders = shapes[i + 1..]
+            .iter()
+            .map_while(|(id, s)| s.rides.map(|para| (*id, para, *s)));
         let own = matches!(shape.kind, ShapeKind::Text(_) | ShapeKind::Chart(..));
         for (g, effect) in shape.effects.iter().enumerate() {
             if effect.bookmark.is_some() && !bookmarks {
@@ -1806,6 +1825,31 @@ pub(crate) fn write_one(
                     group,
                     length: effect.length(shape, *part),
                 });
+                let Some(effect) = lent[i].get(g) else {
+                    continue;
+                };
+                for (id, para, icon) in riders.clone() {
+                    let now = match part {
+                        Part::All => true,
+                        Part::Para(p) => *p == para,
+                        _ => false,
+                    };
+                    if !now || !effect.kind.suits(icon) {
+                        continue;
+                    }
+                    items.push(Item {
+                        target: Target {
+                            shape: id,
+                            part: Part::All,
+                            by_category: false,
+                        },
+                        effect,
+                        start: Start::With,
+                        group: Some(g as u32),
+                        length: effect.length(icon, Part::All),
+                    });
+                    builds.push((id, g as u32, Build::Text(false, true)));
+                }
             }
             if let Some(g) = group {
                 let build = if matches!(shape.kind, ShapeKind::Chart(..)) {

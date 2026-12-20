@@ -14,6 +14,9 @@ use crate::model::{Align, Fit, VAlign};
 /// Office on every system.
 pub const CODE_FONT: &str = "Consolas";
 
+/// What stands in the file where an icon is laid over the text.
+const GAP_SIGN: char = '\u{B7}';
+
 /// Which font a run uses.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FontRef {
@@ -150,6 +153,8 @@ pub enum RunKind {
     SlideNumber,
     /// A formula. The text of the run is what it says in plain characters.
     Math(std::sync::Arc<crate::math::Formula>),
+    /// A gap an icon is laid over.
+    Icon(Box<crate::inline::InlineIcon>),
 }
 
 /// A run of text.
@@ -179,6 +184,14 @@ pub struct Para {
     pub runs: Vec<Run>,
     /// What the placeholder gives this level; only differences are written.
     pub base: LevelStyle,
+}
+
+impl Para {
+    /// The largest size in the paragraph.
+    pub fn largest(&self) -> f64 {
+        let sizes = self.runs.iter().map(|r| r.style.size);
+        sizes.max_by(f64::total_cmp).unwrap_or(self.base.chars.size)
+    }
 }
 
 /// The text of a shape.
@@ -232,7 +245,7 @@ impl Text {
             p.runs.iter().all(|r| match r.kind {
                 RunKind::Text => r.text.trim().is_empty(),
                 RunKind::Break => true,
-                RunKind::SlideNumber | RunKind::Math(_) => false,
+                RunKind::SlideNumber | RunKind::Math(_) | RunKind::Icon(_) => false,
             })
         })
     }
@@ -364,9 +377,12 @@ fn measure_of(family: &str) -> Measure {
     }
 }
 
-/// Whether the widths of a font family are known rather than estimated.
-pub fn is_measured_exactly(family: &str) -> bool {
-    measure_of(family).exact
+/// Whether the widths of these characters in a font family are known rather
+/// than estimated.
+pub fn is_measured_exactly(family: &str, text: &str) -> bool {
+    let m = measure_of(family);
+    let known = |c: char| c.is_whitespace() || table_width(m.table, false, c).is_some();
+    m.exact && text.chars().all(known)
 }
 
 fn table_width(table: &Table, bold: bool, c: char) -> Option<f64> {
@@ -406,6 +422,11 @@ pub fn char_width(family: &str, bold: bool, c: char) -> f64 {
             1.0
         };
     w * m.factor * heavy
+}
+
+/// How far a character moves the pen, in points.
+pub(crate) fn char_advance(fonts: &Fonts, style: &CharStyle, c: char) -> f64 {
+    run_char_width(fonts, style, c)
 }
 
 fn run_char_width(fonts: &Fonts, style: &CharStyle, c: char) -> f64 {
@@ -558,6 +579,10 @@ pub fn measure(text: &Text, width: f64, fonts: &Fonts) -> Measured {
                     b.line_size = b.line_size.max(high);
                     word.push(w * size);
                 }
+                continue;
+            }
+            if let RunKind::Icon(_) = run.kind {
+                word.push(crate::inline::GAP * size);
                 continue;
             }
             for c in run.text.chars() {
@@ -893,6 +918,24 @@ pub fn to_body(
                             }
                         }
                     }
+                    RunKind::Icon(_) => {
+                        // PowerPoint ties every kind of space to the words
+                        // beside it or drops it at the end of a line. So it
+                        // is a dot nobody sees, made as wide as the icon. It
+                        // is no part of a line below the text.
+                        let space = char_width("Arial", false, GAP_SIGN) * r.style.size;
+                        let mut rp = dml::RunProps {
+                            spacing: Some(pt100(crate::inline::GAP * r.style.size - space)),
+                            fill: Some(Fill::None),
+                            ..rp
+                        };
+                        rp.latin = Some("Arial".into());
+                        rp.bold = p.base.chars.bold.then_some(false);
+                        rp.baseline = (p.base.chars.baseline != 0).then_some(0);
+                        rp.underline = p.base.chars.underline.then_some("none");
+                        rp.strike = p.base.chars.strike.then_some("noStrike");
+                        runs.push(dml::Run::Text(rp, GAP_SIGN.into()));
+                    }
                     RunKind::Break => runs.push(dml::Run::Break),
                     RunKind::SlideNumber => {
                         runs.push(dml::Run::Field("slidenum", rp, r.text.clone()))
@@ -916,8 +959,8 @@ pub fn to_body(
                 props: {
                     let mut props = para_props(&p.style, p.level, &p.base.para);
                     if p.style.exact {
-                        let size = p.runs.iter().map(|r| r.style.size).fold(0.0, f64::max);
-                        props.line_spacing = Some(spacing(line_height(size) * p.style.leading));
+                        props.line_spacing =
+                            Some(spacing(line_height(p.largest()) * p.style.leading));
                     }
                     props
                 },
@@ -1011,7 +1054,8 @@ mod tests {
         assert_eq!(char_width("Arial", false, '漢'), 1.0);
         assert_eq!(char_width("Arial", false, '\u{301}'), 0.0);
         assert!(char_width("Calibri", false, 'm') < char_width("Arial", false, 'm'));
-        assert!(is_measured_exactly("Arial") && !is_measured_exactly("Comic Sans MS"));
+        assert!(is_measured_exactly("Arial", "a") && !is_measured_exactly("Arial", "\u{5D0}"));
+        assert!(!is_measured_exactly("Comic Sans MS", "a"));
     }
 
     #[test]

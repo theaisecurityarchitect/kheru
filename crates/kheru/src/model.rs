@@ -150,6 +150,7 @@ pub const INLINE_KINDS: &[&str] = &[
     "math",
     "link",
     "ref",
+    "icon",
     "linebreak",
     "slide_number",
 ];
@@ -165,6 +166,8 @@ pub enum Span {
     Link(Box<Link>),
     /// A formula.
     Math(Box<Read<MathEl>>),
+    /// An icon.
+    Icon(Box<IconInText>),
     /// A forced line break.
     Break,
     /// The number of the slide.
@@ -190,7 +193,7 @@ impl Inline {
             Span::Text(t) => t.is_empty(),
             Span::Styled(s) => s.text.is_empty(),
             Span::Link(l) => l.text.is_empty() && l.to.is_empty(),
-            Span::Math(_) => false,
+            Span::Math(_) | Span::Icon(_) => false,
             Span::Break => true,
             Span::SlideNumber => false,
         })
@@ -216,6 +219,7 @@ impl Inline {
                     }
                 }
                 Span::Math(m) => out.push_str(m.words()),
+                Span::Icon(_) => {}
                 Span::Break => out.push(' '),
                 Span::SlideNumber => out.push('#'),
             }
@@ -278,6 +282,7 @@ fn decode_inline_into(v: &Value, cx: &mut Cx, out: &mut Vec<Span>) {
                         Span::SlideNumber
                     }
                     "math" => Span::Math(Box::new(Read::<MathEl>::decode(m, cx)?)),
+                    "icon" => Span::Icon(Box::new(icon_in_text(m, cx))),
                     "ref" => crate::refs::decode(m, cx)?,
                     "link" => Span::Link(Box::new(decode_map(m, cx, &["type"]))),
                     kind => {
@@ -291,6 +296,20 @@ fn decode_inline_into(v: &Value, cx: &mut Cx, out: &mut Vec<Span>) {
         }
         Value::Null => {}
         Value::Bool(_) => cx.expected("text", v),
+    }
+}
+
+/// An icon in a line: its name may stand under `name` as well, which is
+/// nothing else there.
+fn icon_in_text(m: &Map<String, Value>, cx: &mut Cx) -> IconInText {
+    match m.get("name") {
+        Some(name) if !m.contains_key("icon") => {
+            let mut m = m.clone();
+            m.insert("icon".into(), name.clone());
+            m.remove("name");
+            decode_map(&m, cx, &["type"])
+        }
+        _ => decode_map(m, cx, &["type"]),
     }
 }
 
@@ -351,6 +370,7 @@ impl Decode for Inline {
                 options.push(tagged_schema::<Styled>(defs, kind, &["kind"]));
             }
             options.push(tagged_schema::<MathEl>(defs, "math", &[]));
+            options.push(tagged_schema::<IconInText>(defs, "icon", &[]));
             options.push(tagged_schema::<Link>(defs, "link", &[]));
             options.push(tagged_schema::<RefEl>(defs, "ref", &[]));
             options.push(json!({ "type": "object", "properties": { "type": { "enum": ["linebreak", "slide_number"] } }, "required": ["type"], "additionalProperties": false }));
@@ -924,7 +944,7 @@ impl Decode for Icon {
     fn schema(defs: &mut Defs) -> Value {
         defs.named("Icon", |_| {
             json!({
-                "description": "The name of an icon: one of these, or one of the document's own under \"icons\". The program also takes - and spaces for the _ in it.",
+                "description": "One of these, or of the document's own \"icons\".",
                 "anyOf": [
                     { "type": "string", "enum": crate::icons::names().collect::<Vec<_>>() },
                     { "type": "string" },
@@ -932,6 +952,19 @@ impl Decode for Icon {
             })
         })
     }
+}
+
+object! {
+    /// An icon as high as the letters beside it.
+    pub struct IconInText {
+        /// Its name.
+        pub icon: Option<Icon>,
+        /// That of the text by default.
+        pub color: Option<Paint>,
+        /// What it says, if the text does not.
+        pub alt: Option<String>,
+    }
+    required(icon)
 }
 
 object! {
@@ -2041,20 +2074,32 @@ fn is_code_block(v: &Value) -> bool {
 /// least one marked piece, and nothing that is an element.
 fn is_one_line(items: &[Value]) -> bool {
     let is_code = |v: &Value| v.get("type").and_then(Value::as_str) == Some("code");
-    let marked = |v: &Value| {
-        v.get("type")
-            .and_then(Value::as_str)
-            .is_some_and(|t| INLINE_KINDS.contains(&t))
-            && !(is_code(v) && is_code_block(v))
+    let text = |i: Option<usize>| i.and_then(|i| items.get(i)).and_then(Value::as_str);
+    let marked = |i: usize, v: &Value| match v.get("type").and_then(Value::as_str) {
+        // An icon is an element as well. It stands in a line where the text
+        // beside it goes on with a space.
+        Some("icon") => {
+            let small = v.as_object().is_some_and(|m| {
+                m.keys()
+                    .all(|k| matches!(k.as_str(), "type" | "icon" | "name" | "color" | "alt"))
+            });
+            small
+                && (text(i.checked_sub(1)).is_some_and(|t| t.ends_with(' '))
+                    || text(Some(i + 1)).is_some_and(|t| t.starts_with(' ')))
+        }
+        Some(t) => INLINE_KINDS.contains(&t) && !(is_code(v) && is_code_block(v)),
+        None => false,
     };
     // Pieces of code alone are blocks.
     if items.iter().all(is_code) {
         return false;
     }
-    items
-        .iter()
-        .all(|v| v.is_string() || v.is_number() || marked(v))
-        && items.iter().any(marked)
+    let mut any = false;
+    items.iter().enumerate().all(|(i, v)| {
+        let piece = marked(i, v);
+        any |= piece;
+        piece || v.is_string() || v.is_number()
+    }) && any
 }
 
 fn par_of(v: &Value, cx: &mut Cx) -> Block {

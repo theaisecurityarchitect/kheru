@@ -2383,7 +2383,7 @@ impl Builder<'_> {
                 ..Text::empty()
             };
             // Widths of fonts without a table of their own are estimates.
-            let slack = if crate::text::is_measured_exactly(&family) {
+            let slack = if crate::text::is_measured_exactly(&family, "") {
                 1.06
             } else {
                 1.15

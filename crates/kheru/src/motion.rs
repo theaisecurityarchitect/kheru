@@ -712,7 +712,7 @@ impl EffectKind {
     }
 
     /// Whether the effect does something to this shape.
-    fn suits(self, shape: &Shape) -> bool {
+    pub(crate) fn suits(self, shape: &Shape) -> bool {
         let words = shape
             .text()
             .is_some_and(|t| t.paras.iter().any(|p| !blank(p)));
@@ -1145,7 +1145,9 @@ fn blank(para: &crate::text::Para) -> bool {
     para.runs.iter().all(|r| match r.kind {
         crate::text::RunKind::Text => r.text.trim().is_empty(),
         crate::text::RunKind::Break => true,
-        crate::text::RunKind::SlideNumber | crate::text::RunKind::Math(_) => false,
+        crate::text::RunKind::SlideNumber
+        | crate::text::RunKind::Math(_)
+        | crate::text::RunKind::Icon(_) => false,
     })
 }
 
@@ -1826,6 +1828,7 @@ impl Builder<'_> {
         let built = |s: &Shape| {
             untouched(s)
                 && !s.unseen
+                && s.rides.is_none()
                 && !frame_of_the_slide(s)
                 && (!s.decorative || s.part_of.is_some() || is_line(s))
         };
@@ -1926,9 +1929,20 @@ impl Builder<'_> {
     pub(crate) fn settle_effects(&mut self, shapes: &mut [Shape], path: &str) {
         // A long path costs as much as several effects.
         let cost = |s: &Shape, e: &Effect| parts(s, e).len() * (1 + e.path.len() / 500);
+        // Icons in a text do the same once more.
+        let riders = |i: usize| {
+            let after = shapes[i + 1..].iter();
+            after.take_while(|s| s.rides.is_some()).count()
+        };
         let count: usize = shapes
             .iter()
-            .flat_map(|s| s.effects.iter().map(move |e| cost(s, e)))
+            .enumerate()
+            .filter(|(_, s)| !s.effects.is_empty())
+            .map(|(i, s)| {
+                let own: usize = s.effects.iter().map(|e| cost(s, e)).sum();
+                let lent: usize = s.effects.iter().map(|e| 1 + e.path.len() / 500).sum();
+                own + riders(i) * lent
+            })
             .sum();
         if count == 0 {
             return;
@@ -2370,6 +2384,8 @@ pub(crate) fn pieces(shape: &Shape, part: Part, unit: Unit) -> usize {
                 RunKind::Text => whole.push_str(&r.text),
                 RunKind::Break => whole.push(' '),
                 RunKind::SlideNumber | RunKind::Math(_) => whole.push('0'),
+                // A space that ends no word.
+                RunKind::Icon(_) => {}
             }
         }
         match unit {

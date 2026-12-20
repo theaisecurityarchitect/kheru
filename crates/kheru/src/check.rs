@@ -744,6 +744,7 @@ pub fn lift(
         }
     }
     for (i, text) in better {
+        crate::inline::follow(&text, &mut slide.shapes[i + 1..]);
         if let ShapeKind::Text(t) = &mut slide.shapes[i].kind {
             t.text = text;
         }
@@ -859,7 +860,10 @@ pub fn slide(
                 .filter(|(_, s)| **s)
                 .map(|(o, _)| o)
             {
-                if shape.part_of.is_some() && shape.part_of == other.part_of {
+                if shape.rides.is_some()
+                    || other.rides.is_some()
+                    || shape.part_of.is_some() && shape.part_of == other.part_of
+                {
                     continue;
                 }
                 let smaller = (own.w * own.h).min(at.w * at.h);
