@@ -75,6 +75,9 @@ them. Advice is given when
 - three slides in a row show nothing but text;
 - a pie has more than six slices, a chart more than five series without a
   `highlight`, a table more than twelve rows;
+- the title says something about the only chart of the slide that its numbers
+  contradict: that it grows or falls, by how many percent, that it doubled,
+  or which part is the largest;
 - there are charts or tables, and no slide names a `source`;
 - more than 15 slides have no section among them.
 
@@ -82,8 +85,12 @@ The numbers are the custom described above, rounded so that the advice is
 rather too rare than too frequent. There are good reasons to do otherwise: an
 agenda is called "Agenda". At most 40 pieces are given.
 
-Kheru counts words and looks at kinds of elements. Whether a title is true,
-whether the chart proves it and whether the story holds, it cannot see.
+Kheru counts words, works numbers out and looks at kinds of elements. It does
+not understand sentences. For a title it finds words such as "grows" or
+"größte" in English, German, French and Spanish, and stays silent where
+anything is in doubt: at a "not", a "but", a question, or where a percentage
+could come from any two numbers of the chart. So silence does not mean that a
+title is true, and whether the story holds it cannot see.
 
 [alley-2013]: https://www.ijee.ie/articles/Vol29-6/23_ijee2791ns.pdf
 [alley-2011]: https://peer.asee.org/17510

@@ -104,7 +104,8 @@ the reason.
       (`tree` lists the boxes as they are to be; looked at in PowerPoint with a list, a process, a tree and columns of layouts written for the test: new, gone and moved boxes, and a box coloured by hand that keeps its colour. Not tried with the layouts PowerPoint brings, which no file at hand holds)
 - [x] The variants of a design saved as .thmx
       (`variant` by number, `size` for the one for 4:3 slides; tried with all variants of the 52 designs PowerPoint for Mac brings, those of four looked at in PowerPoint)
-- [ ] Whether a chart proves its title
+- [x] Whether a chart proves its title
+      (what can be worked out: direction, percentages, multiples, the largest and the smallest, in four languages, as advice. Not possible without understanding language: everything else a title can say)
 - [x] Slides as pictures: 3-D
       (edges, depth, all 43 views, perspective, materials and lights, worked out from balls and blocks PowerPoint drew, and laid beside its slides)
 - [ ] Slides as pictures: other fonts, joined Arabic, EMF and WMF, ink

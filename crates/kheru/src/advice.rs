@@ -281,6 +281,15 @@ pub(crate) fn of(doc: &Document, slides: &[SceneSlide]) -> Vec<Problem> {
         for (at, chart) in &held.charts {
             chart_advice(chart, at, &mut out);
         }
+        // With several charts nobody can say which one is meant.
+        if let [(_, chart)] = held.charts.as_slice() {
+            out.extend(crate::proof::look(
+                &title,
+                chart,
+                &chart.categories,
+                &format!("{path}/title"),
+            ));
+        }
         for (at, table) in &held.tables {
             if table.rows.len() > ROWS {
                 out.push(

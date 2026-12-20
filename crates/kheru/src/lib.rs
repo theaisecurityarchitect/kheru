@@ -39,6 +39,7 @@ pub mod model;
 pub mod motion;
 mod parts;
 pub mod pptx;
+mod proof;
 mod rare;
 mod redraw;
 mod refs;

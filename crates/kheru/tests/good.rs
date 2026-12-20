@@ -418,3 +418,29 @@ fn every_ring_of_a_doughnut_has_labels_that_can_be_read() {
     assert!(told, "{:?}", out.warnings);
     assert_eq!(xml.matches("<c:dLbl>").count(), 2);
 }
+
+#[test]
+fn a_title_the_chart_contradicts_is_told() {
+    let deck = |title: &str, more: Value| {
+        let chart = json!({"type": "chart", "kind": "column", "categories": ["2024", "2025", "2026"],
+            "alt": "Sales", "series": [{"name": "Sales", "values": [4, 5, 6]}]});
+        let mut content = vec![chart];
+        content.extend(more.as_array().unwrap().iter().cloned());
+        advice(
+            json!({"kheru": 1, "slides": [{"title": title, "source": "Books", "content": content}]}),
+        )
+    };
+    let said = deck("Sales fall for the third year", json!([]));
+    assert!(said.is_empty(), "\"third\" is in doubt: {said:?}");
+    let said = deck("Sales fall year by year", json!([]));
+    assert!(
+        said.len() == 1 && said[0].0 == "/slides/0/title",
+        "{said:?}"
+    );
+    assert!(said[0].1.contains("from 4 to 6"), "{said:?}");
+    assert!(deck("Sales grew by 20 % this year", json!([])).is_empty());
+    // With two charts nobody knows which one is meant.
+    let other = json!([{"type": "chart", "kind": "line", "categories": ["2024", "2025"], "alt": "Costs",
+        "series": [{"name": "Costs", "values": [2, 1]}]}]);
+    assert!(deck("Sales fall year by year", other).is_empty());
+}
