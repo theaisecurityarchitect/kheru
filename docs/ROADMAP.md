@@ -51,7 +51,7 @@ brackets say how far an open item is.
 - [x] Icons
       (181 of Kheru's own, drawn for it, under 451 names; as elements, on cards, figures, steps of a timeline, status lines and people; each one shape that can be recoloured; as marks of lists, which PowerPoint wants as pictures; icons of the author's own by a name. All looked at in PowerPoint; `examples/icons.json`.)
 - [x] Sound and video handed over by the caller
-      (MP4, MOV, MP3, M4A, WAV; start by a click on it, by the next click, with or after an effect; parts of a file, fading, loop, volume, full screen, sound over several slides. PowerPoint writes the timelines back unchanged, and a film it exported plays the chosen part by itself. Subtitles in several languages, from WebVTT or SubRip, which PowerPoint for Mac took over and wrote back as its own; not yet looked at while a film plays. `examples/media.json`)
+      (MP4, MOV, MP3, M4A, WAV; start by a click on it, by the next click, with or after an effect; parts of a file, fading, loop, volume, full screen, sound over several slides. PowerPoint writes the timelines back unchanged, and a film it exported plays the chosen part by itself. Subtitles in several languages, from WebVTT or SubRip, which PowerPoint for Mac took over and wrote back as its own, and shows them while a film plays. `examples/media.json`)
 
 ## 4. Presenting
 - [x] Speaker notes, slide numbers, date, footer, sections
@@ -118,5 +118,7 @@ the reason.
       (also tiles, weights around a point and pictures in a filter; every step and every way laid beside the picture macOS draws)
 - [x] Looked at: animations in Keynote, formulas in other programs
       (17 transitions and 93 effects in films Keynote made; what is simpler or missing there is listed in FORMAT.md for [Keynote](FORMAT.md#in-keynote) and [LibreOffice](FORMAT.md#in-libreoffice))
-- [ ] Looked at: the mark of a comment, subtitles while a film plays, a click on an element while presenting, a screen reader
+- [x] Looked at: the mark of a comment, subtitles while a film plays, a click on an element while presenting
+      (in PowerPoint for Mac: both languages of the subtitles stand in the menu of the film and are shown in time; they are off until somebody picks one. A click on the element starts its effect, a click beside it goes on)
+- [ ] Looked at: a screen reader
 - [ ] Fuzzing that runs by itself

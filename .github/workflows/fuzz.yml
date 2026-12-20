@@ -35,6 +35,7 @@ jobs:
         with:
           repository: theaisecurityarchitect/iteru
           path: iteru
+          fetch-depth: 0
           ssh-key: ${{ secrets.ITERU_DEPLOY_KEY }}
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -49,6 +50,11 @@ jobs:
           path: medu
           ssh-key: ${{ secrets.MEDU_DEPLOY_KEY }}
           persist-credentials: false
+      # Iteru is named by its place on the computer it is written on.
+      - name: Say where Iteru lies
+        run: |
+          git config --global "url.file://$GITHUB_WORKSPACE/iteru.insteadOf" file://~/Projekte/iteru
+          echo CARGO_NET_GIT_FETCH_WITH_CLI=true >> "$GITHUB_ENV"
       - run: rustup toolchain install "$NIGHTLY" --profile minimal && rustup default "$NIGHTLY"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

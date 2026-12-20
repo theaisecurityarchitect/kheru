@@ -31,4 +31,5 @@ allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"
-unknown-git = "deny"
+# As in the file above this folder: a test looks at it.
+unknown-git = "warn"

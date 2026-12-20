@@ -28,4 +28,7 @@ wildcards = "deny"
 
 [sources]
 unknown-registry = "deny"
-unknown-git = "deny"
+# Iteru is taken at a fixed commit from a folder of this computer, and
+# cargo-deny cannot allow such a place by name. The test `only_known_sources`
+# in crates/kheru/tests/sources.rs refuses every other one.
+unknown-git = "warn"

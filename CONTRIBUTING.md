@@ -27,10 +27,12 @@ finds gets a test in the crate it concerns. The code in `fuzz/`
 stands apart from the workspace: libFuzzer, which is C++ under the licence
 NCSA, is part of no library and no program of Kheru.
 
-- The sister projects Iteru, Heseb and Medu have to lie beside this folder
-  (`../iteru`, `../heseb`, `../medu`): Kheru draws diagrams with the first,
-  encrypts with a part of the second, and fills in data with a part of the
-  third.
+- The sister projects Heseb and Medu have to lie beside this folder
+  (`../heseb`, `../medu`): Kheru encrypts with a part of the first and fills
+  in data with a part of the second. Iteru, which draws diagrams, is taken at
+  a fixed commit from its folder; elsewhere, tell git where it lies, as the
+  workflows do. To move on to a newer one, change `rev` in both `Cargo.toml`
+  and run `cargo build`, here and in `fuzz/`.
 - No C or C++ dependencies. A new dependency needs a reason.
 - Every feature has a test that looks at the result: the file is read
   back, and shown as a picture where that is possible.
