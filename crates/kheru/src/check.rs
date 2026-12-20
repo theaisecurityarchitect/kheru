@@ -362,8 +362,14 @@ impl View<'_> {
             || runs(self.slide.background.as_ref())
             || runs(own)
             || below.iter().any(|s| {
-                matches!(&s.kind, ShapeKind::Text(t) if runs(self.fill_of(t)))
-                    && (s.rotate != 0.0 || touch(&s.frame, frame))
+                let ShapeKind::Text(t) = &s.kind else {
+                    return false;
+                };
+                match self.fill_of(t) {
+                    Some(Fill::Gradient(_)) => s.rotate != 0.0 || touch(&s.frame, frame),
+                    Some(Fill::Solid(_)) => s.rotate == 0.0 && ends_in(&s.frame, frame),
+                    _ => false,
+                }
             })
     }
 
@@ -441,6 +447,13 @@ impl View<'_> {
     }
 }
 
+/// Whether a shape covers a part of an area and not all of it.
+fn ends_in(shape: &Rect, area: &Rect) -> bool {
+    let wide = shape.right().min(area.right()) - shape.x.max(area.x);
+    let high = shape.bottom().min(area.bottom()) - shape.y.max(area.y);
+    wide > 1.0 && high > 1.0 && (wide < area.w - 1.0 || high < area.h - 1.0)
+}
+
 /// Whether two frames meet.
 fn touch(a: &Rect, b: &Rect) -> bool {
     a.x <= b.right() && b.x <= a.right() && a.y <= b.bottom() && b.y <= a.bottom()
@@ -497,7 +510,8 @@ pub(crate) fn words(text: &Text, frame: Rect, design: &Design) -> Rect {
     }
     let mut ends: Option<(f64, f64)> = None;
     for para in text.paras.iter().filter(|p| !p.runs.is_empty()) {
-        // A list starts at its mark, which hangs to the left.
+        // A list starts at its mark, which hangs to the left, and to the
+        // right in text that is read from there.
         let style = &para.style;
         let start = (style.margin + style.indent.min(0.0)).max(0.0);
         let one = Text {
@@ -507,15 +521,20 @@ pub(crate) fn words(text: &Text, frame: Rect, design: &Design) -> Rect {
         };
         let inner = crate::text::measure(&one, room.w, &design.fonts()).width + style.margin;
         let wide = if text.wrap { inner.min(room.w) } else { inner };
+        let (before, after) = if style.rtl {
+            (0.0, start.min(wide))
+        } else {
+            (start.min(wide), 0.0)
+        };
         let (l, r) = match (style.align, style.rtl) {
             (Align::Center, _) => {
                 let l = room.x + (room.w - wide) / 2.0;
                 (l, l + wide)
             }
-            (Align::Right, false) | (Align::Left | Align::Justify, true) => {
-                (room.right() - wide, room.right() - start.min(wide))
+            (Align::Right, _) | (Align::Justify, true) => {
+                (room.right() - wide + before, room.right() - after)
             }
-            _ => (room.x + start.min(wide), room.x + wide),
+            _ => (room.x + before, room.x + wide - after),
         };
         ends = Some(ends.map_or((l, r), |(a, b)| (a.min(l), b.max(r))));
     }

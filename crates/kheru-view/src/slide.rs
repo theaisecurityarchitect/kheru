@@ -2264,7 +2264,7 @@ impl<'d, 'a> Page<'d, 'a> {
                     Some("ctr") => Align::Center,
                     Some("r") => Align::Right,
                     Some("just" | "dist" | "justLow") => Align::Justify,
-                    _ if all.iter().find_map(|l| yes(l, "rtl")) == Some(true) => Align::Right,
+                    // Left is left, also for what is read from the right.
                     _ => Align::Left,
                 },
                 rtl: all.iter().find_map(|l| yes(l, "rtl")) == Some(true),

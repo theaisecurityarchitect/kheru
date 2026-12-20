@@ -499,3 +499,27 @@ fn clear_things_hide_more_from_the_side() {
     assert!((228..=232).contains(&ahead), "{ahead}");
     assert!((112..=120).contains(&turned), "{turned}");
 }
+
+#[test]
+fn left_is_left_also_for_text_read_from_the_right() {
+    // As PowerPoint draws it: the side is said, whatever the direction.
+    let one = |props: &str| {
+        let shapes = format!(
+            r#"<p:sp><p:nvSpPr><p:cNvPr id="40" name="s"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="12192000" cy="1270000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:pPr {props}/><a:r><a:rPr lang="he-IL" sz="3200">{RED}</a:rPr><a:t>שלום</a:t></a:r></a:p></p:txBody></p:sp>"#
+        );
+        let p = draw(&shapes, &[]);
+        let left = count(&p, (0, 0, 320, 100), red);
+        let middle = count(&p, (320, 0, 640, 100), red);
+        let right = count(&p, (640, 0, 960, 100), red);
+        (left > 0, middle > 0, right > 0)
+    };
+    for (props, side) in [
+        (r#"rtl="1""#, (true, false, false)),
+        (r#"algn="l" rtl="1""#, (true, false, false)),
+        (r#"algn="ctr" rtl="1""#, (false, true, false)),
+        (r#"algn="r" rtl="1""#, (false, false, true)),
+        (r#"algn="just" rtl="1""#, (false, false, true)),
+    ] {
+        assert_eq!(one(props), side, "{props}");
+    }
+}

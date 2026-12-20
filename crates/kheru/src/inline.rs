@@ -214,6 +214,7 @@ fn spots(text: &Text, room: Rect, fonts: &Fonts) -> Vec<Spot> {
             let start = match style.align {
                 Align::Center => free / 2.0,
                 Align::Right => free,
+                Align::Justify if style.rtl && stretch == 0.0 => free,
                 Align::Left | Align::Justify => 0.0,
             } + if style.rtl {
                 0.0

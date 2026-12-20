@@ -455,3 +455,23 @@ fn where_a_photo_was_taken_stays_at_home() {
     };
     assert_eq!(colors(photo), colors(ridge));
 }
+
+#[test]
+fn text_read_from_the_right_is_checked_where_it_stands() {
+    let warnings = |align: Option<&str>| {
+        let mut words = json!({"type": "text", "content": "שלום עולם", "x": 80, "y": 110,
+            "width": 790, "height": 60, "color": "#FFFFFF", "dir": "rtl", "size": 32});
+        if let Some(align) = align {
+            words["align"] = json!(align);
+        }
+        slide(&json!({"layout": "blank", "title": "T", "elements": [
+            {"type": "shape", "x": 480, "y": 100, "width": 400, "height": 100, "fill": "#000000"},
+            words]}))
+        .1
+        .len()
+    };
+    // White on the black half, or beside it.
+    assert_eq!(warnings(None), 0);
+    assert_eq!(warnings(Some("right")), 0);
+    assert_eq!(warnings(Some("left")), 1);
+}
