@@ -39,7 +39,7 @@ const MAX_FORMAT_NODES: usize = 200;
 const MAX_SCANNED: u64 = 4_000_000_000;
 
 /// What the changes of one request may still add to the file.
-struct Budget {
+pub(crate) struct Budget {
     /// Bytes of text.
     bytes: usize,
     /// Places at which a text is replaced.
@@ -296,7 +296,7 @@ fn spans(all: &str) -> Vec<(usize, usize, bool)> {
 
 const DIAGRAM_DATA: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramData";
-const DIAGRAM_DRAWING: &str =
+pub(crate) const DIAGRAM_DRAWING: &str =
     "http://schemas.microsoft.com/office/2007/relationships/diagramDrawing";
 
 const DIAGRAM_TYPES: [&str; 2] = [
@@ -743,6 +743,35 @@ fn set_text(
         body.children.push(Node::Element(para));
     }
     Ok(())
+}
+
+/// Text of a box of a diagram, in the format another one has. `root` is
+/// where the prefixes are declared that new elements use.
+pub(crate) fn with_text(
+    mut body: Element,
+    text: &str,
+    lang: Option<&str>,
+    root: &Element,
+    budget: &mut Budget,
+) -> Result<Element, &'static str> {
+    let name = std::mem::replace(&mut body.name, "p:txBody".to_owned());
+    let mut holder = Element::new("p:sp", ns::P);
+    holder.children.push(Node::Element(body));
+    let lines: Vec<Line> = text
+        .split('\n')
+        .map(|l| Line {
+            text: l.to_owned(),
+            ..Line::default()
+        })
+        .collect();
+    set_text(&mut holder, &lines, lang, Bound::of(root), budget)?;
+    match holder.children.pop() {
+        Some(Node::Element(mut body)) => {
+            body.name = name;
+            Ok(body)
+        }
+        _ => Err("it holds no text"),
+    }
 }
 
 /// Whether anything below an element still uses a relationship.
@@ -1213,7 +1242,7 @@ impl Filling {
 
 /// Puts the text of a diagram back into the file. Where another slide shows
 /// the same diagram, this one gets its own.
-fn put_diagram(
+pub(crate) fn put_diagram(
     package: &mut Package,
     slide: &str,
     name: &str,
@@ -1262,7 +1291,7 @@ fn put_diagram(
 /// Where charts and the texts of diagrams are kept: how many places of the
 /// file show each one.
 #[derive(Default)]
-struct Charts {
+pub(crate) struct Charts {
     uses: Option<BTreeMap<String, usize>>,
     /// Bytes copied so that a chart can change alone.
     copied: u64,
@@ -3188,15 +3217,16 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
                 let at = format!("{path}/diagrams/{}", step(name));
                 if alt_fits(b, data.alt.as_ref(), &at) {
                     let package = &mut file.package;
-                    changed |= crate::redraw::set_diagram(
-                        b,
-                        package,
-                        part,
-                        &mut root,
-                        (name, n),
-                        data,
-                        &at,
-                    );
+                    let at = at.as_str();
+                    let who = (name.as_str(), n);
+                    changed |= if let Some(tree) = &data.tree {
+                        let kept = (&mut charts, &mut budget);
+                        crate::smart::set_boxes(
+                            b, package, part, &mut root, who, data, tree, at, kept,
+                        )
+                    } else {
+                        crate::redraw::set_diagram(b, package, part, &mut root, who, data, at)
+                    };
                 }
             }
             changed |= crate::enliven::enliven(

@@ -34,8 +34,9 @@ that is encrypted is opened with it. A problem found while filling names its pla
 as written, any other its place in the filled document. --strict
 treats warnings as errors. An output never replaces a file that was read.
 
-diagrams prints the diagrams Kheru drew in a presentation as JSON: the
-slide, the name of the shape and the source, so that they can be changed.
+diagrams prints the diagrams of a presentation as JSON, so that they can be
+changed: the slide, the name of the shape, and the source of those Kheru
+drew or the boxes of a SmartArt graphic.
 
 schema prints the JSON Schema of the format; that of one part, such as
 slide, chart or table, is much shorter. example prints a small document
@@ -53,6 +54,25 @@ warning. Pictures are never encrypted. Problems are printed one per line as
 Exit codes: 0 fine, 1 the presentation has problems, 2 wrong usage or a
 file could not be read or written.
 ";
+
+/// The boxes of a SmartArt graphic as a change takes them.
+fn boxes(tree: &[kheru::model::BoxNode]) -> serde_json::Value {
+    tree.iter()
+        .map(|b| {
+            if b.children.is_empty() && b.assistant.is_none() {
+                return b.name.as_str().into();
+            }
+            let mut one = serde_json::json!({"name": b.name});
+            if !b.children.is_empty() {
+                one["children"] = boxes(&b.children);
+            }
+            if let Some(a) = b.assistant {
+                one["assistant"] = a.into();
+            }
+            one
+        })
+        .collect()
+}
 
 struct Args {
     command: String,
@@ -564,7 +584,10 @@ fn run() -> Result<bool, String> {
                 Ok(found) => {
                     let list: Vec<serde_json::Value> = found
                         .into_iter()
-                        .map(|d| serde_json::json!({"slide": d.slide, "name": d.name, "source": d.source}))
+                        .map(|d| match d.tree {
+                            Some(t) => serde_json::json!({"slide": d.slide, "name": d.name, "tree": boxes(&t)}),
+                            None => serde_json::json!({"slide": d.slide, "name": d.name, "source": d.source}),
+                        })
                         .collect();
                     let text = serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?;
                     let text = harmless(&text);

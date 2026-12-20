@@ -47,6 +47,7 @@ mod rework;
 mod scale;
 pub mod scene;
 mod sites;
+mod smart;
 mod spread;
 pub mod template;
 pub mod text;
@@ -561,6 +562,15 @@ fn lay_out_raw(
         }
     }
     let mut early = Vec::new();
+    if document.variant.is_some() && document.template.is_none() {
+        early.push(
+            Problem::new(
+                "/variant",
+                "\"variant\" is not used: there is no \"template\"",
+            )
+            .hint("it chooses one of the variants of a design (.thmx)"),
+        );
+    }
     let mut template = match document.edit.as_ref().or(document.template.as_ref()) {
         Some(name) => match assets.get(name) {
             Some(bytes) => {
@@ -575,7 +585,15 @@ fn lay_out_raw(
                     p
                 };
                 let deadline = limits.max_time.map(|t| started + t);
-                match template::read(bytes, &limits.package, editing, deadline) {
+                let wanted = if editing {
+                    template::Wanted::default()
+                } else {
+                    template::Wanted {
+                        variant: document.variant,
+                        size: value.get("size").is_some().then_some(document.size),
+                    }
+                };
+                match template::read(bytes, &limits.package, editing, wanted, deadline) {
                     Ok(mut t) => {
                         early.extend(std::mem::take(&mut t.warnings).into_iter().map(renamed));
                         Some(t)
@@ -610,7 +628,9 @@ fn lay_out_raw(
                     format!("\"theme\" is not used: the {whose} brings its own colours and fonts"),
                 ));
             }
-            if value.get("size").is_some() {
+            let same = (t.design.size.width - document.size.width).abs() < 1.0
+                && (t.design.size.height - document.size.height).abs() < 1.0;
+            if value.get("size").is_some() && (editing || !same) {
                 early.push(Problem::new(
                     "/size",
                     format!("\"size\" is not used: the slides have the size of the {whose}"),

@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use crate::diagram::DiagramSource;
 use crate::layout::Builder;
-use crate::model::{DiagramData, DiagramEl};
+use crate::model::{BoxNode, DiagramData, DiagramEl};
 use crate::scene::{Rect, Shape, ShapeKind};
 use crate::{Failure, Limits, Problem};
 
@@ -174,8 +174,33 @@ fn place_of(shape: &Element) -> Option<Place> {
     })
 }
 
+/// Where a shape stands, and whether it is described in words.
+pub(crate) fn frame_of(shape: &Element) -> Option<(Rect, bool)> {
+    place_of(shape).map(|p| (p.frame, p.alt.is_some_and(|a| !a.trim().is_empty())))
+}
+
+/// Describes every shape of a name anew.
+pub(crate) fn describe(parent: &mut Element, name: &str, alt: &str, depth: usize) {
+    for child in parent.elements_mut() {
+        if props(child).and_then(|p| p.attr("name")) == Some(name)
+            && let Some(p) = child
+                .elements_mut()
+                .find(|e| e.local().starts_with("nv"))
+                .and_then(|e| e.child_mut(ns::P, "cNvPr"))
+        {
+            p.set_attr("descr", alt);
+        }
+        let holds = child.is(ns::P, "grpSp")
+            || child.is(ns::MC, "AlternateContent")
+            || child.is(ns::MC, "Choice");
+        if holds && depth < DEPTH {
+            describe(child, name, alt, depth + 1);
+        }
+    }
+}
+
 /// Looks at every shape, groups before what they hold, until `f` is true.
-fn find(parent: &Element, depth: usize, f: &mut dyn FnMut(&Element)) {
+pub(crate) fn find(parent: &Element, depth: usize, f: &mut dyn FnMut(&Element)) {
     for child in parent.elements() {
         if crate::edit::is_shape(child) || child.is(ns::P, "grpSp") {
             f(child);
@@ -468,7 +493,7 @@ fn redrawn(
             return Err(Wrong(
                 "the file does not hold the source of this shape".into(),
                 Some(
-                    "give the whole diagram as \"source\"; diagrams newly drawn by Kheru keep theirs",
+                    "give the whole diagram as \"source\", or the boxes of a SmartArt graphic as \"tree\"; diagrams newly drawn by Kheru keep their source",
                 ),
             ));
         }
@@ -640,12 +665,15 @@ pub struct KeptDiagram {
     pub slide: usize,
     /// The name of its shape, by which a change names it.
     pub name: String,
-    /// The notation it was drawn from.
-    pub source: String,
+    /// The notation it was drawn from, if Kheru drew it.
+    pub source: Option<String>,
+    /// The boxes, if it is a SmartArt graphic.
+    pub tree: Option<Vec<BoxNode>>,
 }
 
-/// The diagrams of a presentation Kheru drew, with their sources. Those
-/// made by others, or whose shapes were taken apart, are not among them.
+/// The diagrams of a presentation: those Kheru drew, with their sources,
+/// and the SmartArt graphics, with their boxes. Others, and those whose
+/// shapes were taken apart, are not among them.
 pub fn diagrams(pptx: &[u8], limits: &Limits) -> Result<Vec<KeptDiagram>, Failure> {
     let deadline = limits.max_time.map(|t| std::time::Instant::now() + t);
     let failed = |mut p: Problem| {
@@ -656,9 +684,17 @@ pub fn diagrams(pptx: &[u8], limits: &Limits) -> Result<Vec<KeptDiagram>, Failur
             problems: vec![crate::tidy(p)],
         }
     };
-    let file = crate::template::read(pptx, &limits.package, true, deadline).map_err(failed)?;
+    let file = crate::template::read(
+        pptx,
+        &limits.package,
+        true,
+        crate::template::Wanted::default(),
+        deadline,
+    )
+    .map_err(failed)?;
     let mut out = Vec::new();
     let mut bytes = 0usize;
+    let mut known: BTreeMap<String, Option<(usize, Vec<BoxNode>)>> = BTreeMap::new();
     for (i, part) in file.slides.iter().enumerate() {
         if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
             return Err(failed(Problem::new("", "the file takes too long to read")));
@@ -673,6 +709,27 @@ pub fn diagrams(pptx: &[u8], limits: &Limits) -> Result<Vec<KeptDiagram>, Failur
             continue;
         };
         find(tree, 0, &mut |shape| {
+            if let Some(data) = crate::smart::data_part(&file.package, part, shape) {
+                if bytes > limits.max_input_bytes {
+                    return;
+                }
+                // Many slides may show the same one.
+                let read = known.entry(data).or_insert_with_key(|data| {
+                    let root = file.package.xml(data, &limits.package).ok()?;
+                    let boxes = crate::smart::boxes(&root)?;
+                    Some((weight(&boxes), boxes))
+                });
+                if let Some((heavy, boxes)) = read {
+                    bytes += *heavy;
+                    out.push(KeptDiagram {
+                        slide: i + 1,
+                        name: name_of(shape),
+                        source: None,
+                        tree: Some(boxes.clone()),
+                    });
+                }
+                return;
+            }
             let origin = tags_of(shape)
                 .filter(|_| shape.is(ns::P, "grpSp") && bytes <= limits.max_input_bytes)
                 .and_then(|id| file.package.target(part, id))
@@ -681,16 +738,29 @@ pub fn diagrams(pptx: &[u8], limits: &Limits) -> Result<Vec<KeptDiagram>, Failur
                 bytes += o.source.len();
                 out.push(KeptDiagram {
                     slide: i + 1,
-                    name: props(shape)
-                        .and_then(|p| p.attr("name"))
-                        .unwrap_or_default()
-                        .to_owned(),
-                    source: o.source,
+                    name: name_of(shape),
+                    source: Some(o.source),
+                    tree: None,
                 });
             }
         });
     }
     Ok(out)
+}
+
+fn name_of(shape: &Element) -> String {
+    props(shape)
+        .and_then(|p| p.attr("name"))
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// About how many bytes boxes take when they are printed.
+fn weight(boxes: &[BoxNode]) -> usize {
+    boxes
+        .iter()
+        .map(|b| b.name.len() + 40 + weight(&b.children))
+        .sum()
 }
 
 #[cfg(test)]

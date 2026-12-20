@@ -2809,6 +2809,50 @@ object! {
 }
 
 object! {
+    /// A box of a SmartArt graphic with the boxes below it.
+    pub struct BoxParts {
+        /// The text. A line end starts a new paragraph.
+        pub name: String,
+        /// The boxes below it.
+        pub children: Vec<BoxNode>,
+        /// Whether it is an assistant, which an organisation chart sets
+        /// beside the line. Left out, a box stays what it was.
+        pub assistant: Option<bool>,
+    }
+    required(name)
+}
+
+/// A box of a SmartArt graphic: its text, or an object.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BoxNode {
+    /// The text of the box.
+    pub name: String,
+    /// The boxes below it.
+    pub children: Vec<BoxNode>,
+    /// Whether it is an assistant.
+    pub assistant: Option<bool>,
+}
+
+impl Decode for BoxNode {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        match v {
+            Value::String(s) => Some(Self {
+                name: s.clone(),
+                ..Self::default()
+            }),
+            other => BoxParts::decode(other, cx).map(|p| Self {
+                name: p.name,
+                children: p.children,
+                assistant: p.assistant,
+            }),
+        }
+    }
+    fn schema(defs: &mut Defs) -> Value {
+        json!({ "anyOf": [{ "type": "string" }, BoxParts::schema(defs)] })
+    }
+}
+
+object! {
     /// What is new in a diagram of an existing slide.
     pub struct DiagramParts {
         /// The whole diagram, as for a new one. Left out, the source it was
@@ -2816,6 +2860,9 @@ object! {
         pub source: Option<DiagramSource>,
         /// Texts to replace in the source, old to new.
         pub replace: BTreeMap<String, String>,
+        /// For a SmartArt graphic: all its boxes as they are to be. Those
+        /// whose text was there keep how they look, those not listed go.
+        pub tree: Option<Vec<BoxNode>>,
         /// A new description. Left out, what the diagram says about itself.
         pub alt: Option<String>,
     }
@@ -2829,6 +2876,8 @@ pub struct DiagramData {
     pub source: Option<DiagramSource>,
     /// Texts to replace in the source.
     pub replace: BTreeMap<String, String>,
+    /// The boxes of a SmartArt graphic as they are to be.
+    pub tree: Option<Vec<BoxNode>>,
     /// A description for people who cannot see the diagram.
     pub alt: Option<String>,
 }
@@ -2843,6 +2892,7 @@ impl Decode for DiagramData {
             other => DiagramParts::decode(other, cx).map(|p| Self {
                 source: p.source,
                 replace: p.replace,
+                tree: p.tree,
                 alt: p.alt,
             }),
         }
@@ -2940,9 +2990,12 @@ object! {
         pub size: SlideSize,
         /// The theme: colours and fonts.
         pub theme: ThemeSpec,
-        /// The name of a PPTX or POTX among the files handed over whose
+        /// The name of a PPTX, POTX or THMX among the files handed over whose
         /// layouts, colours and fonts are used instead of a built-in theme.
         pub template: Option<String>,
+        /// Which variant of the design is used, where the template is a
+        /// design saved by itself (.thmx): its number, counted from 1.
+        pub variant: Option<u32>,
         /// The slide master of the template, or of the file that is changed,
         /// that slides use which name none: the name of its theme or its
         /// number. The first one by default.

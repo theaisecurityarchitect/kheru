@@ -1208,33 +1208,150 @@ fn master_design(
     Ok(design)
 }
 
-/// A design saved by itself (.thmx) holds a presentation without slides,
-/// but names the theme as its main part. Makes the presentation the main
-/// part, as in a template; the variants of the design are left behind.
-fn open_design(package: &mut Package) {
+/// Which form of a design is wanted.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Wanted {
+    /// The number of the variant, counted from 1.
+    pub variant: Option<u32>,
+    /// The size of the slides.
+    pub size: Option<SlideSize>,
+}
+
+/// The most forms of a design that are looked at.
+const MAX_FORMS: usize = 200;
+
+/// One form of a design: a variant in one size.
+struct Form {
+    variant: usize,
+    size: (f64, f64),
+    presentation: String,
+}
+
+/// The forms a design says it has, with how many variants they are.
+fn forms(package: &Package, limits: &PackageLimits) -> Vec<Form> {
+    const VARIANTS: &str = "http://schemas.microsoft.com/office/2011/relationships/themeVariants";
+    const NS: &str = "http://schemas.microsoft.com/office/thememl/2012/main";
+    let Some(list) = package
+        .targets_by_type(ROOT, VARIANTS)
+        .into_iter()
+        .find(|p| package.contains(p))
+    else {
+        return Vec::new();
+    };
+    let Ok(root) = package.xml(&list, limits) else {
+        return Vec::new();
+    };
+    let mut known: Vec<&str> = Vec::new();
+    let mut out = Vec::new();
+    for entry in root
+        .child(NS, "themeVariantLst")
+        .into_iter()
+        .flat_map(|l| l.children_named(NS, "themeVariant"))
+        .take(MAX_FORMS)
+    {
+        let Some(id) = entry.attr("vid") else {
+            continue;
+        };
+        // The same variant stands there once for every size.
+        let variant = known.iter().position(|k| *k == id).unwrap_or_else(|| {
+            known.push(id);
+            known.len() - 1
+        }) + 1;
+        let presentation = entry
+            .attr_ns(ns::R, "id")
+            .and_then(|id| package.target(&list, id))
+            .and_then(|manager| presentation_of(package, &manager));
+        if let (Some(presentation), Some(w), Some(h)) =
+            (presentation, pt(entry, "cx"), pt(entry, "cy"))
+        {
+            out.push(Form {
+                variant,
+                size: (w, h),
+                presentation,
+            });
+        }
+    }
+    out
+}
+
+/// The presentation beside the directory of a theme manager.
+fn presentation_of(package: &Package, manager: &str) -> Option<String> {
     const MANAGER: &str = "application/vnd.openxmlformats-officedocument.thememanager+xml";
     const PRESENTATION: &str =
         "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml";
-    let is = |package: &Package, name: &str, kind: &str| {
+    let is = |name: &str, kind: &str| {
         package
             .get(name)
             .is_some_and(|p| p.content_type.eq_ignore_ascii_case(kind))
     };
-    let Some(main) = package
+    let up = manager.rsplitn(3, '/').nth(2)?;
+    let name = format!("{up}/presentation.xml");
+    (is(manager, MANAGER) && is(&name, PRESENTATION)).then_some(name)
+}
+
+/// A design saved by itself (.thmx) holds a presentation without slides,
+/// but names the theme as its main part, and the same once more for every
+/// variant and size. Makes the presentation that is wanted the main part,
+/// as in a template; the others are left behind.
+fn open_design(
+    package: &mut Package,
+    limits: &PackageLimits,
+    wanted: Wanted,
+) -> Result<(), Problem> {
+    let wrong = |message: String| Problem::new("/variant", message);
+    let first = package
         .targets_by_type(ROOT, ns::rel::OFFICE_DOCUMENT)
         .into_iter()
         .next()
-        .filter(|main| is(package, main, MANAGER))
-    else {
-        return;
+        .and_then(|main| presentation_of(package, &main));
+    let Some(first) = first else {
+        return match wanted.variant {
+            Some(_) => Err(wrong("the template has no variants".into())
+                .hint("only a design saved by itself (.thmx) has them; leave \"variant\" out")),
+            None => Ok(()),
+        };
     };
-    // It lies beside the directory of the theme manager.
-    let mut up = main.rsplitn(3, '/').skip(2);
-    let name = format!("{}/presentation.xml", up.next().unwrap_or_default());
-    if is(package, &name, PRESENTATION) {
-        package.rels_mut(ROOT).retain(|_| false);
-        package.relate(ROOT, ns::rel::OFFICE_DOCUMENT, &name);
+    let mut name = first.clone();
+    if wanted.variant.is_some() || wanted.size.is_some() {
+        let forms = forms(package, limits);
+        let most = forms.iter().map(|f| f.variant).max().unwrap_or(0).max(1);
+        let number = wanted.variant.unwrap_or(1) as usize;
+        if !(1..=most).contains(&number) {
+            return Err(
+                wrong(format!("the design has no variant {number}")).hint(if most == 1 {
+                    "it has only one; leave \"variant\" out".to_owned()
+                } else {
+                    format!("give a number from 1 to {most}")
+                }),
+            );
+        }
+        let usual = xml(package, &first, limits)?
+            .child(ns::P, "sldSz")
+            .and_then(|s| Some((pt(s, "cx")?, pt(s, "cy")?)));
+        let near =
+            |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < 1.0 && (a.1 - b.1).abs() < 1.0;
+        let of = |size: Option<(f64, f64)>| {
+            size.and_then(|size| {
+                forms
+                    .iter()
+                    .find(|f| f.variant == number && near(f.size, size))
+            })
+        };
+        let found = of(wanted.size.map(|s| (s.width, s.height)))
+            .or_else(|| of(usual))
+            .or_else(|| forms.iter().find(|f| f.variant == number));
+        match found {
+            Some(f) => name.clone_from(&f.presentation),
+            None if number == 1 => {}
+            None => {
+                return Err(wrong(format!("variant {number} of the design is damaged"))
+                    .hint("choose another one"));
+            }
+        }
     }
+    package.rels_mut(ROOT).retain(|_| false);
+    package.relate(ROOT, ns::rel::OFFICE_DOCUMENT, &name);
+    Ok(())
 }
 
 /// Reads a template, or a file that is to be changed: then `keep_slides`
@@ -1244,6 +1361,7 @@ pub fn read(
     bytes: &[u8],
     limits: &PackageLimits,
     keep_slides: bool,
+    wanted: Wanted,
     deadline: Option<std::time::Instant>,
 ) -> Result<Template, Problem> {
     let late = || deadline.is_some_and(|d| std::time::Instant::now() >= d);
@@ -1266,7 +1384,7 @@ pub fn read(
         ))
         .hint("use a .pptx, .potx or .thmx file saved by PowerPoint")
     })?;
-    open_design(&mut package);
+    open_design(&mut package, &timed, wanted)?;
     let presentation = package
         .targets_by_type(ROOT, ns::rel::OFFICE_DOCUMENT)
         .into_iter()

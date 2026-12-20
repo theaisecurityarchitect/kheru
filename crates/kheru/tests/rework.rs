@@ -1036,3 +1036,182 @@ fn only_the_cells_a_chart_shows_make_it_a_histogram() {
     let changes = json!([{"slide": 1, "charts": {"H": {"categories": ["a", "b", "c"], "series": [{"values": [1, 2, 3]}]}}}]);
     run(package.write().unwrap(), &doc(changes)).unwrap_or_else(|p| panic!("{p:?}"));
 }
+
+/// The diagram of a slide: what it holds and the drawing of it.
+fn art(pkg: &Package, slide: &str) -> [(Element, String); 2] {
+    ["Data", "Drawing"].map(|n| {
+        let rels = pkg.rels(slide).unwrap();
+        let rel = rels
+            .iter()
+            .find(|r| r.rel_type.ends_with(&format!("diagram{n}")))
+            .unwrap();
+        let part = pkg.target(slide, &rel.id).unwrap();
+        let root = pkg.xml(&part, &kheru_ooxml::Limits::default()).unwrap();
+        (root, text(pkg, &part))
+    })
+}
+
+/// `with_diagram` with something exchanged in what the diagram holds.
+fn diagram_with(old: &str, new: &str) -> Vec<u8> {
+    let mut pkg = Package::read(&with_diagram(), &kheru_ooxml::Limits::default()).unwrap();
+    let part = "/ppt/diagrams/data1.xml";
+    let kind = pkg.get(part).unwrap().content_type.clone();
+    let xml = text(&pkg, part);
+    assert!(xml.contains(old), "{xml}");
+    pkg.put_xml(part, &kind, xml.replacen(old, new, 1)).unwrap();
+    pkg.write().unwrap()
+}
+
+fn boxes(tree: Value) -> Value {
+    doc(json!([{"slide": 2, "diagrams": {"Steps": {"tree": tree, "alt": "New steps"}}}]))
+}
+
+/// What PowerPoint writes about the shapes of the first box and the second.
+const DRAWN: &str = r#"<dgm:pt modelId="{A}" type="pres"><dgm:prSet presAssocID="{00000000-0000-0000-0000-000000000002}" presName="node"/><dgm:spPr/></dgm:pt><dgm:pt modelId="{B}" type="pres"><dgm:prSet presAssocID="{00000000-0000-0000-0000-000000000003}" presName="node"/><dgm:spPr><a:solidFill><a:srgbClr val="C00000"/></a:solidFill></dgm:spPr></dgm:pt></dgm:ptLst><dgm:cxnLst><dgm:cxn modelId="{C}" type="presOf" srcId="{00000000-0000-0000-0000-000000000002}" destId="{A}" srcOrd="0" destOrd="0"/><dgm:cxn modelId="{D}" type="presOf" srcId="{00000000-0000-0000-0000-000000000003}" destId="{B}" srcOrd="0" destOrd="0"/><dgm:cxn modelId="{E}" type="presParOf" srcId="{A}" destId="{B}" srcOrd="1" destOrd="0"/>"#;
+
+#[test]
+fn boxes_of_a_diagram_are_added_taken_away_and_put_in_order() {
+    let file = diagram_with("</dgm:ptLst><dgm:cxnLst>", DRAWN);
+    let tree = json!([{"name": "New", "children": ["Below", {"name": "Aide", "assistant": true}]}, "Build"]);
+    let (pkg, said) = run(file, &boxes(tree.clone())).unwrap_or_else(|p| panic!("{p:?}"));
+    assert!(said.is_empty(), "{said:?}");
+    let slide = &slides(&pkg)[1];
+    assert!(text(&pkg, slide).contains("descr=\"New steps\""));
+    let [(data, xml), (_, drawn)] = art(&pkg, slide);
+    // The box that stays keeps its number and what was set on its shape.
+    assert!(xml.contains("{00000000-0000-0000-0000-000000000003}") && xml.contains("C00000"));
+    assert!(xml.contains("{D}"));
+    // Nothing speaks of the one that went, and no old order is left.
+    assert!(!xml.contains("{00000000-0000-0000-0000-000000000002}") && !xml.contains("Plan"));
+    assert!(!xml.contains("{A}") && !xml.contains("{C}") && !xml.contains("presParOf"));
+    // Every connection joins points that are there, and no number is twice.
+    let (mut ids, mut ends) = (Vec::new(), Vec::new());
+    data.walk(&mut |e| {
+        ids.extend(e.attr("modelId").map(str::to_owned));
+        for k in ["srcId", "destId", "parTransId", "sibTransId", "cxnId"] {
+            ends.extend(e.attr(k).map(str::to_owned));
+        }
+    });
+    let all: std::collections::BTreeSet<&String> = ids.iter().collect();
+    assert_eq!(all.len(), ids.len());
+    assert!(ends.iter().all(|e| all.contains(e)), "{ends:?}");
+    for word in ["New", "Below", "Aide", "Build"] {
+        assert!(drawn.contains(&format!(">{word}<")), "{word}: {drawn}");
+    }
+    // It reads back as it was written.
+    let out = pkg.write().unwrap();
+    let kept = kheru::diagrams(&out, &Limits::default()).unwrap();
+    assert_eq!(kept.len(), 1);
+    assert_eq!((kept[0].slide, kept[0].name.as_str()), (2, "Steps"));
+    let read = kept[0].tree.as_ref().unwrap();
+    assert_eq!(read[0].name, "New");
+    assert_eq!(read[0].children[1].assistant, Some(true));
+    assert_eq!(read[1].name, "Build");
+    // The viewer draws it and says that this is not the last word.
+    let pages = kheru_view::draw(
+        &out,
+        &kheru_view::Options::default(),
+        &kheru_view::Limits::default(),
+    )
+    .unwrap();
+    let notes: Vec<&String> = pages.iter().flat_map(|p| &p.notes).collect();
+    assert!(
+        notes.len() == 1 && notes[0].contains("PowerPoint"),
+        "{notes:?}"
+    );
+    // Again on what came out: the same numbers are not given twice.
+    let (pkg, _) = run(out, &boxes(json!(["One", "Build", "New", "Build"]))).unwrap();
+    let kept = kheru::diagrams(&pkg.write().unwrap(), &Limits::default()).unwrap();
+    let names: Vec<&str> = kept[0]
+        .tree
+        .as_ref()
+        .unwrap()
+        .iter()
+        .map(|b| b.name.as_str())
+        .collect();
+    assert_eq!(names, ["One", "Build", "New", "Build"]);
+}
+
+#[test]
+fn a_copy_gets_boxes_of_its_own() {
+    let change = doc(json!([{"slide": 2, "copy": true,
+        "diagrams": {"Steps": {"tree": ["Only"], "alt": "One step"}}}]));
+    let (pkg, _) = run(with_diagram(), &change).unwrap_or_else(|p| panic!("{p:?}"));
+    let all = slides(&pkg);
+    for (slide, has, not) in [
+        (&all[1], ">Build<", ">Only<"),
+        (&all[2], ">Only<", ">Build<"),
+    ] {
+        for (_, xml) in art(&pkg, slide) {
+            assert!(xml.contains(has) && !xml.contains(not));
+        }
+    }
+}
+
+#[test]
+fn a_box_is_renamed_and_the_rest_changed_at_once() {
+    let change = doc(json!([{"slide": 2, "replace": {"Build": "Ship"},
+        "diagrams": {"Steps": {"tree": ["Ship", "Sell"], "alt": "Two steps"}}}]));
+    let (pkg, said) = run(with_diagram(), &change).unwrap_or_else(|p| panic!("{p:?}"));
+    assert!(said.is_empty(), "{said:?}");
+    let [(_, xml), _] = art(&pkg, &slides(&pkg)[1]);
+    let id = "modelId=\"{00000000-0000-0000-0000-000000000003}\"";
+    assert!(xml.contains(id) && xml.contains(">Ship<") && xml.contains(">Sell<"));
+}
+
+#[test]
+fn boxes_that_cannot_be_are_refused() {
+    let fails = |file: Vec<u8>, change: &Value| {
+        let p = run(file, change).expect_err("it should fail");
+        assert_eq!(p.len(), 1, "{p:?}");
+        format!("{}: {}", p[0].path, p[0].message)
+    };
+    let at = "/changes/0/diagrams/Steps/tree: ";
+    for (tree, why) in [
+        (json!([]), "at least one box"),
+        (json!(vec!["x"; 501]), "up to 500 boxes"),
+    ] {
+        let said = fails(with_diagram(), &boxes(tree));
+        assert!(said.starts_with(at) && said.contains(why), "{said}");
+    }
+    let both =
+        doc(json!([{"slide": 2, "diagrams": {"Steps": {"tree": ["a"], "source": "graph TD; A"}}}]));
+    assert!(fails(with_diagram(), &both).contains("no source"));
+    let other = doc(json!([{"slide": 2, "diagrams": {"Costs": {"tree": ["a"]}}}]));
+    assert!(fails(with_diagram(), &other).contains("no SmartArt graphic"));
+    // Boxes in a ring, and a box that hangs on two others.
+    let one = "{00000000-0000-0000-0000-000000000001}";
+    let two = "{00000000-0000-0000-0000-000000000002}";
+    for from in [two, "{00000000-0000-0000-0000-000000000003}"] {
+        let ring = format!(
+            "<dgm:cxnLst><dgm:cxn modelId=\"{{F}}\" srcId=\"{from}\" destId=\"{two}\" srcOrd=\"0\" destOrd=\"0\"/>"
+        );
+        let file = diagram_with("<dgm:cxnLst>", &ring);
+        assert!(
+            kheru::diagrams(&file, &Limits::default())
+                .unwrap()
+                .is_empty()
+        );
+        assert!(fails(file, &boxes(json!(["a"]))).contains("ring"));
+    }
+    let twice = diagram_with(two, one);
+    assert!(fails(twice, &boxes(json!(["a"]))).contains("as PowerPoint writes them"));
+}
+
+#[test]
+fn a_box_that_an_effect_moves_is_not_taken_away() {
+    let mut pkg = Package::read(&with_diagram(), &kheru_ooxml::Limits::default()).unwrap();
+    let slide = slides(&pkg)[1].clone();
+    let kind = pkg.get(&slide).unwrap().content_type.clone();
+    let timing = r#"</p:cSld><p:timing><p:tnLst><p:par><p:cTn id="1" dur="indefinite" restart="never" nodeType="tmRoot"><p:childTnLst><p:set><p:cBhvr><p:cTn id="2" dur="1"/><p:tgtEl><p:spTgt spid="99"><p:graphicEl><a:dgm id="{00000000-0000-0000-0000-000000000003}"/></p:graphicEl></p:spTgt></p:tgtEl></p:cBhvr></p:set></p:childTnLst></p:cTn></p:par></p:tnLst></p:timing>"#;
+    let xml = text(&pkg, &slide).replace("</p:cSld>", timing);
+    pkg.put_xml(&slide, &kind, xml).unwrap();
+    let file = pkg.write().unwrap();
+    let p = run(file.clone(), &boxes(json!(["Other"]))).unwrap_err();
+    assert!(p[0].message.contains("effects"), "{p:?}");
+    let (_, said) = run(file, &boxes(json!(["Build", "More"]))).unwrap_or_else(|p| panic!("{p:?}"));
+    assert!(
+        said.iter().any(|p| p.message.contains("box by box")),
+        "{said:?}"
+    );
+}

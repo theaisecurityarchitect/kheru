@@ -6,6 +6,7 @@ use common::{sound, text};
 use kheru::{Assets, Limits, render};
 use kheru_ooxml::ns;
 use kheru_ooxml::opc::{Package, ROOT};
+use serde_json::{Value, json};
 
 /// Long enough to draw a layout.
 const TIME: std::time::Duration = std::time::Duration::from_secs(60);
@@ -1127,4 +1128,162 @@ fn pictures_in_letters_do_not_take_all_the_time() {
     assert_eq!(warnings, Vec::<String>::new());
     // One of them alone takes as long when it is looked at.
     assert!(begun.elapsed() < std::time::Duration::from_secs(5));
+}
+
+/// A design with three variants, the second also for slides of 4:3. Each
+/// is a presentation of its own, with a size that tells them apart.
+fn design_with_variants() -> Vec<u8> {
+    use kheru_ooxml::{Limits as Most, ns, opc::Package};
+    const MANAGER: &str = "application/vnd.openxmlformats-officedocument.thememanager+xml";
+    let deck = |size: &str, accent: &str| {
+        let doc = json!({"kheru": 1, "size": size, "theme": {"colors": {"accent1": accent}}, "slides": [{"title": "x"}]});
+        let out = kheru::render(
+            doc.to_string().as_bytes(),
+            &kheru::Assets::new(),
+            &kheru::Limits::default(),
+        )
+        .unwrap_or_else(|f| panic!("{f}"));
+        Package::read(&out.pptx, &Most::default()).unwrap()
+    };
+    let mut all = deck("16:9", "#7A1101");
+    let manager =
+        "<t:themeManager xmlns:t=\"http://schemas.openxmlformats.org/drawingml/2006/main\"/>";
+    all.put_xml("/ppt/theme/themeManager.xml", MANAGER, manager.into())
+        .unwrap();
+    for (dir, size, accent) in [
+        ("/v1", "16:9", "#7A2202"),
+        ("/v2", "4:3", "#7A2202"),
+        ("/v3", "16:9", "#7A3303"),
+    ] {
+        let one = deck(size, accent);
+        for (name, part) in one.parts() {
+            let new = format!("{dir}{name}");
+            all.put(&new, &part.content_type, part.data.clone())
+                .unwrap();
+            for r in one.rels(name).into_iter().flat_map(|r| r.iter()) {
+                let mut r = r.clone();
+                if r.target.starts_with('/') {
+                    r.target = format!("{dir}{}", r.target);
+                }
+                let id = all.rels_mut(&new).add(&r.rel_type, &r.target, r.external);
+                let rels = all.rels_mut(&new);
+                for x in rels.iter_mut().filter(|x| x.id == id) {
+                    x.id = format!("new-{}", r.id);
+                }
+            }
+            for r in all.rels_mut(&new).iter_mut() {
+                r.id = r.id.trim_start_matches("new-").to_owned();
+            }
+        }
+        all.put_xml(
+            &format!("{dir}/ppt/theme/themeManager.xml"),
+            MANAGER,
+            manager.into(),
+        )
+        .unwrap();
+    }
+    let list = "/themeVariants/themeVariantManager.xml";
+    let mut entries = String::new();
+    all.put_xml(
+        list,
+        "application/vnd.ms-office.themeVariantManager+xml",
+        "<a/>".into(),
+    )
+    .unwrap();
+    for (dir, vid, cx) in [
+        ("", "A", 12_192_000),
+        ("/v1", "B", 12_192_000),
+        ("/v2", "B", 9_144_000),
+        ("/v3", "C", 12_192_000),
+    ] {
+        let id = all.relate(
+            list,
+            ns::rel::OFFICE_DOCUMENT,
+            &format!("{dir}/ppt/theme/themeManager.xml"),
+        );
+        entries += &format!(
+            "<t:themeVariant name=\"x\" vid=\"{{{vid}}}\" cx=\"{cx}\" cy=\"6858000\" r:id=\"{id}\"/>"
+        );
+    }
+    let xml = format!(
+        "<t:themeVariantManager xmlns:t=\"http://schemas.microsoft.com/office/thememl/2012/main\" xmlns:r=\"{}\"><t:themeVariantLst>{entries}</t:themeVariantLst></t:themeVariantManager>",
+        ns::R
+    );
+    all.put_xml(
+        list,
+        "application/vnd.ms-office.themeVariantManager+xml",
+        xml,
+    )
+    .unwrap();
+    all.rels_mut("/").retain(|_| false);
+    all.relate("/", ns::rel::OFFICE_DOCUMENT, "/ppt/theme/themeManager.xml");
+    all.relate(
+        "/",
+        "http://schemas.microsoft.com/office/2011/relationships/themeVariants",
+        list,
+    );
+    all.write().unwrap()
+}
+
+#[test]
+fn a_variant_of_a_design_is_chosen_by_number_and_size() {
+    let file = design_with_variants();
+    let run = |file: &[u8], more: Value| {
+        let mut doc = json!({"kheru": 1, "template": "d.thmx", "slides": [{"title": "It works"}]});
+        for (k, v) in more.as_object().unwrap() {
+            doc[k] = v.clone();
+        }
+        let mut assets = kheru::Assets::new();
+        assets.insert("d.thmx".into(), file.to_vec());
+        kheru::render(
+            doc.to_string().as_bytes(),
+            &assets,
+            &kheru::Limits::default(),
+        )
+    };
+    for (more, accent, wide, warnings) in [
+        (json!({}), "7A1101", "12192000", 0),
+        (json!({"variant": 1}), "7A1101", "12192000", 0),
+        (json!({"variant": 2}), "7A2202", "12192000", 0),
+        (json!({"variant": 2, "size": "4:3"}), "7A2202", "9144000", 0),
+        (json!({"variant": 3}), "7A3303", "12192000", 0),
+        // There is none of that size: told, and the usual one taken.
+        (
+            json!({"variant": 3, "size": "4:3"}),
+            "7A3303",
+            "12192000",
+            1,
+        ),
+    ] {
+        let out = run(&file, more.clone()).unwrap_or_else(|f| panic!("{more}: {f}"));
+        assert_eq!(out.warnings.len(), warnings, "{more}: {:?}", out.warnings);
+        let pkg = common::sound(&out.pptx);
+        let all: String = pkg
+            .parts()
+            .filter(|(n, _)| n.ends_with(".xml"))
+            .map(|(_, p)| String::from_utf8_lossy(&p.data).into_owned())
+            .collect();
+        assert!(
+            all.contains(accent) && all.contains(&format!("cx=\"{wide}\"")),
+            "{more}"
+        );
+        // The others are left behind.
+        for other in ["7A1101", "7A2202", "7A3303"] {
+            assert!(other == accent || !all.contains(other), "{more}: {other}");
+        }
+    }
+    for number in [0, 4] {
+        let p = run(&file, json!({"variant": number})).unwrap_err().problems;
+        assert!(p.len() == 1 && p[0].path == "/variant", "{p:?}");
+        assert!(p[0].hint.as_ref().unwrap().contains("1 to 3"), "{p:?}");
+    }
+    let plain = kheru::render(
+        br#"{"kheru": 1, "slides": [{"title": "x"}]}"#,
+        &kheru::Assets::new(),
+        &kheru::Limits::default(),
+    )
+    .unwrap()
+    .pptx;
+    let p = run(&plain, json!({"variant": 1})).unwrap_err().problems;
+    assert!(p[0].message.contains("no variants"), "{p:?}");
 }

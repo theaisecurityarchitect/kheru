@@ -484,7 +484,7 @@ fn a_diagram_in_a_file_is_changed_by_its_source() {
         (
             kept[0].slide,
             kept[0].name.as_str(),
-            kept[0].source.as_str()
+            kept[0].source.as_deref().unwrap()
         ),
         (1, "Flow", ORDER)
     );
@@ -523,7 +523,10 @@ fn a_diagram_in_a_file_is_changed_by_its_source() {
     )
     .unwrap();
     assert_eq!(
-        kheru::diagrams(&out.pptx, &Limits::default()).unwrap()[0].source,
+        kheru::diagrams(&out.pptx, &Limits::default()).unwrap()[0]
+            .source
+            .clone()
+            .unwrap(),
         "flowchart TB\n A{{Prepare}} --> B[Go]"
     );
 }

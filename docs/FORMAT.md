@@ -39,6 +39,7 @@ documents, are spelled the same: `type`, `text`, `content`, `items`, `size`,
 | `transition` | How every slide appears that does not say it for itself, see [Movement](#movement). |
 | `icons` | Icons of your own by name, see [Icons](#icons). |
 | `template` | A .pptx, .potx or .thmx whose design is used, see [Templates](#templates). |
+| `variant` | The number of the variant, where the template is a design (.thmx). |
 | `master` | Which slide master of the template slides use that name none. |
 | `edit`, `changes` | A .pptx that is changed, see [Changing a file](#changing-a-file). |
 
@@ -1301,11 +1302,15 @@ placeholders that stand in the file itself, see `fill` under
 ]}
 ```
 
-`template` names a .pptx, .potx or .thmx (a design saved by itself; its variants are not used) among the files handed over. Its master,
+`template` names a .pptx, .potx or .thmx (a design saved by itself) among the files handed over. Its master,
 layouts, colours and fonts are kept as they are; its slides are replaced.
 Kheru picks the layout of the template that fits each slide, by the kind
 PowerPoint stores for it, its name and its placeholders; `layout_name`
 picks one by name. `theme` and `size` have no effect and are reported.
+
+A design (.thmx) may hold variants, such as a dark one, in the order
+PowerPoint shows them: `"variant": 2` takes the second. Most hold each for
+wide slides and for `"size": "4:3"`, which then has an effect.
 
 A template may have several slide masters. Slides use the first one, or the
 one `master` at the top of the document names; `master` on a slide holds
@@ -1360,7 +1365,7 @@ changes use.
 | `texts` | New text for any shape, by the name PowerPoint shows in its selection pane. A line end in a text starts a new line in the same paragraph. If several shapes have the name, all get the text, and that is reported. |
 | `pictures` | Another picture for a picture shape, by the name of the shape: a file name, or `{"src": ..., "alt": ...}` with a description for people who cannot see it. The description of the old picture does not stay. Place, size and frame of the shape stay; the picture is cut at the sides rather than distorted. |
 | `charts` | New data for charts, by the name of the shape, see [New data for charts and tables](#new-data-for-charts-and-tables). |
-| `diagrams` | Diagrams drawn anew, by the name of the shape, see [New diagrams](#new-diagrams). |
+| `diagrams` | Diagrams drawn anew, by the name of the shape, see [New diagrams](#new-diagrams), and other boxes for SmartArt graphics, see [there](#boxes-of-smartart-graphics). |
 | `tables` | New rows, columns and texts for tables, by the name of the shape, see the same place. |
 | `copy` | `true` leaves the slide as it is and makes a copy; everything else the change says is done to the copy. See [Copies of a slide](#copies-of-a-slide). |
 | `with` | Values by name that `fill` finds in this slide besides the data, see the same place. |
@@ -1465,7 +1470,8 @@ footer are, the number of rows has to as well.
 
 A diagram Kheru drew keeps its source in the file, also when PowerPoint saves
 it. `kheru diagrams file.pptx` prints the sources with the number of the slide
-and the name of the shape.
+and the name of the shape. SmartArt graphics have no source but
+[boxes](#boxes-of-smartart-graphics).
 
 - `replace` exchanges texts in the source, old to new and side by side; the
   diagram is then drawn anew. `source`, or just a text, is a whole new one.
@@ -1479,6 +1485,35 @@ and the name of the shape.
 - `alt` describes it, as for a new diagram.
 - Effects that move single parts of the old diagram have to be taken off
   first, with `still` in a change before.
+
+### Boxes of SmartArt graphics
+
+```json
+{"slide": 3,
+ "diagrams": {"Steps": {"tree": ["Plan", {"name": "Build", "children": ["Walls", "Roof"]}, "Open"],
+                        "alt": "Three steps from the plan to the opening"}}}
+```
+
+`tree` lists all boxes the graphic has afterwards, in their order: each a
+text, or an object with `name`, the boxes below it as `children`, and
+`assistant`, which an organisation chart sets beside the line. `kheru
+diagrams file.pptx` prints the boxes a file holds in the same form.
+
+- A box whose text was there before stays the same box: colours, pictures and
+  places somebody set on it stay, also if it stands elsewhere now. Others are
+  new and look as the kind of the graphic has them. Boxes that are not listed
+  go.
+- To give a box another text and keep all else, use `replace` of the change;
+  where the same change has `tree`, it names the box by its new text.
+- The kind of the graphic, its colours and its style stay. PowerPoint lays it
+  out anew when it opens the file. For other programs, and for `kheru view`,
+  the file holds a plain drawing of the boxes until PowerPoint saves it; it
+  need not look like what PowerPoint shows.
+- Kinds that show only so many boxes do not show more; a warning says so. New
+  boxes of a graphic with pictures have an empty place for theirs.
+- If the graphic appears box by box, a box that has an effect cannot be taken
+  away before `still` took the effects off.
+- A graphic takes up to 500 boxes, 30 deep.
 
 ### Copies of a slide
 

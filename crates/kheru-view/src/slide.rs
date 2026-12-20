@@ -2105,6 +2105,15 @@ impl<'d, 'a> Page<'d, 'a> {
         let Some(tree) = part.elements().find(|e| e.local() == "spTree") else {
             return false;
         };
+        let mut stands_in = false;
+        tree.walk(&mut |e| {
+            stands_in |= e.local() == "cNvPr" && e.attr("name") == Some("Kheru stand-in");
+        });
+        if stands_in {
+            self.look.note(
+                "a SmartArt graphic is drawn simply; PowerPoint lays it out anew when it opens the file",
+            );
+        }
         let inner = Space2 {
             m: space
                 .m

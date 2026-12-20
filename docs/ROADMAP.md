@@ -62,11 +62,11 @@ brackets say how far an open item is.
 
 ## 5. Templates and existing files
 - [x] Start from a given PPTX or POTX and use its layouts, colours and fonts
-      (checked by hand with three templates made by PowerPoint for Mac, as .pptx and .potx. A template may have several masters, each slide chooses; looked at in PowerPoint. The checks draw each layout that is used and know its pictures, gradients, bars, logos and words, and layouts that turn light and dark around; tried with all 52 designs (.thmx) PowerPoint for Mac brings, a deck of six slides each, and the findings looked at in the drawn slides. Content keeps clear of a title that is not at the top. Text in tables and charts is checked against what is behind it as well. Not yet: the variants of a design saved as .thmx)
+      (checked by hand with three templates made by PowerPoint for Mac, as .pptx and .potx. A template may have several masters, each slide chooses; looked at in PowerPoint. The checks draw each layout that is used and know its pictures, gradients, bars, logos and words, and layouts that turn light and dark around; tried with all 52 designs (.thmx) PowerPoint for Mac brings, a deck of six slides each, and the findings looked at in the drawn slides. Content keeps clear of a title that is not at the top. Text in tables and charts is checked against what is behind it as well. The variants of a design can be chosen)
 - [x] Fill placeholders, repeat slides over supplied data, within limits
       (`data`, `let`, `each`, `if`, components, formats by language, data from outside with `--data`; in a file that is changed, `fill` fills placeholders in the text of its slides. Looked at in PowerPoint with `examples/regions.json`. A slide of an existing file is repeated with `copy`, each with its own charts and notes)
 - [x] Change an existing PPTX by JSON instructions and leave everything else in it untouched
-      (text, pictures, notes, the data of charts, rows and columns of tables, hiding, removing, moving, copying and adding slides; checked by hand with files saved by PowerPoint for Mac. The transition of its slides can be changed their effects taken off and new ones given to what is on them, which PowerPoint read and wrote back as meant, and texts in diagrams replaced and filled. Not yet: boxes of diagrams added or taken away)
+      (text, pictures, notes, the data of charts, rows and columns of tables, hiding, removing, moving, copying and adding slides; checked by hand with files saved by PowerPoint for Mac. The transition of its slides can be changed their effects taken off and new ones given to what is on them, which PowerPoint read and wrote back as meant, and texts in diagrams replaced and filled. Boxes of SmartArt graphics are added and taken away)
 - [x] Good own templates: pitch, report, project status, training, company introduction
       (`templates/`, each with example data, optional parts, and fixed words and language that the data can set; looked at in PowerPoint)
 
@@ -100,8 +100,10 @@ the reason.
       (groups take `x`, `y`, `width`, `height`, and text and lines grow with them. Where each preset has its points was measured in PowerPoint with eight sizes and places of the handles, `tools/connection-points.sh`; 24 of the points of round arrows, arcs, a gear and a few more follow no rule that was found, and lines to them are drawn without being attached, with a warning. `fill_rule` as in SVG, though PowerPoint only knows one of the two rules. All looked at in PowerPoint)
 - [x] Attached lines for class and entity relationship diagrams; a diagram in a file changed by its source
       (the ends PowerPoint does not have lie with the box and move with it, and boxes have a point where each line ends. Boxes were moved in PowerPoint by script, and lines and ends went along. The source is kept as a tag of the group, which PowerPoint wrote back unchanged; `kheru diagrams` prints it. Looked at in PowerPoint before and after)
-- [ ] Boxes of diagrams (SmartArt) added and taken away
-- [ ] The variants of a design saved as .thmx
+- [x] Boxes of diagrams (SmartArt) added and taken away
+      (`tree` lists the boxes as they are to be; looked at in PowerPoint with a list, a process, a tree and columns of layouts written for the test: new, gone and moved boxes, and a box coloured by hand that keeps its colour. Not tried with the layouts PowerPoint brings, which no file at hand holds)
+- [x] The variants of a design saved as .thmx
+      (`variant` by number, `size` for the one for 4:3 slides; tried with all variants of the 52 designs PowerPoint for Mac brings, those of four looked at in PowerPoint)
 - [ ] Whether a chart proves its title
 - [x] Slides as pictures: 3-D
       (edges, depth, all 43 views, perspective, materials and lights, worked out from balls and blocks PowerPoint drew, and laid beside its slides)
