@@ -360,9 +360,13 @@ fn readings(text: &str) -> Vec<(f64, f64)> {
     out
 }
 
+/// A percentage as written, what it may mean as value and leeway, and
+/// whether it is meant to the point.
+type Percentage = (String, Vec<(f64, f64)>, bool);
+
 /// The percentages of a title: as written, what they may mean, and whether
 /// they are meant to the point.
-fn percentages(title: &str) -> Vec<(String, Vec<(f64, f64)>, bool)> {
+fn percentages(title: &str) -> Vec<Percentage> {
     let list = words(title);
     let mut out = Vec::new();
     for (i, w) in list.iter().enumerate() {

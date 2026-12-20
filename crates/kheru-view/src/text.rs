@@ -1,16 +1,20 @@
 //! Text in a frame: breaks it into lines, places them and draws them.
 //!
-//! All text is drawn with one family of fonts, Liberation Sans, which is as
-//! wide as Arial. Others are stretched or condensed to about the width they
-//! have, so that lines end where they would.
+//! Text is set in the font it names, where a program has handed that over.
+//! Otherwise it is drawn with Liberation Sans, which is as wide as Arial,
+//! stretched or condensed to about the width the font has, so that lines end
+//! where they would.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
-use iteru::font::{ASCENT, DESCENT, Fonts, PathSink, SLANT};
+use iteru::font::{ASCENT, DESCENT, Fonts, PathSink, SLANT, turns};
+use unicode_bidi::{Level, ParagraphBidiInfo};
 
 use zeno::{Cap, Join};
 
 use crate::canvas::{Canvas, Matrix, Outline, Paint, Pen, Rgba, Step};
+use crate::fonts::{self, Family};
 use crate::math::Formula;
 use crate::pixels::Pixels;
 
@@ -47,8 +51,10 @@ pub struct Span {
 }
 
 /// What is known of a typeface.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone)]
 pub struct Face {
+    /// The font itself, if there is one.
+    own: Option<Rc<Family>>,
     /// How wide it is, compared with Arial.
     pub wide: f64,
     /// All characters as wide as this, in em.
@@ -59,11 +65,18 @@ pub struct Face {
     pub ascent: f64,
 }
 
+impl std::fmt::Debug for Face {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Face({}, {})", self.wide, self.own.is_some())
+    }
+}
+
 impl Face {
     pub const ARIAL: Self = Self::new(1.0, None, 1.2, 0.95);
 
     const fn new(wide: f64, mono: Option<f64>, line: f64, ascent: f64) -> Self {
         Self {
+            own: None,
             wide,
             mono,
             line,
@@ -71,10 +84,32 @@ impl Face {
         }
     }
 
-    /// What is known of a typeface by its name.
+    /// The typeface of a name, with the font itself if there is one.
     pub fn of(name: &str) -> Self {
+        let known = Self::known(name);
+        let Some(own) = fonts::family(name) else {
+            return known.unwrap_or(Self::ARIAL);
+        };
+        let (line, ascent) = known.map_or((own.line, own.ascent), |k| (k.line, k.ascent));
+        Self {
+            own: Some(own),
+            ..Self::new(1.0, None, line, ascent)
+        }
+    }
+
+    /// The fonts to set text with and whether the letters are to be slanted.
+    fn set(&self, italic: bool) -> (Arc<Fonts>, bool) {
+        self.own
+            .as_ref()
+            .and_then(|f| f.set(italic))
+            .map_or_else(|| (fonts::plain(), italic), |(f, s)| (Arc::clone(f), s))
+    }
+
+    /// What is known of a typeface by its name.
+    fn known(name: &str) -> Option<Self> {
         let mono = |line, ascent| Self::new(1.0, Some(0.6), line, ascent);
-        match name.trim().to_ascii_lowercase().as_str() {
+        Some(match name.trim().to_ascii_lowercase().as_str() {
+            "arial" | "helvetica" | "liberation sans" | "arimo" => Self::ARIAL,
             "calibri" | "carlito" | "calibri light" => Self::new(0.90, None, 1.22, 0.952),
             "aptos" | "aptos display" => Self::new(0.98, None, 1.28, 0.97),
             "segoe ui" | "segoe ui light" | "segoe ui semibold" => {
@@ -96,8 +131,8 @@ impl Face {
             "consolas" => Self::new(1.0, Some(0.55), 1.2, 0.94),
             "courier new" | "courier" | "cousine" | "liberation mono" => mono(1.2, 0.9),
             "menlo" | "monaco" => mono(1.2, 0.95),
-            _ => Self::ARIAL,
-        }
+            _ => return None,
+        })
     }
 }
 
@@ -123,6 +158,8 @@ pub struct Para {
     pub spans: Vec<Span>,
     pub bullet: Option<Span>,
     pub align: Align,
+    /// Whether it is read from right to left.
+    pub rtl: bool,
     pub margin: f64,
     pub right: f64,
     pub indent: f64,
@@ -174,6 +211,9 @@ pub struct Laid {
     pub cut: bool,
 }
 
+/// Says that what follows is read from right to left.
+const RIGHT_TO_LEFT: char = '\u{200F}';
+
 fn is_wide(c: char) -> bool {
     matches!(c as u32, 0x1100..=0x115F | 0x2E80..=0xA4CF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF
         | 0xFE30..=0xFE4F | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6 | 0x1F300..=0x1FAFF | 0x20000..=0x3FFFD)
@@ -192,14 +232,15 @@ fn width_of(span: &Span, text: &str) -> f64 {
         return PICTURE * span.size * p.width as f64 / p.height.max(1) as f64;
     }
     let count = text.chars().filter(|c| !is_silent(*c)).count() as f64;
+    let (fonts, _) = span.face.set(span.italic);
     let natural = if let Some(w) = span.face.mono {
         count * w * span.size
-    } else if text.chars().any(|c| !Fonts::get().has(c)) {
+    } else if text.chars().any(|c| !fonts.has(c) && !is_silent(c)) {
         // Characters the font lacks take the room of a box.
         let mut w = 0.0;
         let mut known = String::new();
         for c in text.chars() {
-            if Fonts::get().has(c) {
+            if fonts.has(c) {
                 known.push(c);
             } else if is_wide(c) {
                 w += span.size;
@@ -207,9 +248,10 @@ fn width_of(span: &Span, text: &str) -> f64 {
                 w += span.size * 0.6;
             }
         }
-        w + Fonts::get().width(&known, span.size, span.bold) * span.face.wide
+        w + fonts.width(&known, span.size, span.bold) * span.face.wide
     } else {
-        Fonts::get().width(text, span.size, span.bold) * span.face.wide
+        let clean: String = text.chars().filter(|c| !is_silent(*c)).collect();
+        fonts.width(&clean, span.size, span.bold) * span.face.wide
     };
     natural + count * span.tracking
 }
@@ -523,12 +565,12 @@ impl PathSink for Glyph<'_> {
 /// The outline of text set in one line from a point on its baseline.
 /// Returns whether every character was there.
 pub fn outline(span: &Span, text: &str, x: f64, y: f64, extra: f64) -> (Outline, bool) {
-    let fonts = Fonts::get();
+    let (fonts, slanted) = span.face.set(span.italic);
     let mut out = Outline::default();
     let mut whole = true;
-    let per = span.size / fonts.units_per_em(span.bold);
-    let slant = if span.italic { SLANT } else { 0.0 };
-    let mut draw = |glyph: u32, x: f64, y: f64, wide: f64| {
+    let slant = if slanted { SLANT } else { 0.0 };
+    let mut draw = |font: usize, glyph: u32, x: f64, y: f64, wide: f64| {
+        let per = span.size / fonts.units_of(font);
         let mut sink = Glyph {
             out: &mut out,
             x,
@@ -537,18 +579,30 @@ pub fn outline(span: &Span, text: &str, x: f64, y: f64, extra: f64) -> (Outline,
             up: per,
             slant,
         };
-        fonts.outline(glyph, span.bold, &mut sink);
+        fonts.outline_of(font, glyph, &mut sink);
     };
     let plain = span.face.mono.is_none()
         && span.tracking == 0.0
-        && extra == 0.0
+        && (extra == 0.0 || !text.contains(' '))
         && text.chars().all(|c| fonts.has(c) || is_silent(c));
     if plain {
-        let clean: String = text.chars().filter(|c| !is_silent(*c)).collect();
+        // The sign for text from right to left says which way brackets
+        // turn that stand by themselves.
+        let back = text.starts_with(RIGHT_TO_LEFT).then_some(RIGHT_TO_LEFT);
+        let clean: String = back
+            .into_iter()
+            .chain(text.chars().filter(|c| !is_silent(*c)))
+            .collect();
         let (placed, _) = fonts.place(&clean, span.size, span.bold);
         for g in placed {
             if let Some(glyph) = g.glyph {
-                draw(glyph, x + g.x * span.face.wide, y - g.y, span.face.wide);
+                draw(
+                    g.font,
+                    glyph,
+                    x + g.x * span.face.wide,
+                    y - g.y,
+                    span.face.wide,
+                );
             }
         }
         return (out, true);
@@ -573,7 +627,7 @@ pub fn outline(span: &Span, text: &str, x: f64, y: f64, extra: f64) -> (Outline,
             };
             for g in placed {
                 if let Some(glyph) = g.glyph {
-                    draw(glyph, pen + shift + g.x * by, y - g.y, by);
+                    draw(g.font, glyph, pen + shift + g.x * by, y - g.y, by);
                 }
             }
         } else if !c.is_whitespace() {
@@ -699,6 +753,122 @@ pub fn width(span: &Span, text: &str) -> f64 {
     width_of(span, text)
 }
 
+/// A part of a line that is drawn in one go.
+struct Stretch {
+    span: usize,
+    text: String,
+}
+
+impl Row {
+    /// Draws a line some of which is read from right to left. `at` is where
+    /// it begins: its left end, or its right end in a paragraph that is read
+    /// from there.
+    fn both_ways(
+        &self,
+        canvas: &mut Canvas,
+        m: &Matrix,
+        para: &Para,
+        at: (f64, f64),
+        extra: f64,
+    ) -> bool {
+        let (edge, base) = at;
+        let mut whole = true;
+        // How far from the beginning something stands that is so wide.
+        let left_of = |from: f64, wide: f64| {
+            if para.rtl {
+                edge - from - wide
+            } else {
+                edge + from
+            }
+        };
+        if let (Some(b), Some(from)) = (&para.bullet, self.bullet) {
+            let x = left_of(from, width_of(b, &b.text));
+            whole &= draw_span(canvas, m, b, &b.text, (x, base), 0.0);
+        }
+        // Tabs part a line; every part turns by itself.
+        let mut pushed = 0.0;
+        let mut k = 0;
+        while k < self.pieces.len() {
+            let first = k;
+            let mut end = self.pieces[k].x;
+            while let Some(p) = self.pieces.get(k).filter(|p| (p.x - end).abs() < 0.01) {
+                end = p.x + p.width;
+                k += 1;
+            }
+            let last = k == self.pieces.len();
+            let parts = in_sight(&self.pieces[first..k], para.rtl, last, extra > 0.0);
+            let wides: Vec<f64> = parts
+                .iter()
+                .map(|p| {
+                    width_of(&para.spans[p.span], &p.text)
+                        + extra * p.text.matches(' ').count() as f64
+                })
+                .collect();
+            let all: f64 = wides.iter().sum();
+            let mut x = left_of(self.pieces[first].x + pushed, all);
+            for (p, wide) in parts.iter().zip(wides) {
+                let span = &para.spans[p.span];
+                whole &= draw_span(canvas, m, span, &p.text, (x, base), extra);
+                x += wide;
+            }
+            pushed += all - (end - self.pieces[first].x);
+            pushed = if extra > 0.0 { pushed } else { 0.0 };
+        }
+        whole
+    }
+}
+
+/// Puts the words of a line in the order in which they are seen, from left
+/// to right. `apart` keeps the words of text from right to left apart, which
+/// spaces that grow ask for.
+fn in_sight(pieces: &[Piece], rtl: bool, last: bool, apart: bool) -> Vec<Stretch> {
+    let mut line = String::new();
+    // Where the text of each span ends.
+    let mut ends: Vec<(usize, usize)> = Vec::new();
+    for p in pieces {
+        line.push_str(&p.text);
+        match ends.last_mut() {
+            Some((span, end)) if *span == p.span => *end = line.len(),
+            _ => ends.push((p.span, line.len())),
+        }
+    }
+    if last {
+        line.truncate(line.trim_end_matches(' ').len());
+    }
+    let base = if rtl { Level::rtl() } else { Level::ltr() };
+    let info = ParagraphBidiInfo::new(&line, Some(base));
+    let (levels, runs) = info.visual_runs(0..line.len());
+    let mut out = Vec::new();
+    for run in runs {
+        let back = levels.get(run.start).is_some_and(|l| l.is_rtl());
+        let from = out.len();
+        let mut at = run.start;
+        while at < run.end {
+            let k = ends.partition_point(|(_, e)| *e <= at);
+            let Some((span, end)) = ends.get(k).copied() else {
+                break;
+            };
+            let mut stop = end.min(run.end);
+            if back && apart {
+                // A word, or the spaces between two.
+                let rest = &line[at..stop];
+                let space = rest.starts_with(' ');
+                stop = rest.find(|c| (c == ' ') != space).map_or(stop, |i| at + i);
+            }
+            let mut text = line[at..stop].to_owned();
+            if back && !text.trim().is_empty() {
+                text.insert(0, RIGHT_TO_LEFT);
+            }
+            out.push(Stretch { span, text });
+            at = stop;
+        }
+        if back {
+            out[from..].reverse();
+        }
+    }
+    out
+}
+
 impl Laid {
     /// Draws the lines into a frame, from one column to the next. Returns
     /// whether every character was there.
@@ -774,10 +944,23 @@ impl Laid {
                 Align::Left => (0.0, 0.0),
                 Align::Center => (free / 2.0, 0.0),
                 Align::Right => (free, 0.0),
-                Align::Justify if row.last || spaces == 0 || free < 0.0 => (0.0, 0.0),
+                Align::Justify if row.last || spaces == 0 || free < 0.0 => {
+                    (if para.rtl { free } else { 0.0 }, 0.0)
+                }
                 Align::Justify => (0.0, free / spaces as f64),
             };
             let base = y + row.base;
+            if para.rtl || row.pieces.iter().any(|p| turns(&p.text)) {
+                let edge = if para.rtl {
+                    // The margin of such a paragraph is at its right.
+                    x + para.right + shift + row.wide + if extra > 0.0 { free } else { 0.0 }
+                } else {
+                    x + para.margin + shift
+                };
+                whole &= row.both_ways(canvas, m, para, (edge, base), extra);
+                y += row.height;
+                continue;
+            }
             let origin = x + para.margin + shift;
             if let (Some(b), Some(at)) = (&para.bullet, row.bullet) {
                 whole &= draw_span(canvas, m, b, &b.text, (origin + at, base), 0.0);
@@ -846,6 +1029,7 @@ pub(crate) mod tests {
             spans,
             bullet: None,
             align: Align::Left,
+            rtl: false,
             margin: 0.0,
             right: 0.0,
             indent: 0.0,
@@ -930,6 +1114,56 @@ pub(crate) mod tests {
             .filter(|p| p[1] < 100)
             .count();
         assert!((100..500).contains(&red), "{red}");
+    }
+
+    #[test]
+    fn text_from_right_to_left_is_seen_in_its_order() {
+        let piece = |span: usize, text: &str| Piece {
+            span,
+            text: text.into(),
+            x: 0.0,
+            width: 0.0,
+        };
+        let seen = |pieces: &[Piece], rtl: bool, apart: bool| -> Vec<String> {
+            in_sight(pieces, rtl, true, apart)
+                .into_iter()
+                .map(|s| s.text.replace(RIGHT_TO_LEFT, ""))
+                .collect()
+        };
+        let mixed = [
+            piece(0, "אב "),
+            piece(0, "12 "),
+            piece(1, "abc "),
+            piece(1, "גד "),
+        ];
+        assert_eq!(seen(&mixed, true, false), [" גד", "abc", " ", "12", "אב "]);
+        assert_eq!(
+            seen(&[piece(0, "אב גד הו")], true, true),
+            ["הו", " ", "גד", " ", "אב"]
+        );
+        assert_eq!(
+            seen(&[piece(0, "see אב now")], false, false),
+            ["see ", "אב", " now"]
+        );
+        // It is drawn at the right of its frame, and the bullet behind it.
+        let mut p = para(vec![span("אבג")]);
+        (p.rtl, p.align, p.margin, p.indent) = (true, Align::Right, 20.0, -15.0);
+        p.bullet = Some(span("-"));
+        let p = [p];
+        let mut c = Canvas::new(200, 30);
+        let laid = lay(&p, Some(200.0), 1.0, 0.0);
+        laid.draw(
+            &mut c,
+            &Matrix::ONE,
+            &p,
+            (0.0, 0.0, 200.0, 30.0),
+            Anchor::Top,
+            (1, 0.0),
+            false,
+        );
+        let dark =
+            |a: usize, b: usize| (a..b).any(|x| (0..30).any(|y| c.data[(y * 200 + x) * 4] < 150));
+        assert!(dark(150, 180) && dark(185, 200) && !dark(0, 140) && !dark(181, 189));
     }
 
     #[test]

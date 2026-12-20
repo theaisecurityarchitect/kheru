@@ -108,7 +108,9 @@ the reason.
       (what can be worked out: direction, percentages, multiples, the largest and the smallest, in four languages, as advice. Not possible without understanding language: everything else a title can say)
 - [x] Slides as pictures: 3-D
       (edges, depth, all 43 views, perspective, materials and lights, worked out from balls and blocks PowerPoint drew, and laid beside its slides)
-- [ ] Slides as pictures: other fonts, joined Arabic, EMF and WMF, ink
+- [x] Slides as pictures: other fonts, joined Arabic
+      (the fonts of the computer or of a directory, ten families in normal, bold and italic, Arabic, Hebrew, Chinese, Japanese, Korean, Thai and Hindi compared with PowerPoint; `--fonts none` gives the same pictures on every computer)
+- [ ] Slides as pictures: EMF and WMF, ink
 - [ ] SVG: filters with noise, light and distortion, and the four ways of mixing whole colours
 - [ ] Looked at: animations in Keynote, formulas in other programs, the mark of a comment, subtitles while a film plays, a click on an element while presenting, a screen reader
 - [ ] Fuzzing that runs by itself

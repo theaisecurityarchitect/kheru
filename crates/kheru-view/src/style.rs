@@ -828,8 +828,24 @@ impl Look {
         match name {
             "+mj-lt" => &fonts.major.latin,
             "+mn-lt" => &fonts.minor.latin,
+            "+mj-ea" => &fonts.major.east_asian,
+            "+mn-ea" => &fonts.minor.east_asian,
+            "+mj-cs" => &fonts.major.complex,
+            "+mn-cs" => &fonts.minor.complex,
             n => n,
         }
+    }
+
+    /// The typeface a theme names for a script, such as `Arab`.
+    pub fn script_face(&self, major: bool, script: &str) -> Option<&str> {
+        let set = if major { "majorFont" } else { "minorFont" };
+        self.root
+            .child(ns::A, "themeElements")?
+            .child(ns::A, "fontScheme")?
+            .child(ns::A, set)?
+            .elements()
+            .find(|e| e.local() == "font" && e.attr("script") == Some(script))?
+            .attr("typeface")
     }
 }
 

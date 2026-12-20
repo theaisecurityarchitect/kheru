@@ -12,6 +12,7 @@ mod canvas;
 mod chart;
 mod custom;
 mod figures;
+mod fonts;
 mod jpeg;
 mod math;
 mod number;
@@ -29,6 +30,7 @@ use std::time::Duration;
 use kheru_ooxml::Package;
 
 pub use behind::{Behind, Layouts, Mark, MarkKind};
+pub use fonts::{FontBook, FontNeeds, font_names, font_needs};
 pub use jpeg::upright;
 
 /// The colours of a part of a picture.

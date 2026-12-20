@@ -1583,16 +1583,22 @@ was read, and it is never encrypted, also if the presentation is.
 | `--slides 1,3-5` | draws only these slides |
 | `--width 1280` | the width of a slide in pixels (16 to 8000, 1600 if not given) |
 | `--sheet 4` | puts all slides on one picture, this many in a row |
+| `--fonts <dir>` | takes the fonts of this directory instead of those of the computer; `--fonts none` takes none, see below |
 | `--password-file <file>` | opens a file that is encrypted |
 
 The pictures are drawn from the finished file, so they show what is in it,
 and come close to PowerPoint: the examples were compared with it slide by
 slide. They are for looking a deck over, not a replacement for PowerPoint:
 
-- All text is set in Liberation Sans, which is as wide as Arial. Other
-  fonts are shown in it, stretched to about their width, so lines mostly
-  end where they would. Characters it lacks, such as Chinese or emoji, are
-  boxes; Arabic is not joined.
+- Text is set in the fonts the file names if this computer has them; on a
+  Mac also in those PowerPoint brings along. A note tells which one is
+  missing. Text in it is set in Liberation Sans, which is part of Kheru and
+  as wide as Arial, stretched to about the width of the missing font, so
+  that lines mostly end where they would. Characters a font lacks, such as
+  Chinese ones, are taken from other fonts; if none has them, they are boxes.
+- Arabic is joined, and text from right to left stands in its order.
+- Pictures can therefore differ between computers. `--fonts none` sets all
+  text in Liberation Sans and gives the same ones everywhere.
 - A slide is shown as it is when every effect has played, without movement.
 - EMF and WMF are grey boxes; so is what
   an object of another program shows. Reflections that are turned or lean,
@@ -1604,7 +1610,10 @@ Where something is not drawn as it would be, a line says so: `note: slide
 3: ink is not drawn`. Such a note is no warning: `--strict` does
 not count it.
 
-A program that uses Kheru as a library calls the crate `kheru-view`.
+A program that uses Kheru as a library calls the crate `kheru-view`. The
+crate reads no files by itself: `font_needs` says which fonts a presentation
+asks for, and a `FontBook` made of their bytes is used for all that is drawn
+within its `with`.
 
 ### In LibreOffice
 

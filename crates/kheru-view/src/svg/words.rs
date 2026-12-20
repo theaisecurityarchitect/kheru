@@ -92,7 +92,7 @@ fn span(style: &Style) -> Span {
         highlight: None,
         raise: 0.0,
         tracking: style.tracking,
-        face: style.face,
+        face: style.face.clone(),
         edge: None,
         formula: None,
         picture: None,

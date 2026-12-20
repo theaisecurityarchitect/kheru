@@ -1,6 +1,8 @@
 //! The command line: `kheru render`, `kheru check`, `kheru expand`,
 //! `kheru view`, `kheru schema`, `kheru example`.
 
+mod fontbook;
+
 use std::cell::RefCell;
 use std::fs;
 use std::io::{Read, Write};
@@ -14,8 +16,8 @@ Kheru writes PowerPoint presentations from JSON.
 
 Usage:
   kheru render <in.json> -o <out.pptx> [--data <data.json>] [--assets <dir>] [--password-file <file>] [--strict]
-  kheru render <in.json> -o <out.png> [--slides 1,3-5] [--width <pixels>] [--sheet <columns>] [and the options above]
-  kheru view   <in.pptx> -o <out.png> [--slides 1,3-5] [--width <pixels>] [--sheet <columns>] [--password-file <file>]
+  kheru render <in.json> -o <out.png> [--slides 1,3-5] [--width <pixels>] [--sheet <columns>] [--fonts <dir>|none] [and the options above]
+  kheru view   <in.pptx> -o <out.png> [--slides 1,3-5] [--width <pixels>] [--sheet <columns>] [--fonts <dir>|none] [--password-file <file>]
   kheru diagrams <in.pptx> [--password-file <file>]
   kheru check  <in.json> [--data <data.json>] [--assets <dir>] [--password-file <file>] [--strict]
   kheru expand <in.json> [--data <data.json>]
@@ -46,7 +48,9 @@ With an output that ends in .png, render draws the slides as pictures; view
 does the same with a presentation that is there already. Several slides
 become out-1.png, out-2.png and so on; --sheet puts them on one picture.
 --width is the width of a slide, 1600 pixels if it is not given and 640 on a
-sheet. What does not look as in PowerPoint is told as a note, which is no
+sheet. Text is set in the fonts of this computer, with --fonts in those of a
+directory; --fonts none uses Liberation Sans alone, so that the pictures are
+the same on every computer. What does not look as in PowerPoint is told as a note, which is no
 warning. Pictures are never encrypted. Problems are printed one per line as
 \"/path/in/json: what is wrong (how to fix it)\". Lines that begin with
 \"advice\" say what would make the slides better; they are no warnings.
@@ -85,6 +89,7 @@ struct Args {
     slides: Vec<usize>,
     width: Option<usize>,
     sheet: Option<usize>,
+    fonts: Option<fontbook::Source>,
 }
 
 fn args() -> Result<Args, String> {
@@ -109,6 +114,7 @@ fn args() -> Result<Args, String> {
         slides: Vec::new(),
         width: None,
         sheet: None,
+        fonts: None,
     };
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -125,6 +131,10 @@ fn args() -> Result<Args, String> {
             "--width" => {
                 let n = it.next().ok_or("--width needs a number of pixels")?;
                 out.width = Some(n.parse().map_err(|_| "--width needs a number of pixels")?);
+            }
+            "--fonts" => {
+                let text = it.next().ok_or("--fonts needs a directory or \"none\"")?;
+                out.fonts = Some(fontbook::Source::of(&text));
             }
             "--sheet" => {
                 let n = it.next().ok_or("--sheet needs a number of columns")?;
@@ -228,9 +238,21 @@ fn draw(pptx: &[u8], output: &Path, args: &Pictures, used: &[PathBuf]) -> Result
             eprintln!("note: slide {}: {}", picture.number, one_line(note));
         }
     };
+    let needs = match args.fonts {
+        fontbook::Source::None => kheru_view::FontNeeds::default(),
+        _ => kheru_view::font_needs(pptx, &limits)?,
+    };
+    let fonts = fontbook::gather(&args.fonts, &needs)?;
+    let draw_each = |each: &mut dyn FnMut(kheru_view::Picture) -> Result<(), String>| {
+        let work = || kheru_view::draw_each(pptx, &options, &limits, each);
+        match &fonts {
+            Some(book) => book.with(work),
+            None => work(),
+        }
+    };
     if let Some(columns) = args.sheet {
         let mut sheet = kheru_view::Sheet::new(count, columns);
-        kheru_view::draw_each(pptx, &options, &limits, |picture| {
+        draw_each(&mut |picture| {
             tell(&picture);
             sheet.add(&picture)
         })?;
@@ -239,7 +261,7 @@ fn draw(pptx: &[u8], output: &Path, args: &Pictures, used: &[PathBuf]) -> Result
         eprintln!("{}: {count} slides on one picture", output.display());
         return Ok(());
     }
-    kheru_view::draw_each(pptx, &options, &limits, |picture| {
+    draw_each(&mut |picture| {
         tell(&picture);
         write(&name(picture.number), &picture)
     })?;
@@ -262,6 +284,7 @@ struct Pictures {
     slides: Vec<usize>,
     width: Option<usize>,
     sheet: Option<usize>,
+    fonts: fontbook::Source,
 }
 
 /// Reads at most `max` bytes.
@@ -519,11 +542,12 @@ fn run() -> Result<bool, String> {
         slides: args.slides.clone(),
         width: args.width,
         sheet: args.sheet,
+        fonts: args.fonts.clone().unwrap_or_default(),
     };
     let draws = args.output.as_deref().is_some_and(is_picture);
     if !draws && (!args.slides.is_empty() || args.width.is_some() || args.sheet.is_some()) {
         return Err(
-            "--slides, --width and --sheet are for pictures: name an output that ends in .png"
+            "--slides, --width, --sheet and --fonts are for pictures: name an output that ends in .png"
                 .into(),
         );
     }

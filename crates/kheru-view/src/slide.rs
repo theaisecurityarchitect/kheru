@@ -13,6 +13,7 @@ use crate::Limits;
 use crate::behind::{Mark, MarkKind};
 use crate::canvas::{Canvas, Matrix, Outline, Paint, Rgba, Step};
 use crate::custom;
+use crate::fonts;
 use crate::math;
 use crate::pixels::Pixels;
 use crate::preset::{self, Part};
@@ -1718,6 +1719,7 @@ impl<'d, 'a> Page<'d, 'a> {
                     _ if all.iter().find_map(|l| yes(l, "rtl")) == Some(true) => Align::Right,
                     _ => Align::Left,
                 },
+                rtl: all.iter().find_map(|l| yes(l, "rtl")) == Some(true),
                 margin: lengths("marL"),
                 right: lengths("marR"),
                 indent: lengths("indent"),
@@ -1735,7 +1737,7 @@ impl<'d, 'a> Page<'d, 'a> {
                 } else {
                     first.size
                 },
-                face: first.face,
+                face: first.face.clone(),
                 spans,
             });
         }
@@ -1789,6 +1791,12 @@ impl<'d, 'a> Page<'d, 'a> {
             .or_else(|| styles.face.map(|f| self.look.typeface(f).to_owned()))
             .or_else(|| chars.far.iter().find_map(|e| face(e)))
             .unwrap_or_else(|| self.look.typeface("+mn-lt").to_owned());
+        if fonts::is_missing(&face) {
+            let name: String = face.chars().take(60).collect();
+            self.look.note(format!(
+                "the font \"{name}\" is not at hand; its text is set in another one"
+            ));
+        }
         let edge = near()
             .find_map(|e| e.child(ns::A, "ln"))
             .and_then(|l| self.look.line(&[l], None))
@@ -1894,6 +1902,7 @@ impl<'d, 'a> Page<'d, 'a> {
 
     /// Adds a run, with capitals as they are set.
     fn spans(&self, text: &str, own: Option<&Element>, chars: &Chars, out: &mut Vec<Span>) {
+        let start = out.len();
         let span = self.span("", own, chars);
         let text = text.replace(['\u{b}', '\r'], "\n");
         let caps = own
@@ -1926,6 +1935,77 @@ impl<'d, 'a> Page<'d, 'a> {
             }
             _ => out.push(Span { text, ..span }),
         }
+        // Arabic, Hebrew and the writing of East Asia have typefaces of
+        // their own.
+        if out[start..]
+            .iter()
+            .any(|s| s.text.chars().any(|c| script_of(c).is_some()))
+        {
+            for span in out.split_off(start) {
+                self.by_script(span, own, chars, out);
+            }
+        }
+    }
+
+    /// Parts text where its writing changes, each part with its typeface.
+    fn by_script(&self, span: Span, own: Option<&Element>, chars: &Chars, out: &mut Vec<Span>) {
+        let mut at = 0;
+        let mut script = None;
+        let mut push = |range: std::ops::Range<usize>, script: Option<(&'static str, bool)>| {
+            let text = &span.text[range];
+            if text.is_empty() {
+                return;
+            }
+            let face = script.and_then(|s| self.face_of_script(s, own, chars));
+            out.push(Span {
+                text: text.to_owned(),
+                face: face.unwrap_or_else(|| span.face.clone()),
+                ..span.clone()
+            });
+        };
+        for (i, c) in span.text.char_indices() {
+            // Spaces and signs belong to what is around them.
+            if !c.is_alphanumeric() && script_of(c).is_none() {
+                continue;
+            }
+            let new = script_of(c);
+            if new != script {
+                push(at..i, script);
+                (at, script) = (i, new);
+            }
+        }
+        push(at..span.text.len(), script);
+    }
+
+    /// The typeface for a script, if one is named.
+    fn face_of_script(
+        &self,
+        (script, complex): (&'static str, bool),
+        own: Option<&Element>,
+        chars: &Chars,
+    ) -> Option<Face> {
+        let tag = if complex { "cs" } else { "ea" };
+        let of = |e: &Element| Some(e.child(ns::A, tag)?.attr("typeface")?.to_owned());
+        let near = own.into_iter().chain(chars.near.iter().copied());
+        let name = near
+            .map(of)
+            .chain([chars
+                .styles
+                .face
+                .and_then(|f| f.strip_suffix("-lt"))
+                .map(|f| format!("{f}-{tag}"))])
+            .chain(chars.far.iter().copied().map(of))
+            .flatten()
+            .next()
+            .unwrap_or_else(|| format!("+mn-{tag}"));
+        let found = self.look.typeface(&name);
+        let found = if found.is_empty() {
+            self.look.script_face(name.starts_with("+mj"), script)?
+        } else {
+            found
+        };
+        // A face that is not at hand is no better than that of the rest.
+        fonts::family(found).map(|_| Face::of(found))
     }
 
     /// The mark in front of a paragraph.
@@ -1998,7 +2078,11 @@ impl<'d, 'a> Page<'d, 'a> {
             highlight: None,
             raise: 0.0,
             tracking: 0.0,
-            face: if numbered { first.face } else { Face::ARIAL },
+            face: if numbered {
+                first.face.clone()
+            } else {
+                Face::ARIAL
+            },
             edge: first.edge.filter(|_| numbered),
             formula: None,
             picture: None,
@@ -2959,6 +3043,32 @@ fn medium_2() -> Option<Element> {
         head("firstRow", &line("bottom", 38_100)),
     );
     kheru_ooxml::xml::parse(xml.as_bytes(), &Default::default()).ok()
+}
+
+/// The writing a character belongs to, as themes name it, if it has
+/// typefaces of its own, and whether it is one of the complex ones.
+fn script_of(c: char) -> Option<(&'static str, bool)> {
+    Some(match c {
+        '\u{590}'..='\u{5FF}' | '\u{FB1D}'..='\u{FB4F}' => ("Hebr", true),
+        '\u{600}'..='\u{6FF}'
+        | '\u{750}'..='\u{77F}'
+        | '\u{8A0}'..='\u{8FF}'
+        | '\u{FB50}'..='\u{FDFF}'
+        | '\u{FE70}'..='\u{FEFE}' => ("Arab", true),
+        '\u{900}'..='\u{97F}' => ("Deva", true),
+        '\u{980}'..='\u{9FF}' => ("Beng", true),
+        '\u{E00}'..='\u{E7F}' => ("Thai", true),
+        '\u{1100}'..='\u{11FF}' | '\u{3130}'..='\u{318F}' | '\u{AC00}'..='\u{D7AF}' => {
+            ("Hang", false)
+        }
+        '\u{3040}'..='\u{30FF}' => ("Jpan", false),
+        '\u{2E80}'..='\u{303F}'
+        | '\u{3400}'..='\u{9FFF}'
+        | '\u{F900}'..='\u{FAFF}'
+        | '\u{FF00}'..='\u{FFEF}'
+        | '\u{20000}'..='\u{3FFFF}' => ("Hans", false),
+        _ => return None,
+    })
 }
 
 #[cfg(test)]

@@ -415,6 +415,7 @@ dependencies = [
  "iteru",
  "kheru-ooxml",
  "png",
+ "unicode-bidi",
  "zeno",
  "zune-jpeg",
 ]

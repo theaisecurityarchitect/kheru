@@ -12,6 +12,8 @@ publish.workspace = true
 kheru-ooxml = { path = "../kheru-ooxml", version = "0.0.1" }
 # Its fonts (Liberation Sans) and their outlines: our own, in pure Rust.
 iteru = { path = "../../../iteru/crates/iteru", version = "0.0.1" }
+# The order in which text from right to left is seen; Iteru brings it along.
+unicode-bidi = { version = "0.3.18", default-features = false, features = ["hardcoded-data", "std"] }
 # Covers of outlines, as Iteru draws them.
 zeno = "0.3"
 # Reading and writing pictures, as in Medu; all in pure Rust.
