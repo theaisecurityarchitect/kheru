@@ -10,18 +10,20 @@ cargo deny check
 What reads foreign data has targets for a fuzzer that follows which code a
 run reaches: `deck` (the JSON), `change` (changes to a presentation), `part`
 (a presentation with one part made up), `twisted` (one that is well-formed
-and wrong), `archive`, `svg`, `picture` and
-`clip` (sounds, films, subtitles). They need
+and wrong), `archive`, `svg`, `picture`,
+`metafile` (EMF, WMF, ink) and `clip` (sounds, films, subtitles). They need
 [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) and a nightly compiler:
 
 ```sh
 cargo build
 python3 -I fuzz/begin.py    # something to begin with, from the examples
 cargo +nightly fuzz run part -- -max_total_time=600 -max_len=65536 -timeout=25 -rss_limit_mb=3000
+sh fuzz/all.sh 60           # every target for 60 seconds
 cargo deny --manifest-path fuzz/Cargo.toml check
 ```
 
-What it finds gets a test in the crate it concerns. The code in `fuzz/`
+`.github/workflows/fuzz.yml` does the same on its own once a week. What a run
+finds gets a test in the crate it concerns. The code in `fuzz/`
 stands apart from the workspace: libFuzzer, which is C++ under the licence
 NCSA, is part of no library and no program of Kheru.
 

@@ -1,0 +1,69 @@
+# Lints and tests Kheru. Three private sister projects, of which Kheru uses a
+# crate each, are fetched into the folders beside it, with keys that can only
+# read that one repository.
+name: Test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: kheru
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      DENY: "0.22.3"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: kheru
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: theaisecurityarchitect/iteru
+          path: iteru
+          ssh-key: ${{ secrets.ITERU_DEPLOY_KEY }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: theaisecurityarchitect/heseb
+          path: heseb
+          ssh-key: ${{ secrets.HESEB_DEPLOY_KEY }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: theaisecurityarchitect/medu
+          path: medu
+          ssh-key: ${{ secrets.MEDU_DEPLOY_KEY }}
+          persist-credentials: false
+      - name: Rust
+        run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy && rustup default 1.100.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/bin/cargo-deny
+          key: cargo-${{ env.DENY }}-${{ hashFiles('kheru/Cargo.lock') }}
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace --no-fail-fast
+      - run: python3 -I evals/check.py selftest
+      - run: command -v cargo-deny || cargo install --locked "cargo-deny@$DENY"
+      - run: cargo deny check
+      - run: cargo deny --manifest-path fuzz/Cargo.toml check

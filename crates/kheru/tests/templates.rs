@@ -685,7 +685,7 @@ fn pictures_of_a_template_show_their_changed_colours() {
     // Grey 100 is as bright as 0.392 of white.
     assert_eq!(behind.at(50.0, 50.0), Some([100, 0, 0]));
     let lighter = behind.at(150.0, 50.0).unwrap()[0];
-    assert!((214..=222).contains(&lighter), "{lighter}");
+    assert!((234..=236).contains(&lighter), "{lighter}");
     assert_eq!(behind.at(250.0, 50.0), Some([100; 3]));
     assert_eq!(behind.at(350.0, 50.0), Some([0; 3]));
     let ground = behind.at(800.0, 200.0);

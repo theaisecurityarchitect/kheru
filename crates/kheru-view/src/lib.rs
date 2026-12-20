@@ -25,7 +25,9 @@ mod slide;
 mod solid;
 mod style;
 mod svg;
+mod tables;
 mod text;
+mod warp;
 
 use std::time::Duration;
 

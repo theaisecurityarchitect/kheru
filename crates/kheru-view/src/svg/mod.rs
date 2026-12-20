@@ -848,6 +848,7 @@ impl<'a> Painter<'a, '_> {
             join: style.join,
             miter: style.miter,
             start: style.dash_at * unit,
+            bands: Vec::new(),
         };
         let [a, b, c, d, ..] = m.0;
         let even = (a * c + b * d).abs() < 1.0e-6 * m.size().powi(2)

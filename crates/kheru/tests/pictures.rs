@@ -377,30 +377,19 @@ fn what_hostile_files_ask_for_ends_in_time() {
 
 #[test]
 fn what_is_not_drawn_is_said() {
-    let body = r#"<p:txBody><a:bodyPr><a:prstTxWarp prst="textWave1"><a:avLst/></a:prstTxWarp></a:bodyPr><a:p><a:r><a:rPr><a:effectLst><a:glow rad="12700"><a:srgbClr val="FF0000"/></a:glow></a:effectLst></a:rPr><a:t>Hi</a:t></a:r></a:p></p:txBody>"#;
-    let (p, _) = with_shapes(&shape(10, 10, 300, 100, RECT, body));
-    for word in ["bent text", "effects of text"] {
+    let body = r#"<p:txBody><a:bodyPr><a:prstTxWarp prst="textUnheard"><a:avLst/></a:prstTxWarp></a:bodyPr><a:p><a:r><a:t>Hi</a:t></a:r></a:p></p:txBody>"#;
+    let odd = RECT.replace("\"rect\"", "\"unheard\"");
+    let (p, _) = with_shapes(&shape(10, 10, 300, 100, &odd, body));
+    for word in [
+        "text of an unknown form",
+        "\"unheard\" is drawn as a rectangle",
+    ] {
         assert!(
             p.notes.iter().any(|n| n.contains(word)),
             "{word}: {:?}",
             p.notes
         );
     }
-    let pie = r#"{"kheru": 1, "slides": [{"chart": {"kind": "column", "categories": ["a"], "series": [{"name": "A", "values": [1]}]}}]}"#;
-    let (p, _) = by_hand(pie, |pkg| {
-        let name = pkg
-            .names()
-            .find(|n| n.contains("/charts/chart"))
-            .unwrap()
-            .to_owned();
-        let xml = text(pkg, &name).replace("</c:plotArea>", "<c:dTable/></c:plotArea>");
-        pkg.get_mut(&name).unwrap().data = xml.into_bytes();
-    });
-    assert!(
-        p.notes.iter().any(|n| n.contains("table below a chart")),
-        "{:?}",
-        p.notes
-    );
 }
 
 /// Adds a part to the slide and gives the id it is named by.

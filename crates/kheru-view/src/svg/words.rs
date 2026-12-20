@@ -94,6 +94,8 @@ fn span(style: &Style) -> Span {
         tracking: style.tracking,
         face: style.face.clone(),
         edge: None,
+        fancy: None,
+        upright: crate::text::Upright::None,
         formula: None,
         picture: None,
     }

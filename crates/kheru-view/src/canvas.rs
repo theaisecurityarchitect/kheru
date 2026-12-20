@@ -731,7 +731,7 @@ impl Outline {
 
     /// The points the outline lies between, those of curves included: left,
     /// top, right and bottom. Nothing, if one of them is no number.
-    fn bounds(&self) -> Option<[f64; 4]> {
+    pub fn bounds(&self) -> Option<[f64; 4]> {
         let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
         let mut ok = true;
         let mut see = |x: f64, y: f64| {
@@ -950,6 +950,8 @@ pub enum Paint<'a> {
     /// Two colours by turns: a tile of 8 by 8, a bit for each place.
     Pattern {
         tile: [u8; 8],
+        /// The size of a place in whole dots.
+        cell: i64,
         fore: Rgba,
         back: Rgba,
     },
@@ -977,12 +979,50 @@ pub enum Change {
     Grey,
     /// White from this brightness on, black below.
     BlackWhite(f64),
+    /// One colour for another one, where it is exactly that.
+    Swap(Rgba, Rgba),
+    /// One colour everywhere, as opaque as the picture is.
+    All(Rgba),
+    /// The hue turned by this share of the circle; saturation and lightness
+    /// times a factor.
+    Hsl(f64, f64, f64),
+    /// The hue moved towards another one by a share of the way.
+    Tint(f64, f64),
+    /// How opaque it is.
+    Alpha(Alpha),
+    /// A colour laid over it.
+    Over(Rgba, Overlay),
+}
+
+/// A change to how opaque a picture is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Alpha {
+    /// The other way round.
+    Inverse,
+    /// Opaque from here on, clear below.
+    Step(f64),
+    /// This everywhere.
+    All(f64),
+    /// What is not fully opaque becomes clear.
+    Floor,
+    /// What is not fully clear becomes opaque.
+    Ceiling,
+}
+
+/// How a colour is laid over a picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Overlay {
+    Over,
+    Multiply,
+    Screen,
+    Darken,
+    Lighten,
 }
 
 impl Change {
     fn of(self, c: Rgba) -> Rgba {
         let light = |c: Rgba| {
-            (0.299 * f64::from(c[0]) + 0.587 * f64::from(c[1]) + 0.114 * f64::from(c[2])) / 255.0
+            (0.2126 * f64::from(c[0]) + 0.7152 * f64::from(c[1]) + 0.0722 * f64::from(c[2])) / 255.0
         };
         let with = |f: &dyn Fn(usize) -> f64| -> Rgba {
             let v = |i| (f(i) * 255.0).round().clamp(0.0, 255.0) as u8;
@@ -999,21 +1039,73 @@ impl Change {
                 } else {
                     1.0 + contrast
                 };
-                // The contrast comes first; then everything moves towards
-                // white or black.
-                with(&|i| {
-                    let v = ((f64::from(c[i]) / 255.0 - 0.5) * by + 0.5).clamp(0.0, 1.0);
-                    if bright > 0.0 {
-                        v + (1.0 - v) * bright
-                    } else {
-                        v * (1.0 + bright)
-                    }
-                })
+                // Half of the brightness comes before the contrast, and half
+                // after it. Measured in PowerPoint.
+                let more = bright * f64::midpoint(1.0, by);
+                with(&|i| (f64::from(c[i]) / 255.0 - 0.5) * by + 0.5 + more)
             }
             Self::Grey => with(&|_| light(c)),
             Self::BlackWhite(from) => with(&|_| f64::from(u8::from(light(c) >= from))),
+            Self::Swap(from, to) => {
+                if c[..3] == from[..3] {
+                    [to[0], to[1], to[2], times(c[3], to[3])]
+                } else {
+                    c
+                }
+            }
+            Self::All(to) => [to[0], to[1], to[2], times(c[3], to[3])],
+            Self::Hsl(hue, sat, lum) => {
+                let [h, s, l] = crate::style::to_hsl([0, 1, 2].map(|i| f64::from(c[i]) / 255.0));
+                let rgb = crate::style::from_hsl([
+                    h + hue,
+                    (s * sat).clamp(0.0, 1.0),
+                    (l * lum).clamp(0.0, 1.0),
+                ]);
+                with(&|i| rgb[i])
+            }
+            Self::Tint(hue, by) => {
+                let [h, s, l] = crate::style::to_hsl([0, 1, 2].map(|i| f64::from(c[i]) / 255.0));
+                // The shorter way around the circle.
+                let way = (hue - h + 0.5).rem_euclid(1.0) - 0.5;
+                let rgb = crate::style::from_hsl([h + way * by.clamp(0.0, 1.0), s, l]);
+                with(&|i| rgb[i])
+            }
+            Self::Alpha(how) => {
+                let a = f64::from(c[3]) / 255.0;
+                let a = match how {
+                    Alpha::Inverse => 1.0 - a,
+                    Alpha::Step(from) => f64::from(u8::from(a >= from)),
+                    Alpha::All(a) => a,
+                    Alpha::Floor => f64::from(u8::from(c[3] == 255)),
+                    Alpha::Ceiling => f64::from(u8::from(c[3] > 0)),
+                };
+                [
+                    c[0],
+                    c[1],
+                    c[2],
+                    (a * 255.0).round().clamp(0.0, 255.0) as u8,
+                ]
+            }
+            Self::Over(over, how) => {
+                let share = f64::from(over[3]) / 255.0;
+                with(&|i| {
+                    let (a, b) = (f64::from(c[i]) / 255.0, f64::from(over[i]) / 255.0);
+                    let both = match how {
+                        Overlay::Over => b,
+                        Overlay::Multiply => a * b,
+                        Overlay::Screen => a + b - a * b,
+                        Overlay::Darken => a.min(b),
+                        Overlay::Lighten => a.max(b),
+                    };
+                    a + (both - a) * share
+                })
+            }
         }
     }
+}
+
+fn times(a: u8, b: u8) -> u8 {
+    (u32::from(a) * u32::from(b) / 255) as u8
 }
 
 /// Mixes two colours as light mixes, which is how PowerPoint does it.
@@ -1105,8 +1197,14 @@ impl Paint<'_> {
                 };
                 step(ramp, t)
             }
-            Self::Pattern { tile, fore, back } => {
-                let (x, y) = (px.rem_euclid(8) as usize, py.rem_euclid(8) as usize);
+            Self::Pattern {
+                tile,
+                cell,
+                fore,
+                back,
+            } => {
+                let place = |at: i64| at.div_euclid((*cell).max(1)).rem_euclid(8) as usize;
+                let (x, y) = (place(px), place(py));
                 if tile[y] >> (7 - x) & 1 == 1 {
                     *fore
                 } else {
@@ -1145,7 +1243,7 @@ impl Paint<'_> {
 }
 
 /// How a line is drawn, in points.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Pen {
     pub width: f64,
     pub dash: Vec<f64>,
@@ -1155,6 +1253,9 @@ pub struct Pen {
     pub miter: f64,
     /// Where in the dashes the line begins.
     pub start: f64,
+    /// The strips a line consists of that is more than one, as shares of
+    /// its width, counted from its left side. None for a single line.
+    pub bands: Vec<(f64, f64)>,
 }
 
 impl Default for Pen {
@@ -1166,8 +1267,96 @@ impl Default for Pen {
             join: Join::Miter,
             miter: 4.0,
             start: 0.0,
+            bands: Vec::new(),
         }
     }
+}
+
+/// A line that runs beside another one, to its right by a distance.
+fn shifted(points: &[(f64, f64)], closed: bool, by: f64, sharp: bool) -> Vec<Step> {
+    let mut p: Vec<(f64, f64)> = Vec::with_capacity(points.len());
+    for q in points {
+        if p.last()
+            .is_none_or(|l| (l.0 - q.0).hypot(l.1 - q.1) > 1.0e-6)
+        {
+            p.push(*q);
+        }
+    }
+    if closed && p.len() > 2 && (p[0].0 - p[p.len() - 1].0).hypot(p[0].1 - p[p.len() - 1].1) < 1e-6
+    {
+        p.pop();
+    }
+    let n = p.len();
+    if n < 2 {
+        return Vec::new();
+    }
+    let sides = if closed && n > 2 { n } else { n - 1 };
+    // The direction and length of each side.
+    let way: Vec<(f64, f64, f64)> = (0..sides)
+        .map(|i| {
+            let (a, b) = (p[i], p[(i + 1) % n]);
+            let long = (b.0 - a.0).hypot(b.1 - a.1);
+            ((b.0 - a.0) / long, (b.1 - a.1) / long, long)
+        })
+        .collect();
+    let beside = |q: (f64, f64), w: (f64, f64, f64)| (q.0 - w.1 * by, q.1 + w.0 * by);
+    let mut out = Vec::with_capacity(n + 8);
+    let corner = |out: &mut Vec<(f64, f64)>, i: usize| {
+        let (Some(before), Some(after)) = (
+            if i > 0 || sides == n {
+                way.get((i + sides - 1) % sides)
+            } else {
+                None
+            },
+            way.get(i),
+        ) else {
+            let w = way[i.min(sides - 1)];
+            out.push(beside(p[i], w));
+            return;
+        };
+        let turn = before.0 * after.1 - before.1 * after.0;
+        let along = before.0 * after.0 + before.1 * after.1;
+        let (a, b) = (beside(p[i], *before), beside(p[i], *after));
+        // Where both meet when they are made longer or shorter.
+        let reach = by * turn / (1.0 + along).max(1.0e-9);
+        let outer = turn * by < 0.0;
+        if !outer {
+            if reach.abs() < before.2.min(after.2) {
+                out.push((a.0 - before.0 * reach.abs(), a.1 - before.1 * reach.abs()));
+            } else {
+                out.extend([a, b]);
+            }
+        } else if sharp && along > -0.95 {
+            out.push((a.0 + before.0 * reach.abs(), a.1 + before.1 * reach.abs()));
+        } else {
+            // Round about the corner.
+            let angle = turn.atan2(along);
+            let steps = (angle.abs() / 0.2).ceil().max(1.0) as usize;
+            let (x, y) = (a.0 - p[i].0, a.1 - p[i].1);
+            for k in 0..=steps {
+                let (s, c) = (angle * k as f64 / steps as f64).sin_cos();
+                out.push((p[i].0 + x * c - y * s, p[i].1 + x * s + y * c));
+            }
+        }
+    };
+    for i in 0..n {
+        corner(&mut out, i);
+    }
+    let mut steps: Vec<Step> = out
+        .iter()
+        .enumerate()
+        .map(|(i, q)| {
+            if i == 0 {
+                Step::Move(q.0, q.1)
+            } else {
+                Step::Line(q.0, q.1)
+            }
+        })
+        .collect();
+    if sides == n {
+        steps.push(Step::Close);
+    }
+    steps
 }
 
 /// How much of each pixel something covers, and where.
@@ -1259,32 +1448,55 @@ impl Cover {
     /// The edges moved inwards by a distance and softened around there, as
     /// PowerPoint does it.
     pub fn softened(&self, radius: f64) -> Self {
-        let r = (radius.round() as usize).min(MAX_BLUR);
+        let r = radius.round().clamp(0.0, MAX_BLUR as f64) as u32;
         let mut out = self.padded(0);
-        let mut spare = vec![0u8; out.alpha.len()];
-        shrink(&out.alpha, &mut spare, out.width, out.height, r);
-        shrink(&spare, &mut out.alpha, out.height, out.width, r);
-        out.blurred(radius)
-    }
-}
-
-/// Keeps what has so many covered pixels on both sides in its row, and
-/// writes the rows as columns.
-fn shrink(from: &[u8], to: &mut [u8], w: usize, h: usize, r: usize) {
-    for y in 0..h {
-        let row = &from[y * w..(y + 1) * w];
-        // How many covered pixels come one after the other up to here.
-        let mut run = 0;
-        for x in 0..w + r {
-            run = if row.get(x).is_some_and(|a| *a >= 128) {
-                run + 1
-            } else {
-                0
-            };
-            if x >= r {
-                to[(x - r) * h + y] = if run > 2 * r { 255 } else { 0 };
+        let (w, h) = (out.width, out.height);
+        // How far it is upwards or downwards to where nothing is covered;
+        // what lies beyond the edge is not.
+        let far = r + 1;
+        let mut up = vec![far; w * h];
+        for x in 0..w {
+            for way in [false, true] {
+                let mut from = 0;
+                for i in 0..h {
+                    let at = if way { h - 1 - i } else { i } * w + x;
+                    from = if out.alpha[at] >= 128 {
+                        (from + 1).min(far)
+                    } else {
+                        0
+                    };
+                    up[at] = up[at].min(from);
+                }
             }
         }
+        // Then a pixel stays if no column comes nearer than the distance.
+        let square = |v: i64| v * v;
+        let reach = i64::from(r);
+        let mut row = vec![0i64; w + 2];
+        let mut gone = vec![0i32; w + 3];
+        for y in 0..h {
+            for (to, v) in row[1..].iter_mut().zip(&up[y * w..(y + 1) * w]) {
+                *to = i64::from(*v);
+            }
+            // How far each column makes its neighbours go away, as ranges.
+            gone.fill(0);
+            for (x, v) in row.iter().enumerate() {
+                let left = square(reach) - square(*v);
+                if left >= 0 {
+                    let wide = left.isqrt() as usize;
+                    gone[x.saturating_sub(wide)] += 1;
+                    gone[(x + wide).min(w + 1) + 1] -= 1;
+                }
+            }
+            let alpha = &mut out.alpha[y * w..(y + 1) * w];
+
+            let mut over = gone[0];
+            for (a, by) in alpha.iter_mut().zip(&gone[1..]) {
+                over += by;
+                *a = if over > 0 { 0 } else { 255 };
+            }
+        }
+        out.blurred(radius)
     }
 }
 
@@ -1484,6 +1696,94 @@ impl Layer {
         })
     }
 
+    /// Weakened: `share` says how much is left at a place of the picture.
+    pub fn faded(mut self, share: impl Fn(f64, f64) -> f64) -> Self {
+        let Cover {
+            left, top, width, ..
+        } = self.cover;
+        for (i, (a, c)) in self.cover.alpha.iter_mut().zip(&mut self.color).enumerate() {
+            if *a == 0 {
+                continue;
+            }
+            let x = (left + (i % width) as i64) as f64 + 0.5;
+            let y = (top + (i / width) as i64) as f64 + 0.5;
+            let part = (share(x, y).clamp(0.0, 1.0) * 256.0) as u32;
+            *a = (u32::from(*a) * part / 256) as u8;
+            *c = c.map(|c| (u32::from(c) * part / 256) as u8);
+        }
+        self
+    }
+
+    /// Moved, pressed, turned or leaning: as far as a picture of this size,
+    /// with some room around it, shows it.
+    pub fn put(&self, m: &Matrix, size: (usize, usize), room: f64) -> Option<Self> {
+        let back = m.inverse()?;
+        let c = &self.cover;
+        let (l, t) = (c.left as f64, c.top as f64);
+        let (r, b) = (l + c.width as f64, t + c.height as f64);
+        let ends = [(l, t), (r, t), (l, b), (r, b)].map(|(x, y)| m.apply(x, y));
+        let room = room.clamp(0.0, 1000.0) + 1.0;
+        let low = |v: f64| v.max(-room).floor();
+        let x = ends.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
+        let y = ends.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+        let (x, y) = (low(x), low(y));
+        let right = ends.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max);
+        let bottom = ends.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max);
+        let right = right.min(size.0 as f64 + room).ceil();
+        let bottom = bottom.min(size.1 as f64 + room).ceil();
+        if !(right > x && bottom > y) {
+            return None;
+        }
+        let (width, height) = ((right - x) as usize, (bottom - y) as usize);
+        let mut color = Vec::with_capacity(width * height);
+        let mut alpha = Vec::with_capacity(width * height);
+        for row in 0..height {
+            for col in 0..width {
+                let (u, v) = back.apply(x + col as f64 + 0.5, y + row as f64 + 0.5);
+                let (c, a) = self.between_pixels(u, v);
+                color.push(c.map(|c| (c * a) as u8));
+                alpha.push((a * 255.0).round() as u8);
+            }
+        }
+        Some(Self {
+            color,
+            cover: Cover {
+                alpha,
+                left: x as i64,
+                top: y as i64,
+                width,
+                height,
+            },
+        })
+    }
+
+    /// The same at another place.
+    pub fn moved(mut self, x: i64, y: i64) -> Self {
+        self.cover.left += x;
+        self.cover.top += y;
+        self
+    }
+
+    /// Painted over with a colour where a cover is, but only on itself.
+    pub fn stained(mut self, with: &Cover, color: Rgba) -> Self {
+        let Cover {
+            left, top, width, ..
+        } = self.cover;
+        for (i, (a, c)) in self.cover.alpha.iter().zip(&mut self.color).enumerate() {
+            let x = left + (i % width) as i64 - with.left;
+            let y = top + (i / width) as i64 - with.top;
+            if (0..with.width as i64).contains(&x) && (0..with.height as i64).contains(&y) {
+                let on = u32::from(with.alpha[y as usize * with.width + x as usize]);
+                let on = on * u32::from(color[3]);
+                for (c, new) in c.iter_mut().zip(color) {
+                    let new = u32::from(new) * u32::from(*a) / 255;
+                    *c = ((u32::from(*c) * (65_025 - on) + new * on) / 65_025) as u8;
+                }
+            }
+        }
+        self
+    }
+
     /// Blurred as a whole.
     pub fn blurred(self, radius: f64) -> Self {
         if radius < 1.0 {
@@ -1606,6 +1906,27 @@ impl Canvas {
                 Some(_) => outline.cut(&area),
                 None => outline.clipped(&area),
             };
+        }
+        if let Some(p) = pen.filter(|p| !p.bands.is_empty() && width > 1.5) {
+            let lines = outline.flattened(&area);
+            let mut covers = Vec::new();
+            for (from, to) in &p.bands {
+                let off = (f64::midpoint(*from, *to) - 0.5) * width;
+                let mut beside = Outline::default();
+                for (points, closed) in &lines {
+                    beside
+                        .0
+                        .extend(shifted(points, *closed, off, p.join == Join::Miter));
+                }
+                let own = Pen {
+                    width: (to - from) * width,
+                    dash: Vec::new(),
+                    bands: Vec::new(),
+                    ..p.clone()
+                };
+                covers.extend(self.cover_by(&beside, &Matrix::ONE, Some(&own), rule));
+            }
+            return Cover::joined(&covers);
         }
         if let Some(p) = pen {
             let tips = (p.join == Join::Miter).then(|| outline.tips(width.max(0.6), p.miter));

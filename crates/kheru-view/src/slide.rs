@@ -18,8 +18,12 @@ use crate::math;
 use crate::pixels::Pixels;
 use crate::preset::{self, Part};
 use crate::solid::Solid;
-use crate::style::{Effects, EndKind, Fill, Line, Look, fill_of, length, number, share, yes};
-use crate::text::{self, Align, Anchor, Face, OBJECT, Para, Space, Span};
+use crate::style::{
+    Effects, EndKind, Fill, Lean, Line, Look, Mirror, fill_of, length, number, share, yes,
+};
+use crate::text::{
+    self, Align, Anchor, Board, Face, Fancy, Ink, Kept, OBJECT, Para, RowAt, Space, Span, Upright,
+};
 
 /// The longer side of an SVG of the file when it is drawn, in pixels.
 const SVG_SIDE: usize = 2000;
@@ -90,6 +94,9 @@ struct GroupFill {
     m: Matrix,
 }
 
+/// How many things with effects may lie in each other.
+const MAX_LAYERS: usize = 3;
+
 /// The most shapes of a layout that are remembered.
 const MAX_MARKS: usize = 200;
 
@@ -115,6 +122,18 @@ enum Only {
 struct Stand {
     body: Option<Solid>,
     words: Option<Solid>,
+    /// Whether there are shapes with shadows in a group, and some that stand
+    /// in space: its mirror image leaves out the shadows, and what stands
+    /// in space gets none of it.
+    shadows: bool,
+    solids: bool,
+}
+
+/// What is left out when a group is drawn for its effects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Skip {
+    Shadows,
+    Solids,
 }
 
 /// Everything one slide is drawn with.
@@ -134,15 +153,17 @@ pub struct Page<'d, 'a> {
     shapes: usize,
     /// What is remembered about the shapes, if anybody asked for it.
     watch: Option<Watch>,
-    /// Whether something is being drawn by itself, to be laid over the rest.
-    /// What is inside it is not taken apart once more, which would double
-    /// the work with every level.
-    layered: bool,
+    /// Whether the thing that is drawn next is being drawn by itself, to be
+    /// laid over the rest: then its own effects wait.
+    alone: bool,
+    /// How many things that are drawn by themselves are around.
+    layers: usize,
     /// Whether text is left out, as in the shadow of a table.
     wordless: bool,
     /// Whether only the words of a shape are drawn, or only what is not
     /// words, because it stands in space.
     only: Option<Only>,
+    skip: Option<Skip>,
     /// The marks of a series of a chart that has effects, kept until it is
     /// complete.
     pub marks: Option<Vec<Drawn>>,
@@ -538,9 +559,11 @@ impl<'d, 'a> Page<'d, 'a> {
             master: master.clone(),
             shapes: 0,
             watch: only.is_some().then(Watch::default),
-            layered: false,
+            alone: false,
+            layers: 0,
             wordless: false,
             only: None,
+            skip: None,
             marks: None,
             camera: None,
             bare: false,
@@ -905,19 +928,21 @@ impl<'d, 'a> Page<'d, 'a> {
             }),
             None => None,
         };
-        let effects = self.look.effects(props.child(ns::A, "effectLst"), None);
+        let mut effects = self.look.effects(props.child(ns::A, "effectLst"), None);
+        if self.skip == Some(Skip::Shadows) {
+            effects.soft.retain(|s| s.grow > 0.0);
+        }
         if self.layers(&effects, false, "a group") {
+            let mut stand = Stand::default();
+            el.walk(&mut |e| match e.local() {
+                "outerShdw" | "prstShdw" | "effectRef" => stand.shadows |= effects.mirror.is_some(),
+                "scene3d" | "sp3d" => stand.solids |= !effects.soft.is_empty(),
+                _ => {}
+            });
             let m = self.zoom.then_inner(space.m).then_inner(frame.matrix());
-            return self.layer(
-                &effects,
-                &m,
-                (&frame, 0.0),
-                &Stand::default(),
-                None,
-                |page| {
-                    page.group(el, source, space, depth);
-                },
-            );
+            return self.layer(&effects, &m, (&frame, 0.0), &stand, None, &|page| {
+                page.group(el, source, space, depth);
+            });
         }
         // What is in a group that is turned in space turns about its middle.
         let outer = self.camera.clone();
@@ -1033,11 +1058,14 @@ impl<'d, 'a> Page<'d, 'a> {
             props.iter().find_map(|p| p.child(ns::A, "effectLst")),
             styled(&self.look, "effectRef"),
         );
-        let effects = if self.bare {
+        let mut effects = if self.bare {
             Effects::default()
         } else {
             effects
         };
+        if self.skip == Some(Skip::Shadows) {
+            effects.soft.retain(|s| s.grow > 0.0);
+        }
         let ends = fill == Fill::None
             && line
                 .as_ref()
@@ -1072,22 +1100,27 @@ impl<'d, 'a> Page<'d, 'a> {
             ),
             None => (body, words),
         };
-        let stand = Stand { body, words };
+        let stand = Stand {
+            body,
+            words,
+            ..Stand::default()
+        };
+        let stands = stand != Stand::default();
+        if stands && self.skip == Some(Skip::Solids) {
+            return;
+        }
         if self.layers(&apart, stand != Stand::default(), "a shape") {
             self.bare = ends;
             // The outline reaches out of the shape by half its width.
             let rim = line.as_ref().map_or(0.0, |l| l.pen.width / 2.0);
             let center = self.camera.as_ref().map(|c| c.1);
-            self.layer(&apart, &m, (&frame, rim), &stand, center, |page| {
+            self.layer(&apart, &m, (&frame, rim), &stand, center, &|page| {
                 page.single(el, source, space);
             });
             self.bare = false;
             return;
         }
-        if stand != Stand::default() && self.only.is_none() {
-            self.look
-                .note("a shape in space within something that is drawn as a whole is flat");
-        }
+
         let ground = self
             .ground
             .clone()
@@ -1192,17 +1225,15 @@ impl<'d, 'a> Page<'d, 'a> {
 
     /// Whether something has to be drawn by itself because of its effects.
     fn layers(&mut self, effects: &Effects, stands: bool, what: &str) -> bool {
-        if (*effects == Effects::default() && !stands) || self.layered {
+        if std::mem::take(&mut self.alone) || (*effects == Effects::default() && !stands) {
             return false;
         }
-        if self.watch.is_some() {
-            self.look
-                .note(format!("the effects of {what} of the layout are not drawn"));
+        // Each level is drawn several times, for every one around it.
+        if self.layers >= MAX_LAYERS {
+            self.look.note(format!(
+                "the effects of {what} that lies in several others with effects are not drawn"
+            ));
             return false;
-        }
-        if !effects.inner.is_empty() {
-            self.look
-                .note(format!("the shadow inside {what} is not drawn"));
         }
         true
     }
@@ -1216,30 +1247,36 @@ impl<'d, 'a> Page<'d, 'a> {
         (frame, rim): (&Frame, f64),
         stand: &Stand,
         center: Option<(f64, f64)>,
-        draw: impl Fn(&mut Self),
+        draw: &dyn Fn(&mut Self),
     ) {
         if self.canvas.late() {
             return;
         }
-        self.layered = true;
+        // Where shapes are watched, what is drawn here is not what is seen.
+        let watch = self.watch.take();
         let below = std::mem::take(&mut self.canvas.data);
+        let (shapes, part) = (self.shapes, self.only);
+        self.layers += 1;
         let alone = |page: &mut Self, only: Option<Only>| {
-            page.only = only;
             let [black, white] = [0u8, 255].map(|ground| {
                 page.canvas.data = vec![ground; below.len()];
+                (page.only, page.alone, page.shapes) = (only, true, shapes);
                 draw(page);
+                page.alone = false;
                 std::mem::take(&mut page.canvas.data)
             });
-            page.only = None;
+            page.only = part;
             crate::canvas::Layer::between(&black, &white, page.canvas.width)
         };
-        let layer = if *stand == Stand::default() {
-            alone(self, None)
+        let layer = if stand.body.is_none() && stand.words.is_none() {
+            alone(self, part)
         } else {
             let center = center.unwrap_or_else(|| m.apply(frame.w / 2.0, frame.h / 2.0));
             let (body, words) = (
                 alone(self, Some(Only::Body)),
-                alone(self, Some(Only::Words)),
+                (part != Some(Only::Body))
+                    .then(|| alone(self, Some(Only::Words)))
+                    .flatten(),
             );
             let size = (self.canvas.width, self.canvas.height);
             let put = |flat: Option<crate::canvas::Layer>, solid: Option<&Solid>| {
@@ -1265,61 +1302,255 @@ impl<'d, 'a> Page<'d, 'a> {
                 (b, w) => b.or(w),
             }
         };
+        // The same once more without what has no part in an effect.
+        let mut other = |wanted: bool, skip: Skip| {
+            let around = self.skip;
+            if !wanted || around.is_some() {
+                return None;
+            }
+            self.skip = Some(skip);
+            let drawn = alone(self, part);
+            self.skip = around;
+            Some(drawn)
+        };
+        let lit = other(stand.solids, Skip::Solids);
+        let mirrored = other(stand.shadows, Skip::Shadows);
+        self.layers -= 1;
+        let ground = watch.as_ref().map(|_| below.clone());
         self.canvas.data = below;
-        self.layered = false;
-        let Some(mut layer) = layer else {
+        if let Some(layer) = layer {
+            let place = Place {
+                m: *m,
+                frame: [-rim, -rim, frame.w + 2.0 * rim, frame.h + 2.0 * rim],
+                foot: None,
+            };
+            match &lit {
+                Some(Some(flat)) => self.shadows(flat, effects, &place),
+                Some(None) => {}
+                None => self.shadows(&layer, effects, &place),
+            }
+            let layer = self.worn(layer, effects, &place);
+            match mirrored {
+                Some(Some(plain)) => {
+                    let plain = self.worn(plain, effects, &place);
+                    self.mirror(&plain, effects, &place);
+                }
+                Some(None) => {}
+                None => self.mirror(&layer, effects, &place),
+            }
+            if !self.wordless {
+                self.canvas.lay(&layer);
+            }
+        }
+        let (Some(watch), Some(ground)) = (watch, ground) else {
             return;
         };
-        let zoom = self.zoom.0;
+        // What there is to remember is seen when it is drawn in place.
+        let seen = std::mem::replace(&mut self.canvas.data, ground.clone());
+        self.watch = Some(watch);
+        (self.alone, self.shapes) = (true, shapes);
+        draw(self);
+        self.alone = false;
+        if self.watch.as_ref().is_some_and(|w| w.before_text.is_some()) {
+            // The same without its words, so that these can be told from it.
+            let watch = self.watch.take();
+            self.canvas.data = ground;
+            self.only = Some(Only::Body);
+            self.layer(effects, m, (frame, rim), stand, center, draw);
+            self.only = part;
+            self.watch = watch;
+            if let Some(watch) = &mut self.watch {
+                watch.before_text = Some(std::mem::take(&mut self.canvas.data));
+            }
+        }
+        self.canvas.data = seen;
+    }
+
+    /// Where a shadow or a mirror image of something lands: from pixel to
+    /// pixel.
+    fn landing(&self, lean: &Lean, (dx, dy): (f64, f64), place: &Place) -> Matrix {
+        let pressed = Matrix([
+            lean.scale.0,
+            lean.skew.1,
+            lean.skew.0,
+            lean.scale.1,
+            0.0,
+            0.0,
+        ]);
+        let z = self.zoom.0;
+        let [x, y, w, h] = place.frame;
+        let about = |x: f64, y: f64, dx: f64, dy: f64| {
+            Matrix::shift(x + dx, y + dy)
+                .then_inner(pressed)
+                .then_inner(Matrix::shift(-x, -y))
+        };
+        if lean.turns
+            && let Some(back) = place.m.inverse()
+        {
+            let by = (place.m.size() / self.zoom.size()).max(1e-9);
+            let (x, y) = (x + w * lean.at.0, y + h * lean.at.1);
+            let inner = about(x, y, dx / by, dy / by);
+            return place.m.then_inner(inner).then_inner(back);
+        }
+        let [l, t, r, b] = place.bounds();
+        let (x, y) = (l + (r - l) * lean.at.0, t + (b - t) * lean.at.1);
+        about(x, y, dx * z[0], dy * z[3])
+    }
+
+    /// Draws something that was drawn by itself: its shadows, its mirror
+    /// image and then itself.
+    fn cast(&mut self, layer: crate::canvas::Layer, effects: &Effects, place: &Place) {
+        self.shadows(&layer, effects, place);
+        let layer = self.worn(layer, effects, place);
+        self.mirror(&layer, effects, place);
+        if !self.wordless {
+            self.canvas.lay(&layer);
+        }
+    }
+
+    /// The shadows and the glow around something.
+    fn shadows(&mut self, layer: &crate::canvas::Layer, effects: &Effects, place: &Place) {
         let size = self.zoom.size();
+        let sheet = (self.canvas.width, self.canvas.height);
+        let place = place.or_that_of(layer);
         for soft in &effects.soft {
             if self.canvas.late() {
                 return;
             }
-            let mut cover = layer.cover().blurred((soft.blur + soft.grow * 2.0) * size);
+            let blur = (soft.blur + soft.grow * 2.0) * size;
+            let to = self.landing(&soft.lean, (soft.dx, soft.dy), &place);
+            let mut cover = if soft.lean.is_plain() {
+                let mut c = layer.cover().blurred(blur);
+                c.left += to.0[4].round() as i64;
+                c.top += to.0[5].round() as i64;
+                c
+            } else {
+                match layer.put(&to, sheet, blur * 2.0) {
+                    Some(l) => l.cover().blurred(blur),
+                    None => continue,
+                }
+            };
             if soft.grow > 0.0 {
                 // A glow is still strong some way from the edge.
                 for a in &mut cover.alpha {
                     *a = a.saturating_mul(4);
                 }
             }
-            cover.left += (soft.dx * zoom[0]).round() as i64;
-            cover.top += (soft.dy * zoom[3]).round() as i64;
             self.canvas
                 .paint(&cover, &Paint::Solid(soft.color), &Matrix::ONE);
+        }
+    }
+
+    /// What effects make of something itself: shadows that fall into it, and
+    /// soft edges.
+    fn worn(
+        &self,
+        mut layer: crate::canvas::Layer,
+        effects: &Effects,
+        place: &Place,
+    ) -> crate::canvas::Layer {
+        let size = self.zoom.size();
+        let place = place.or_that_of(&layer);
+        for soft in &effects.inner {
+            let to = self.landing(&soft.lean, (-soft.dx, -soft.dy), &place);
+            let mut hole = layer.cover().blurred(soft.blur * size);
+            hole.left += to.0[4].round() as i64;
+            hole.top += to.0[5].round() as i64;
+            let all = crate::canvas::Cover {
+                alpha: vec![255; layer.cover().alpha.len()],
+                ..*layer.cover()
+            };
+            layer = layer.stained(&all.without(&hole), soft.color);
         }
         if effects.edge > 0.0 {
             let cover = layer.cover().softened(effects.edge * size);
             layer = layer.within(&cover);
         }
-        if let Some(mirror) = effects.mirror {
-            let corners = [
-                (0.0, 0.0),
-                (frame.w, 0.0),
-                (0.0, frame.h),
-                (frame.w, frame.h),
-            ]
-            .map(|(x, y)| m.apply(x, y).1);
-            let top = corners.into_iter().fold(f64::INFINITY, f64::min);
-            let bottom = corners.into_iter().fold(f64::NEG_INFINITY, f64::max) + rim * m.size();
-            let high = (bottom - top).max(1.0);
-            let ((from, to), (start, end)) = (mirror.strong, mirror.reach);
-            let height = self.canvas.height;
-            let image = layer.mirrored(bottom, mirror.gap * zoom[3], height, |below| {
-                let at = below / high;
-                if at > end.max(start) {
-                    return 0.0;
-                }
-                let done = ((at - start) / (end - start).max(1e-6)).clamp(0.0, 1.0);
-                from + (to - from) * done
-            });
-            if let Some(image) = image.filter(|_| !self.canvas.late()) {
-                self.canvas.lay(&image.blurred(mirror.blur * size));
+        layer
+    }
+
+    /// The mirror image below something.
+    fn mirror(&mut self, layer: &crate::canvas::Layer, effects: &Effects, place: &Place) {
+        let Some(mirror) = &effects.mirror else {
+            return;
+        };
+        let place = place.or_that_of(layer);
+        let image = self.mirrored(layer, mirror, &place);
+        if let Some(image) = image.filter(|_| !self.canvas.late()) {
+            self.canvas
+                .lay(&image.blurred(mirror.blur * self.zoom.size()));
+        }
+    }
+
+    /// The mirror image of something.
+    fn mirrored(
+        &self,
+        layer: &crate::canvas::Layer,
+        mirror: &Mirror,
+        place: &Place,
+    ) -> Option<crate::canvas::Layer> {
+        let ((from, to), (start, end)) = (mirror.strong, mirror.reach);
+        let left = |at: f64| {
+            if at > end.max(start) {
+                return 0.0;
             }
+            let done = ((at - start) / (end - start).max(1e-6)).clamp(0.0, 1.0);
+            from + (to - from) * done
+        };
+        let [_, b, c, _, ..] = place.m.0;
+        let level = b.abs() < 1e-9 && c.abs() < 1e-9;
+        let lean = mirror.lean;
+        let sheet = (self.canvas.width, self.canvas.height);
+        // Letters are mirrored at the line they stand on.
+        let place = match place.foot {
+            Some(foot) => Place {
+                frame: [
+                    place.frame[0],
+                    place.frame[1],
+                    place.frame[2],
+                    foot - place.frame[1],
+                ],
+                foot: None,
+                ..*place
+            },
+            None => *place,
+        };
+        let [l, t, r, b] = place.bounds();
+        let usual = lean.scale == (1.0, -1.0) && lean.skew == (0.0, 0.0) && lean.at.1 == 1.0;
+        if usual && (level || !lean.turns) && mirror.fades == 90.0 && mirror.gap.0.abs() < 1e-6 {
+            let high = (b - t).max(1.0);
+            let gap = mirror.gap.1 * self.zoom.0[3];
+            return layer.mirrored(b, gap, sheet.1, |below| left(below / high));
         }
-        if !self.wordless {
-            self.canvas.lay(&layer);
-        }
+        let back = if lean.turns {
+            place.m.inverse()?
+        } else {
+            Matrix::ONE
+        };
+        let (x, y, w, h) = if lean.turns {
+            let [x, y, w, h] = place.frame;
+            (x, y, w, h)
+        } else {
+            (l, t, r - l, b - t)
+        };
+        let (s, c) = mirror.fades.to_radians().sin_cos();
+        let along = |x: f64, y: f64| x * c + y * s;
+        let ends = [(x, y), (x + w, y), (x, y + h), (x + w, y + h)].map(|(x, y)| along(x, y));
+        let near = ends.into_iter().fold(f64::NEG_INFINITY, f64::max);
+        let far = ends.into_iter().fold(f64::INFINITY, f64::min);
+        let long = (near - far).max(1e-6);
+        layer
+            .clone()
+            .faded(|x, y| {
+                let (x, y) = back.apply(x, y);
+                let at = (near - along(x, y)) / long;
+                if at < 0.0 { 0.0 } else { left(at) }
+            })
+            .put(
+                &self.landing(&lean, mirror.gap, &place),
+                sheet,
+                mirror.blur * self.zoom.size() * 2.0,
+            )
     }
 
     /// Draws the parts of a shape.
@@ -1336,14 +1567,18 @@ impl<'d, 'a> Page<'d, 'a> {
     ) {
         // A group may give the fill: then it goes over the whole group.
         let filled = *fill != Fill::None;
+        let place = Place {
+            m: *m,
+            frame: [0.0, 0.0, frame.w, frame.h],
+            foot: None,
+        };
         for soft in &effects.soft {
             if soft.color[3] == 0 {
                 continue;
             }
-            // Shadows fall in the direction of the slide, not of the shape.
-            let [a, b, c, d, e, f] = m.0;
-            let z = self.zoom.0;
-            let at = Matrix([a, b, c, d, e + z[0] * soft.dx, f + z[3] * soft.dy]);
+            let at = self
+                .landing(&soft.lean, (soft.dx, soft.dy), &place)
+                .then_inner(*m);
             let blur = soft.blur * self.zoom.size();
             // One shadow for all parts, not one over the other.
             let mut all = Vec::new();
@@ -1400,9 +1635,9 @@ impl<'d, 'a> Page<'d, 'a> {
                     self.fill(&part.outline, m, &fill, frame, source);
                 }
                 for soft in &effects.inner {
-                    let [a, b, c, d, e, f] = m.0;
-                    let z = self.zoom.0;
-                    let at = Matrix([a, b, c, d, e - z[0] * soft.dx, f - z[3] * soft.dy]);
+                    let at = self
+                        .landing(&soft.lean, (-soft.dx, -soft.dy), &place)
+                        .then_inner(*m);
                     if let Some(whole) = self.canvas.cover(&part.outline, m, None)
                         && let Some(hole) = self.canvas.cover(&part.outline, &at, None)
                     {
@@ -1480,6 +1715,8 @@ impl<'d, 'a> Page<'d, 'a> {
             }
             Fill::Pattern { tile, fore, back } => Paint::Pattern {
                 tile: *tile,
+                // As large as on a slide shown dot by dot.
+                cell: self.zoom.size().round().clamp(1.0, 1000.0) as i64,
                 fore: *fore,
                 back: *back,
             },
@@ -1665,13 +1902,11 @@ impl<'d, 'a> Page<'d, 'a> {
             styles.scale = share(f, "fontScale").unwrap_or(1.0).clamp(0.01, 10.0);
             styles.less = share(f, "lnSpcReduction").unwrap_or(0.0).clamp(0.0, 0.9);
         }
-        if props.iter().any(|p| {
-            p.child(ns::A, "prstTxWarp")
-                .is_some_and(|w| w.attr("prst").is_some_and(|n| n != "textNoShape"))
-        }) {
-            self.look.note("bent text is drawn straight");
-        }
-        let paras = self.paragraphs(body, &styles);
+        let warp = props
+            .iter()
+            .find_map(|p| p.child(ns::A, "prstTxWarp"))
+            .filter(|w| w.attr("prst").is_some_and(|n| n != "textNoShape"));
+        let mut paras = self.paragraphs(body, &styles);
         if paras
             .iter()
             .all(|p| p.bullet.is_none() && p.spans.iter().all(|s| s.text.trim().is_empty()))
@@ -1679,31 +1914,30 @@ impl<'d, 'a> Page<'d, 'a> {
             return;
         }
         let (mut x, mut y, mut w, mut h) = frame;
-        let mut m = *m;
-        // Text that runs downwards or upwards: the frame lies on its side.
-        let turned = match attr("vert") {
-            Some("vert" | "eaVert") => Some(90.0),
-            Some("vert270") => Some(-90.0),
-            Some("horz") | None => None,
-            Some(_) => {
-                self.look.note("stacked text is drawn in lines");
-                None
-            }
-        };
-        if let Some(turn) = turned {
-            let (cx, cy) = (x + w / 2.0, y + h / 2.0);
-            m = m.then_inner(Matrix::turn(turn, cx, cy));
-            (x, y, w, h) = (cx - h / 2.0, cy - w / 2.0, h, w);
-        }
-        if let Some(turn) = props.iter().find_map(|p| number(p, "rot")) {
-            m = m.then_inner(Matrix::turn(turn / 60_000.0, x + w / 2.0, y + h / 2.0));
-        }
-        let (l, t, r, b) = (
+        let (mut l, mut t, mut r, mut b) = (
             inset("lIns", 7.2),
             inset("tIns", 3.6),
             inset("rIns", 7.2),
             inset("bIns", 3.6),
         );
+        let mut m = *m;
+        // Text that runs downwards or upwards: the frame lies on its side.
+        let run = Run::of(attr("vert"));
+        run.stand(&mut paras);
+        if run.turn != 0.0 {
+            let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+            m = m.then_inner(Matrix::turn(run.turn, cx, cy));
+            (x, y, w, h) = (cx - h / 2.0, cy - w / 2.0, h, w);
+            // The sides are those of the shape.
+            (l, t, r, b) = if run.turn > 0.0 {
+                (t, r, b, l)
+            } else {
+                (b, l, t, r)
+            };
+        }
+        if let Some(turn) = props.iter().find_map(|p| number(p, "rot")) {
+            m = m.then_inner(Matrix::turn(turn / 60_000.0, x + w / 2.0, y + h / 2.0));
+        }
         let frame = (x + l, y + t, (w - l - r).max(1.0), (h - t - b).max(0.0));
         let columns = attr("numCol")
             .and_then(|n| n.parse::<usize>().ok())
@@ -1712,7 +1946,10 @@ impl<'d, 'a> Page<'d, 'a> {
         let gap = inset("spcCol", 0.0);
         let wraps = attr("wrap") != Some("none");
         let width = (frame.2 - gap * (columns - 1) as f64) / columns as f64;
-        let laid = text::lay(&paras, wraps.then_some(width), styles.scale, styles.less);
+        let bent = warp.and_then(|w| w.attr("prst"));
+        let wraps = wraps && !bent.is_some_and(crate::warp::runs_along);
+        let mut laid = text::lay(&paras, wraps.then_some(width), styles.scale, styles.less);
+        laid.back = run.back;
         self.tell_cut(&laid);
         let anchor = match attr("anchor") {
             Some("ctr") => Anchor::Middle,
@@ -1720,8 +1957,9 @@ impl<'d, 'a> Page<'d, 'a> {
             _ => Anchor::Top,
         };
         let middle = attr("anchorCtr").is_some_and(|v| v == "1" || v == "true");
+        let mut board = self.board(&paras, bent.is_some());
         let whole = laid.draw(
-            &mut self.canvas,
+            &mut board,
             &m,
             &paras,
             (frame.0, frame.1, width, frame.3),
@@ -1729,7 +1967,197 @@ impl<'d, 'a> Page<'d, 'a> {
             (columns, gap),
             middle,
         );
+        let kept = board.kept;
         self.tell_missing(whole);
+        if let Some(mut kept) = kept {
+            if let (Some(name), Some(warp)) = (bent, warp) {
+                let guides = guides(warp);
+                let room = [x, y, w, h];
+                if !crate::warp::bend(&mut kept, name, &guides, room) {
+                    self.look.note("text of an unknown form is drawn straight");
+                }
+            }
+            self.marks(&kept, &m, styles.part);
+        }
+    }
+
+    /// What text is drawn on: the picture, or a list if some of it needs
+    /// more than one colour.
+    fn board(&mut self, paras: &[Para], bent: bool) -> Board<'_> {
+        let fancy = |s: &Span| s.fancy.is_some();
+        let keeps = bent
+            || paras
+                .iter()
+                .any(|p| p.spans.iter().any(fancy) || p.bullet.as_ref().is_some_and(fancy));
+        Board {
+            canvas: &mut self.canvas,
+            kept: keeps.then(Kept::default),
+        }
+    }
+
+    /// Draws one line of text from a point on its baseline.
+    pub fn line_of_text(&mut self, m: &Matrix, look: &Span, text: &str, at: (f64, f64)) {
+        let mut board = self.board(&[], look.fancy.is_some());
+        if let Some(kept) = &mut board.kept {
+            kept.rows.push(RowAt {
+                frame: [
+                    at.0,
+                    at.1 - look.size * look.face.ascent,
+                    text::width(look, text),
+                    look.size * look.face.line,
+                ],
+                base: at.1,
+                align: Align::Left,
+                drop: 0.0,
+            });
+        }
+        let whole = board.span(m, look, text, at, 0.0);
+        let kept = board.kept;
+        self.tell_missing(whole);
+        if let Some(kept) = kept {
+            self.marks(&kept, m, "");
+        }
+    }
+
+    /// Draws letters that were kept.
+    pub fn marks(&mut self, kept: &Kept, m: &Matrix, part: &str) {
+        if kept.cut {
+            self.look.note("the end of a very long text is missing");
+        }
+        let source = Source {
+            part,
+            group_fill: None,
+            drawing: false,
+        };
+        for run in kept.marks.chunk_by(|a, b| a.run == b.run) {
+            if self.canvas.late() {
+                return;
+            }
+            let row = kept.rows.get(run[0].row).copied().unwrap_or(RowAt {
+                frame: [0.0; 4],
+                base: 0.0,
+                align: text::Align::Left,
+                drop: 0.0,
+            });
+            let effects = run
+                .iter()
+                .find_map(|k| k.fancy.as_ref())
+                .map(|f| &f.effects)
+                .filter(|e| **e != Effects::default());
+            let Some(effects) = effects else {
+                for mark in run {
+                    self.mark(mark, m, &row, source);
+                }
+                continue;
+            };
+            // What lies under the letters casts no shadow.
+            let (below, run): (Vec<_>, Vec<_>) = run.iter().partition(|k| k.fancy.is_none());
+            for mark in below {
+                self.mark(mark, m, &row, source);
+            }
+            let bounds = |k: &&text::Mark| {
+                let pen = k.pen.as_ref().map_or(0.0, |p| p.width);
+                let b = k.outline.bounds()?;
+                Some([b[0] - pen, b[1] - pen, b[2] + pen, b[3] + pen])
+            };
+            let Some(b) = run.iter().filter_map(bounds).reduce(|a, b| {
+                [
+                    a[0].min(b[0]),
+                    a[1].min(b[1]),
+                    a[2].max(b[2]),
+                    a[3].max(b[3]),
+                ]
+            }) else {
+                continue;
+            };
+            let Some(layer) = self.apart(m, b, |page, m| {
+                for mark in &run {
+                    page.mark(mark, m, &row, source);
+                }
+            }) else {
+                continue;
+            };
+            let [_, y, _, h] = row.frame;
+            let place = Place {
+                m: *m,
+                frame: [b[0], y, b[2] - b[0], h],
+                foot: Some(row.base),
+            };
+            self.cast(layer, &effects.on_letters(h / 1.2), &place);
+        }
+    }
+
+    /// Something drawn by itself on a sheet of its own size. `b` is where it
+    /// lies: left, top, right, bottom.
+    fn apart(
+        &mut self,
+        m: &Matrix,
+        b: [f64; 4],
+        draw: impl Fn(&mut Self, &Matrix),
+    ) -> Option<crate::canvas::Layer> {
+        let place = Place {
+            m: *m,
+            frame: [b[0], b[1], b[2] - b[0], b[3] - b[1]],
+            foot: None,
+        };
+        // What lies far outside is not seen, nor is its shadow.
+        let (w, h) = (self.canvas.width as f64, self.canvas.height as f64);
+        let [l, t, r, b] = place.bounds();
+        let (l, t) = (l.floor().max(-w) - 1.0, t.floor().max(-h) - 1.0);
+        let (r, b) = (r.ceil().min(2.0 * w) + 1.0, b.ceil().min(2.0 * h) + 1.0);
+        if !(r > l && b > t) {
+            return None;
+        }
+        let (wide, high) = ((r - l) as usize, (b - t) as usize);
+        let mut sheet = Canvas::new(wide, high);
+        sheet.deadline = self.canvas.deadline;
+        let whole = std::mem::replace(&mut self.canvas, sheet);
+        let moved = Matrix::shift(-l, -t).then_inner(*m);
+        let [black, white] = [0u8, 255].map(|ground| {
+            self.canvas.data = vec![ground; wide * high * 4];
+            draw(self, &moved);
+            std::mem::take(&mut self.canvas.data)
+        });
+        self.canvas = whole;
+        let layer = crate::canvas::Layer::between(&black, &white, wide)?;
+        Some(layer.moved(l as i64, t as i64))
+    }
+
+    fn mark(&mut self, mark: &text::Mark, m: &Matrix, row: &RowAt, source: Source) {
+        let cover = match &mark.pen {
+            Some(pen) => self.canvas.cover(&mark.outline, m, Some(pen)),
+            None => self
+                .canvas
+                .cover_by(&mark.outline, m, None, zeno::Fill::NonZero),
+        };
+        let Some(cover) = cover else { return };
+        let fancy = mark.fancy.as_ref();
+        let fill = match &mark.ink {
+            Ink::Color(c) => return self.canvas.paint(&cover, &Paint::Solid(*c), m),
+            Ink::Picture(pixels, frame) => {
+                let paint = Paint::Picture {
+                    pixels,
+                    frame: *frame,
+                    opacity: 1.0,
+                    tiles: None,
+                    changes: &[],
+                };
+                return self.canvas.paint(&cover, &paint, m);
+            }
+            Ink::Fill => fancy.and_then(|f| f.fill.as_ref()),
+            Ink::Edge => fancy.and_then(|f| f.edge.as_ref()).map(|l| &l.fill),
+        };
+        // A fill goes over the whole line of text.
+        let [x, y, w, h] = row.frame;
+        let frame = Frame {
+            w,
+            h,
+            ..Frame::default()
+        };
+        if let Some(fill) = fill {
+            let m = m.then_inner(Matrix::shift(x, y));
+            self.cover(&cover, &m, fill, frame, source);
+        }
     }
 
     fn tell_cut(&self, laid: &text::Laid) {
@@ -1858,6 +2286,7 @@ impl<'d, 'a> Page<'d, 'a> {
                     first.size
                 },
                 face: first.face.clone(),
+                upright: Upright::None,
                 spans,
             });
         }
@@ -1870,17 +2299,19 @@ impl<'d, 'a> Page<'d, 'a> {
         let near = || own.into_iter().chain(chars.near.iter().copied());
         let all = || near().chain(chars.far.iter().copied());
         let flag = |n: &str| all().find_map(|e| yes(e, n));
-        let solid = |e: &Element| -> Option<Rgba> {
-            match self.look.fill(fill_of(e)?, None) {
-                Fill::Solid(c) => Some(c),
+        let solid = |e: &Element| -> Option<(Rgba, Option<Fill>)> {
+            let fill = self.look.fill(fill_of(e)?, None);
+            let c = match &fill {
+                Fill::Solid(c) => return Some((*c, None)),
+                Fill::None => return Some(([0; 4], None)),
                 Fill::Linear { stops, .. } | Fill::Path { stops, .. } => {
-                    self.look
-                        .note("text with a gradient is drawn in one colour");
-                    stops.first().map(|s| s.1)
+                    stops.first().map_or([0, 0, 0, 255], |s| s.1)
                 }
-                Fill::None => Some([0; 4]),
-                _ => None,
-            }
+                Fill::Pattern { fore, .. } => *fore,
+                Fill::Picture { .. } => [128, 128, 128, 255],
+                Fill::Group => return None,
+            };
+            Some((c, Some(fill)))
         };
         let link = own.and_then(|o| o.child(ns::A, "hlinkClick"));
         // A link has the colour of links, unless it says that it keeps its own.
@@ -1893,15 +2324,16 @@ impl<'d, 'a> Page<'d, 'a> {
             .filter(|_| !keeps)
             .and_then(|_| self.look.slot("hlink"))
             .map(|[r, g, b]| [r, g, b, 255]);
-        let color = linked
+        let (color, fill) = linked
+            .map(|c| (c, None))
             .or_else(|| near().find_map(solid))
-            .or(styles.color)
+            .or(styles.color.map(|c| (c, None)))
             .or_else(|| chars.far.iter().find_map(|e| solid(e)))
             .or_else(|| {
                 let [r, g, b] = self.look.slot("tx1")?;
-                Some([r, g, b, 255])
+                Some(([r, g, b, 255], None))
             })
-            .unwrap_or([0, 0, 0, 255]);
+            .unwrap_or(([0, 0, 0, 255], None));
         let face = |e: &'_ Element| -> Option<String> {
             let name = e.child(ns::A, "latin")?.attr("typeface")?;
             Some(self.look.typeface(name).to_owned())
@@ -1919,18 +2351,24 @@ impl<'d, 'a> Page<'d, 'a> {
         }
         let edge = near()
             .find_map(|e| e.child(ns::A, "ln"))
-            .and_then(|l| self.look.line(&[l], None))
-            .and_then(|l| match l.fill {
-                Fill::Solid(c) => Some((l.pen.width, c)),
-                _ => None,
-            });
-        if near()
+            .and_then(|l| self.look.line(&[l], None));
+        let (edge, rich) = match edge {
+            Some(l) => match &l.fill {
+                Fill::Solid(c) => (Some((l.pen.width, *c)), None),
+                _ => (None, Some(l)),
+            },
+            None => (None, None),
+        };
+        let effects = near()
             .find_map(|e| e.child(ns::A, "effectLst"))
-            .is_some_and(|e| e.elements().next().is_some())
-        {
-            self.look
-                .note("shadows and other effects of text are not drawn");
-        }
+            .map(|e| self.look.effects(Some(e), None))
+            .unwrap_or_default();
+        let fancy = Fancy {
+            fill,
+            edge: rich,
+            effects,
+        };
+        let fancy = (fancy != Fancy::default()).then(|| Rc::new(fancy));
         let raise = own.and_then(|o| share(o, "baseline")).unwrap_or(0.0);
         let size = all().find_map(|e| number(e, "sz")).unwrap_or(1800.0) / 100.0;
         // PowerPoint rounds sizes an automatic fit made to whole points.
@@ -1943,13 +2381,18 @@ impl<'d, 'a> Page<'d, 'a> {
         if raise != 0.0 {
             size *= 0.66;
         }
-        let bold = flag("b").or(styles.bold).unwrap_or(false);
+        // What the style of a table says goes before the usual styles.
+        let kept = |n: &str, style: Option<bool>| {
+            let close = near().find_map(|e| yes(e, n));
+            close.or(style).or_else(|| flag(n)).unwrap_or(false)
+        };
+        let bold = kept("b", styles.bold);
         let heavy = face.to_ascii_lowercase();
         Span {
             text: text.to_owned(),
             size,
             bold: bold || heavy.contains("semibold") || heavy.contains("black"),
-            italic: flag("i").or(styles.italic).unwrap_or(false),
+            italic: kept("i", styles.italic),
             underline: link.is_some()
                 || all().find_map(|e| e.attr("u")).is_some_and(|u| u != "none"),
             strike: all()
@@ -1963,6 +2406,8 @@ impl<'d, 'a> Page<'d, 'a> {
             tracking: all().find_map(|e| number(e, "spc")).unwrap_or(0.0) / 100.0,
             face: Face::of(&face),
             edge,
+            fancy,
+            upright: Upright::None,
             formula: None,
             picture: None,
         }
@@ -2187,6 +2632,15 @@ impl<'d, 'a> Page<'d, 'a> {
             })
             .unwrap_or(first.color);
         let numbered = kind.local() == "buAutoNum";
+        // It has the fill of the text unless it has a colour of its own.
+        let own = props().any(|e| e.local() == "buClr");
+        let fancy = first.fancy.as_ref().map(|f| {
+            Rc::new(Fancy {
+                fill: f.fill.clone().filter(|_| !own),
+                edge: f.edge.clone().filter(|_| numbered),
+                effects: f.effects.clone(),
+            })
+        });
         Some(Span {
             text,
             size: size.clamp(0.5, 4000.0),
@@ -2204,6 +2658,8 @@ impl<'d, 'a> Page<'d, 'a> {
                 Face::ARIAL
             },
             edge: first.edge.filter(|_| numbered),
+            fancy,
+            upright: Upright::None,
             formula: None,
             picture: None,
         })
@@ -2223,7 +2679,13 @@ impl<'d, 'a> Page<'d, 'a> {
             let list = table
                 .child(ns::A, "tblPr")
                 .and_then(|p| p.child(ns::A, "effectLst"));
-            let effects = self.look.effects(list, None);
+            let style = self.table_style(table).0;
+            let ground = style.as_ref().and_then(|s| s.child(ns::A, "tblBg"));
+            let of_style = ground
+                .and_then(|b| b.child(ns::A, "effectRef"))
+                .and_then(|r| Some((number(r, "idx")? as u32, self.look.color_in(r, None))));
+            let list = list.or_else(|| ground?.path(ns::A, &["effect", "effectLst"]));
+            let effects = self.look.effects(list, of_style);
             if self.layers(&effects, false, "a table") {
                 // The words of a table have no shadow and no reflection.
                 self.wordless = true;
@@ -2233,14 +2695,14 @@ impl<'d, 'a> Page<'d, 'a> {
                     (&frame, 0.0),
                     &Stand::default(),
                     None,
-                    |page| {
+                    &|page| {
                         page.graphic(el, source, space);
                     },
                 );
                 self.wordless = false;
-                self.layered = true;
+                self.alone = true;
                 self.graphic(el, source, space);
-                self.layered = false;
+                self.alone = false;
                 return;
             }
             self.table(table, &m, source);
@@ -2365,6 +2827,37 @@ impl<'d, 'a> Page<'d, 'a> {
         self.canvas.fill(&o, m, &Paint::Solid(grey));
     }
 
+    /// The style of a table, and whether it has plain lines for want of one.
+    fn table_style(&self, table: &Element) -> (Option<Element>, bool) {
+        let id = table
+            .child(ns::A, "tblPr")
+            .and_then(|p| p.child(ns::A, "tableStyleId"))
+            .map(|e| e.text().trim().to_owned());
+        // Without a style, lines that are not said anything about are there.
+        let Some(id) = id else { return (None, true) };
+        let listed = self
+            .deck
+            .table_styles
+            .iter()
+            .flat_map(Element::elements)
+            .find(|s| s.attr("styleId") == Some(&id));
+        if let Some(s) = listed {
+            return (Some(s.clone()), false);
+        }
+        match id.to_ascii_uppercase().as_str() {
+            "{5940675A-B579-460E-94D1-54222C63F5DA}" => (None, true),
+            "{2D5ABB26-0587-4C30-8999-92F81FD0307C}" => (None, false),
+            _ => {
+                let known = crate::tables::known(&id);
+                if known.is_none() {
+                    self.look
+                        .note("a table style that is not in the file is left out");
+                }
+                (known, false)
+            }
+        }
+    }
+
     fn table(&mut self, table: &Element, m: &Matrix, source: Source) {
         let widths: Vec<f64> = table
             .child(ns::A, "tblGrid")
@@ -2379,37 +2872,12 @@ impl<'d, 'a> Page<'d, 'a> {
         }
         let props = table.child(ns::A, "tblPr");
         let on = |n: &str| props.and_then(|p| yes(p, n)).unwrap_or(false);
-        let id = props
-            .and_then(|p| p.child(ns::A, "tableStyleId"))
-            .map(|e| e.text().trim().to_owned());
-        let usual = MEDIUM_2.get_or_init(medium_2);
-        // Without a style, lines that are not said anything about are there.
-        let grid = match id.as_deref() {
-            None | Some("{5940675A-B579-460E-94D1-54222C63F5DA}") => GRID.get_or_init(grid_line),
-            Some(_) => &None,
+        let (style, gridded) = self.table_style(table);
+        let grid = if gridded {
+            GRID.get_or_init(grid_line)
+        } else {
+            &None
         };
-        let style: Option<Element> = id.as_deref().and_then(|id| {
-            let listed = self
-                .deck
-                .table_styles
-                .iter()
-                .flat_map(Element::elements)
-                .find(|s| s.attr("styleId") == Some(id));
-            match listed {
-                Some(s) => Some(s.clone()),
-                None if id.eq_ignore_ascii_case("{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}") => {
-                    usual.clone()
-                }
-                // No style, and no style with a grid.
-                None if id.eq_ignore_ascii_case("{2D5ABB26-0587-4C30-8999-92F81FD0307C}") => None,
-                None if grid.is_some() => None,
-                None => {
-                    self.look
-                        .note("a table style that is not in the file is left out");
-                    None
-                }
-            }
-        });
         let (count_r, count_c) = (rows.len(), widths.len());
         // The pieces of the style for a cell, the strongest first.
         let pieces = |r: usize, c: usize| -> Vec<&Element> {
@@ -2417,6 +2885,18 @@ impl<'d, 'a> Page<'d, 'a> {
             let (first_r, last_r) = (on("firstRow"), on("lastRow"));
             let (first_c, last_c) = (on("firstCol"), on("lastCol"));
             let mut names = Vec::new();
+            let (at_top, at_end) = (first_r && r == 0, last_r && r + 1 == count_r);
+            let (at_left, at_right) = (first_c && c == 0, last_c && c + 1 == count_c);
+            for (name, there) in [
+                ("nwCell", at_top && at_left),
+                ("neCell", at_top && at_right),
+                ("swCell", at_end && at_left),
+                ("seCell", at_end && at_right),
+            ] {
+                if there {
+                    names.push(name);
+                }
+            }
             if first_r && r == 0 {
                 names.push("firstRow");
             }
@@ -2573,6 +3053,26 @@ impl<'d, 'a> Page<'d, 'a> {
             let (x, y) = (xs[c.c], ys[c.r]);
             (x, y, xs[c.c + c.cols] - x, ys[c.r + c.rows] - y)
         };
+        if let Some(ground) = style.as_ref().and_then(|s| s.child(ns::A, "tblBg")) {
+            let fill = ground
+                .child(ns::A, "fill")
+                .and_then(fill_of)
+                .map(|f| self.look.fill(f, None))
+                .or_else(|| {
+                    let r = ground.child(ns::A, "fillRef")?;
+                    let i = number(r, "idx")? as u32;
+                    Some(self.look.style_fill(i, self.look.color_in(r, None)))
+                });
+            let (w, h) = (xs[count_c], ys[count_r]);
+            let frame = Frame {
+                w,
+                h,
+                ..Frame::default()
+            };
+            if let Some(fill) = fill {
+                self.fill(&Outline::rect(0.0, 0.0, w, h), m, &fill, frame, source);
+            }
+        }
         // Fills, then lines, then text, so that no cell hides its neighbour.
         for cell in &cells {
             let (x, y, w, h) = place(cell);
@@ -2617,15 +3117,24 @@ impl<'d, 'a> Page<'d, 'a> {
                 said.extend((cell.r..cell.r + cell.rows).map(|r| (r, beside, false)));
             }
         }
+        // A line between two cells is that of the stronger part of the style,
+        // also where that part says that there is none.
+        let mut strongest: HashMap<(usize, usize, bool), usize> = HashMap::new();
+        let mut lines = Vec::new();
         for cell in &cells {
+            if self.canvas.late() {
+                return;
+            }
             let (x, y, w, h) = place(cell);
+            let (end_r, end_c) = (cell.r + cell.rows, cell.c + cell.cols);
+            let parts = pieces(cell.r, cell.c);
             let sides = [
                 ("lnL", "left", "insideV", cell.c == 0, [(x, y), (x, y + h)]),
                 (
                     "lnR",
                     "right",
                     "insideV",
-                    cell.c + cell.cols == count_c,
+                    end_c == count_c,
                     [(x + w, y), (x + w, y + h)],
                 ),
                 ("lnT", "top", "insideH", cell.r == 0, [(x, y), (x + w, y)]),
@@ -2633,49 +3142,70 @@ impl<'d, 'a> Page<'d, 'a> {
                     "lnB",
                     "bottom",
                     "insideH",
-                    cell.r + cell.rows == count_r,
+                    end_r == count_r,
                     [(x, y + h), (x + w, y + h)],
                 ),
                 ("lnTlToBr", "", "", true, [(x, y), (x + w, y + h)]),
                 ("lnBlToTr", "", "", true, [(x, y + h), (x + w, y)]),
             ];
-            for (own, outer, inner, edge, [a, b]) in sides {
+            for (own, outer, inner, edge, ends) in sides {
                 if own == "lnT" && said.contains(&(cell.r, cell.c, true))
                     || own == "lnL" && said.contains(&(cell.r, cell.c, false))
                 {
                     continue;
                 }
-                let line = match cell.props.and_then(|p| p.child(ns::A, own)) {
-                    Some(l) => self.look.line(&[l], None),
-                    None if grid.is_some() && !outer.is_empty() => {
-                        let line = grid.as_ref().map(|l| self.look.line(&[l], None));
-                        line.flatten()
+                let found = match cell.props.and_then(|p| p.child(ns::A, own)) {
+                    Some(l) => Some((20, self.look.line(&[l], None))),
+                    None if outer.is_empty() => None,
+                    None if grid.is_some() => {
+                        let line = grid.as_ref().and_then(|l| self.look.line(&[l], None));
+                        Some((19, line))
                     }
-                    None => pieces(cell.r, cell.c)
-                        .into_iter()
-                        .find_map(|p| {
-                            let name = if edge || p.local() != "wholeTbl" {
-                                outer
-                            } else {
-                                inner
-                            };
-                            let side = p.path(ns::A, &["tcStyle", "tcBdr", name])?;
-                            if let Some(l) = side.child(ns::A, "ln") {
-                                return Some(self.look.line(&[l], None));
-                            }
+                    None => parts.iter().find_map(|p| {
+                        // Rows end only above and below before the edge of
+                        // the table, columns only at their sides.
+                        let within = match p.local() {
+                            "wholeTbl" => true,
+                            "firstRow" | "lastRow" | "band1H" | "band2H" => inner == "insideV",
+                            "firstCol" | "lastCol" | "band1V" | "band2V" => inner == "insideH",
+                            _ => false,
+                        };
+                        let name = if edge || !within { outer } else { inner };
+                        let side = p.path(ns::A, &["tcStyle", "tcBdr", name])?;
+                        let line = if let Some(l) = side.child(ns::A, "ln") {
+                            self.look.line(&[l], None)
+                        } else {
                             let r = side.child(ns::A, "lnRef")?;
                             let i = number(r, "idx")? as u32;
-                            Some(self.look.line(&[], Some((i, self.look.color_in(r, None)))))
-                        })
-                        .flatten(),
+                            self.look.line(&[], Some((i, self.look.color_in(r, None))))
+                        };
+                        Some((rank(p.local()), line))
+                    }),
                 };
-                if let Some(line) = line {
-                    let o = Outline(vec![Step::Move(a.0, a.1), Step::Line(b.0, b.1)]);
-                    let frame = Frame::default();
-                    if let Some(c) = self.canvas.cover(&o, m, Some(&line.pen)) {
-                        self.cover(&c, m, &line.fill, frame, source);
-                    }
+                let Some((strength, line)) = found else {
+                    continue;
+                };
+                let first = match own {
+                    "lnL" => (cell.r, cell.c, false),
+                    "lnR" => (cell.r, end_c, false),
+                    "lnT" => (cell.r, cell.c, true),
+                    "lnB" => (end_r, cell.c, true),
+                    _ => (usize::MAX, usize::MAX, false),
+                };
+                if first.0 != usize::MAX {
+                    let most = strongest.entry(first).or_insert(strength);
+                    *most = strength.max(*most);
                 }
+                lines.push((first, strength, line, ends));
+            }
+        }
+        lines.retain(|(at, strength, ..)| strongest.get(at).is_none_or(|most| strength >= most));
+        lines.sort_by_key(|l| l.1);
+        for (_, _, line, [a, b]) in lines {
+            let Some(line) = line else { continue };
+            let o = Outline(vec![Step::Move(a.0, a.1), Step::Line(b.0, b.1)]);
+            if let Some(c) = self.canvas.cover(&o, m, Some(&line.pen)) {
+                self.cover(&c, m, &line.fill, Frame::default(), source);
             }
         }
         for cell in &cells {
@@ -2684,34 +3214,52 @@ impl<'d, 'a> Page<'d, 'a> {
             }
             let (x, y, w, h) = place(cell);
             let [l, t, r, b] = cell.insets;
-            let width = (w - l - r).max(1.0);
+            // Text that runs downwards: the room in the cell lies on its
+            // side.
+            let run = Run::of(cell.props.and_then(|p| p.attr("vert")));
+            let (mut x, mut y, mut w, mut h) = (x + l, y + t, w - l - r, h - t - b);
+            let mut m = *m;
+            if run.turn != 0.0 {
+                let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+                m = m.then_inner(Matrix::turn(run.turn, cx, cy));
+                (x, y, w, h) = (cx - h / 2.0, cy - w / 2.0, h, w);
+            }
+            let width = w.max(1.0);
             if self.canvas.late() || self.wordless {
                 return;
             }
-            let laid = text::lay(&cell.paras, Some(width), 1.0, 0.0);
+            let turned;
+            let paras = if run.upright == Upright::None {
+                &cell.paras
+            } else {
+                let mut own = cell.paras.clone();
+                run.stand(&mut own);
+                turned = own;
+                &turned
+            };
+            let mut laid = text::lay(paras, Some(width), 1.0, 0.0);
+            laid.back = run.back;
             self.tell_cut(&laid);
             let anchor = match cell.props.and_then(|p| p.attr("anchor")) {
                 Some("ctr") => Anchor::Middle,
                 Some("b") => Anchor::Bottom,
                 _ => Anchor::Top,
             };
-            if cell
-                .props
-                .and_then(|p| p.attr("vert"))
-                .is_some_and(|v| v != "horz")
-            {
-                self.look.note("turned text in a table is drawn upright");
-            }
+            let mut board = self.board(paras, false);
             let whole = laid.draw(
-                &mut self.canvas,
-                m,
-                &cell.paras,
-                (x + l, y + t, width, h - t - b),
+                &mut board,
+                &m,
+                paras,
+                (x, y, width, h),
                 anchor,
                 (1, 0.0),
                 false,
             );
+            let kept = board.kept;
             self.tell_missing(whole);
+            if let Some(kept) = kept {
+                self.marks(&kept, &m, source.part);
+            }
         }
     }
 
@@ -2785,6 +3333,98 @@ impl<'d, 'a> Page<'d, 'a> {
     }
 }
 
+/// The values of the guides a preset is changed by.
+fn guides(el: &Element) -> Vec<(String, f64)> {
+    let list = el.child(ns::A, "avLst");
+    list.into_iter()
+        .flat_map(Element::elements)
+        .take(16)
+        .filter_map(|g| {
+            let v = g.attr("fmla")?.strip_prefix("val ")?.trim().parse::<f64>();
+            let v = v.ok().filter(|v| v.is_finite())?;
+            Some((g.attr("name")?.to_owned(), v))
+        })
+        .collect()
+}
+
+/// Which way the lines of a text run.
+struct Run {
+    /// How far the text as a whole is turned, in degrees.
+    turn: f64,
+    upright: Upright,
+    /// Whether its lines follow each other from left to right, although they
+    /// run downwards.
+    back: bool,
+}
+
+impl Run {
+    fn of(vert: Option<&str>) -> Self {
+        let (turn, upright, back) = match vert {
+            Some("vert") => (90.0, Upright::None, false),
+            Some("vert270") => (-90.0, Upright::None, false),
+            Some("eaVert") => (90.0, Upright::Wide, false),
+            Some("mongolianVert") => (90.0, Upright::Wide, true),
+            Some("wordArtVert") => (90.0, Upright::All, true),
+            Some("wordArtVertRtl") => (90.0, Upright::All, false),
+            _ => (0.0, Upright::None, false),
+        };
+        Self {
+            turn,
+            upright,
+            back,
+        }
+    }
+
+    fn stand(&self, paras: &mut [Para]) {
+        if self.upright == Upright::None {
+            return;
+        }
+        for p in paras {
+            p.upright = self.upright;
+            for s in p.spans.iter_mut().chain(&mut p.bullet) {
+                s.upright = self.upright;
+            }
+        }
+    }
+}
+
+/// Where something lies that casts a shadow.
+#[derive(Clone, Copy)]
+struct Place {
+    /// From its own points to the pixels.
+    m: Matrix,
+    /// Its box: x, y, width and height.
+    frame: [f64; 4],
+    /// Where letters stand, which are mirrored there.
+    foot: Option<f64>,
+}
+
+impl Place {
+    /// What has no frame of its own, such as the bars of a chart, has that
+    /// of its picture.
+    fn or_that_of(&self, layer: &crate::canvas::Layer) -> Self {
+        if self.frame[2] > 0.0 || self.frame[3] > 0.0 {
+            return *self;
+        }
+        let c = layer.cover();
+        Self {
+            m: Matrix::ONE,
+            frame: [c.left as f64, c.top as f64, c.width as f64, c.height as f64],
+            foot: None,
+        }
+    }
+
+    /// The box around it in the picture: left, top, right, bottom.
+    fn bounds(&self) -> [f64; 4] {
+        let [x, y, w, h] = self.frame;
+        let ends = [(x, y), (x + w, y), (x, y + h), (x + w, y + h)];
+        let ends = ends.map(|(x, y)| self.m.apply(x, y));
+        let low = |f: fn(&(f64, f64)) -> f64| ends.iter().map(f).fold(f64::INFINITY, f64::min);
+        let high = |f: fn(&(f64, f64)) -> f64| ends.iter().map(f).fold(f64::NEG_INFINITY, f64::max);
+        [low(|p| p.0), low(|p| p.1), high(|p| p.0), high(|p| p.1)]
+    }
+}
+
 /// How many marks of a series get their effects one by one; more are taken
 /// together.
 const MAX_APART: usize = 60;
@@ -2803,26 +3443,37 @@ enum MarkPaint {
 
 impl Page<'_, '_> {
     /// Keeps the marks of a series from now on if it has effects.
-    pub fn begin_marks(&mut self, props: Option<&Element>) {
-        self.marks = props
-            .is_some_and(|p| {
+    pub fn begin_marks(&mut self, props: Option<&Element>, style: Option<u32>) {
+        let own = props.is_some_and(|p| p.child(ns::A, "effectLst").is_some());
+        let styled = style
+            .filter(|_| !own)
+            .and_then(|i| self.look.effect_style(i)?.child(ns::A, "effectLst"))
+            .is_some_and(|l| l.elements().next().is_some());
+        self.marks = (styled
+            || props.is_some_and(|p| {
                 ["effectLst", "sp3d"].iter().any(|n| {
                     p.child(ns::A, n)
                         .is_some_and(|e| e.elements().next().is_some())
                 })
-            })
-            .then(Vec::new);
+            }))
+        .then(Vec::new);
     }
 
     /// Draws what was kept, with these effects.
-    pub fn end_marks(&mut self, props: Option<&Element>, m: &Matrix) {
-        let (Some(marks), Some(props)) = (self.marks.take(), props) else {
+    pub fn end_marks(&mut self, props: Option<&Element>, style: Option<u32>, m: &Matrix) {
+        let Some(marks) = self.marks.take() else {
             return;
         };
-        let effects = self.look.effects(props.child(ns::A, "effectLst"), None);
+        let effects = self.look.effects(
+            props.and_then(|p| p.child(ns::A, "effectLst")),
+            style.map(|i| (i, None)),
+        );
         // Nothing in a chart is turned.
-        let body = Solid::of(None, props.child(ns::A, "sp3d"), &self.look);
-        let stand = Stand { body, words: None };
+        let body = Solid::of(None, props.and_then(|p| p.child(ns::A, "sp3d")), &self.look);
+        let stand = Stand {
+            body,
+            ..Stand::default()
+        };
         let draw = |page: &mut Self, marks: &[Drawn]| {
             for mark in marks {
                 match &mark.paint {
@@ -2844,11 +3495,18 @@ impl Page<'_, '_> {
             // The lines between slices lie over their edges.
             let solid = stand != Stand::default() && one.iter().any(fills);
             let (body, lines) = one.split_at(if solid { 1 } else { one.len() });
-            self.layer(&effects, m, (&frame, 0.0), &stand, None, |page| {
-                if page.only != Some(Only::Words) {
-                    draw(page, body);
-                }
-            });
+            self.layer(
+                &effects,
+                m,
+                (&frame, 0.0),
+                &stand,
+                None,
+                &|page: &mut Self| {
+                    if page.only != Some(Only::Words) {
+                        draw(page, body);
+                    }
+                },
+            );
             draw(self, lines);
         }
     }
@@ -3109,8 +3767,6 @@ fn numeral(n: u32, scheme: &str) -> String {
     }
 }
 
-/// The style PowerPoint gives new tables; files name it without holding it.
-static MEDIUM_2: std::sync::OnceLock<Option<Element>> = std::sync::OnceLock::new();
 /// The namespace of the drawings of diagrams.
 const DRAWN: &str = "http://schemas.microsoft.com/office/drawing/2008/diagram";
 
@@ -3125,44 +3781,18 @@ fn grid_line() -> Option<Element> {
     kheru_ooxml::xml::parse(xml.as_bytes(), &kheru_ooxml::Limits::default()).ok()
 }
 
-fn medium_2() -> Option<Element> {
-    let line = |n: &str, w: u32| {
-        format!(
-            r#"<a:{n}><a:ln w="{w}"><a:solidFill><a:schemeClr val="bg1"/></a:solidFill></a:ln></a:{n}>"#
-        )
-    };
-    let all: String = ["left", "right", "top", "bottom", "insideH", "insideV"]
-        .map(|n| line(n, 12_700))
-        .concat();
-    let fill = |tint: &str| {
-        format!(
-            r#"<a:fill><a:solidFill><a:schemeClr val="accent1">{tint}</a:schemeClr></a:solidFill></a:fill>"#
-        )
-    };
-    let head = |n: &str, edge: &str| {
-        format!(
-            r#"<a:{n}><a:tcTxStyle b="on"><a:schemeClr val="bg1"/></a:tcTxStyle><a:tcStyle><a:tcBdr>{edge}</a:tcBdr>{}</a:tcStyle></a:{n}>"#,
-            fill("")
-        )
-    };
-    let band = |n: &str| {
-        format!(
-            "<a:{n}><a:tcStyle><a:tcBdr/>{}</a:tcStyle></a:{n}>",
-            fill(r#"<a:tint val="40000"/>"#)
-        )
-    };
-    let xml = format!(
-        r#"<a:tblStyle xmlns:a="{}"><a:wholeTbl><a:tcTxStyle><a:schemeClr val="dk1"/></a:tcTxStyle><a:tcStyle><a:tcBdr>{all}</a:tcBdr>{}</a:tcStyle></a:wholeTbl>{}{}{}{}{}{}</a:tblStyle>"#,
-        ns::A,
-        fill(r#"<a:tint val="20000"/>"#),
-        band("band1H"),
-        band("band1V"),
-        head("lastCol", ""),
-        head("firstCol", ""),
-        head("lastRow", &line("top", 38_100)),
-        head("firstRow", &line("bottom", 38_100)),
-    );
-    kheru_ooxml::xml::parse(xml.as_bytes(), &Default::default()).ok()
+/// How strong a part of a table style is beside the others.
+fn rank(part: &str) -> usize {
+    match part {
+        "wholeTbl" => 1,
+        "band1V" | "band2V" => 2,
+        "band1H" | "band2H" => 3,
+        "lastCol" => 4,
+        "firstCol" => 5,
+        "lastRow" => 6,
+        "firstRow" => 7,
+        _ => 8,
+    }
 }
 
 /// The writing a character belongs to, as themes name it, if it has
@@ -3234,7 +3864,6 @@ mod tests {
     fn signs_of_symbol_fonts_are_known() {
         assert_eq!(symbol("\u{F0A7}", "Wingdings"), "■");
         assert_eq!(symbol("–", "Arial"), "–");
-        assert!(medium_2().is_some());
     }
 
     #[test]

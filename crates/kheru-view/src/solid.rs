@@ -242,8 +242,9 @@ fn matter(name: &str) -> Matter {
         "dkEdge" => (1.0, 250.0, -0.6),
         "softEdge" => (1.0, 250.0, 0.6),
         "flat" => (1.0, 250.0, -0.6),
-        "powder" | "translucentPowder" => (0.35, 20.0, 0.4),
-        "clear" => (1.0, 60.0, 0.4),
+        "powder" => (0.35, 20.0, 0.4),
+        "translucentPowder" => (0.35, 20.0, 0.0),
+        "clear" => (1.0, 60.0, 0.0),
         _ => (0.0, 1.0, 0.0),
     };
     Matter { gloss, small, rim }
@@ -503,11 +504,13 @@ impl Solid {
                 from[0] * sin + from[1] * cos,
                 from[2],
             ];
-            let half = unit([from[0] + eye[0], from[1] + eye[1], from[2] + eye[2]]);
-            let (hits, shines) = (
-                dot(normal, from).max(0.0),
-                dot(normal, half).max(0.0).powf(made.small) * made.gloss * 255.0,
-            );
+            // The reflex is seen where the light is thrown to the eye. Around
+            // a ball that is as wide as with four to five times the power on
+            // the way halfway between the two, by which it was measured.
+            let hits = dot(normal, from);
+            let thrown = 2.0 * hits * dot(normal, eye) - dot(from, eye);
+            let shines = thrown.max(0.0).powf(made.small / 5.0) * made.gloss * 255.0;
+            let hits = hits.max(0.0);
             for i in 0..3 {
                 dull[i] += color[i] * hits;
                 gloss[i] += shine[i] * shines;
@@ -519,16 +522,18 @@ impl Solid {
             "powder" | "translucentPowder" => surface.face([0.0; 3]),
             _ => ([0.0; 3], 1.0),
         };
-        // What powder adds was measured from the front.
-        let ahead = {
-            let mut all = rig.around;
-            for (from, color, _) in rig.lamps {
-                for i in 0..3 {
-                    all[i] += color[i] * from[2].max(0.0);
-                }
+        // What powder adds was measured from the front, with the reflexes
+        // there.
+        let (mut ahead, mut seen) = (rig.around, [0.0; 3]);
+        for (from, color, shine) in rig.lamps {
+            let shines = from[2].max(0.0).powf(made.small / 5.0) * made.gloss * 255.0;
+            for i in 0..3 {
+                ahead[i] += color[i] * from[2].max(0.0);
+                seen[i] += shine[i] * shines;
             }
-            all.map(|v| v.max(0.2))
-        };
+        }
+        let ahead = ahead.map(|v| v.max(0.2));
+        let powder = [0, 1, 2].map(|i| (powder[i] - seen[i]).max(0.0));
         [0, 1, 2].map(|i| {
             let base = match surface.material {
                 "flat" => color[i],
@@ -668,7 +673,14 @@ impl Solid {
                         hit.normal
                     };
                     let rgb = self.lit(rgb, normal, eye);
-                    let a = a * hides;
+                    // Clear things hide more of what is behind them the more they
+                    // turn away, and powder the less.
+                    let faces = dot(normal, eye).clamp(0.0, 1.0);
+                    let a = a * match hides {
+                        h if h >= 1.0 => 1.0,
+                        h if h < 0.5 => 1.0 - (1.0 - h) * faces,
+                        h => h * faces,
+                    };
                     for i in 0..3 {
                         sum[i] += rgb[i] * a;
                     }

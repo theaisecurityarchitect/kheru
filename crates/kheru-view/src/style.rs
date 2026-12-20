@@ -8,7 +8,7 @@ use kheru_ooxml::theme::Theme;
 use kheru_ooxml::{Element, ns};
 use zeno::{Cap, Join};
 
-use crate::canvas::{Change, Pen, Rgba};
+use crate::canvas::{Alpha, Change, Overlay, Pen, Rgba};
 use crate::preset::Shade;
 
 /// A fill with its colours worked out.
@@ -104,7 +104,7 @@ pub enum EndKind {
 }
 
 /// A line around or through a shape.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Line {
     pub fill: Fill,
     pub pen: Pen,
@@ -112,9 +112,58 @@ pub struct Line {
     pub tail: Option<End>,
 }
 
+/// How a shadow or a mirror image is pressed and leans, from a point that
+/// stays where it is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Lean {
+    pub scale: (f64, f64),
+    /// How far it goes across for each step down, and down for each across.
+    pub skew: (f64, f64),
+    /// The point that stays, as shares of the box around the shape.
+    pub at: (f64, f64),
+    /// Whether all of it turns with the shape.
+    pub turns: bool,
+}
+
+impl Lean {
+    const NONE: Self = Self {
+        scale: (1.0, 1.0),
+        skew: (0.0, 0.0),
+        at: (0.5, 1.0),
+        turns: false,
+    };
+
+    fn read(e: &Element) -> Self {
+        let size = |n: &str| share(e, n).unwrap_or(1.0).clamp(-100.0, 100.0);
+        let skew = |n: &str| {
+            let a = number(e, n).unwrap_or(0.0) / 60_000.0;
+            a.clamp(-89.0, 89.0).to_radians().tan()
+        };
+        let side = e.attr("algn").unwrap_or("b");
+        let of = |low: char, high: char| match side {
+            "ctr" => 0.5,
+            s if s.contains(low) => 0.0,
+            s if s.contains(high) => 1.0,
+            _ => 0.5,
+        };
+        Self {
+            scale: (size("sx"), size("sy")),
+            skew: (skew("kx"), skew("ky")),
+            at: (of('l', 'r'), of('t', 'b')),
+            turns: yes(e, "rotWithShape").unwrap_or(true),
+        }
+    }
+
+    /// Whether the shape is only moved.
+    pub fn is_plain(&self) -> bool {
+        self.scale == (1.0, 1.0) && self.skew == (0.0, 0.0)
+    }
+}
+
 /// A shadow or glow.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Soft {
+    pub lean: Lean,
     pub color: Rgba,
     pub blur: f64,
     pub dx: f64,
@@ -132,15 +181,41 @@ pub struct Effects {
     pub mirror: Option<Mirror>,
 }
 
+impl Effects {
+    /// The same as PowerPoint draws them on letters of a size: what goes
+    /// inwards is weaker on small ones, and mirror images of large ones are
+    /// further away.
+    pub fn on_letters(&self, size: f64) -> Self {
+        let mut out = self.clone();
+        let by = (size / 64.0).min(1.0);
+        out.edge *= by;
+        for s in &mut out.inner {
+            (s.blur, s.dx, s.dy) = (s.blur * by, s.dx * by, s.dy * by);
+        }
+        for s in out.soft.iter_mut().filter(|s| s.grow > 0.0) {
+            let by = (0.25 + size / 64.0).min(1.0);
+            (s.blur, s.grow) = (s.blur * by, s.grow * by);
+        }
+        if let Some(m) = &mut out.mirror {
+            let by = size / 18.0;
+            m.gap = (m.gap.0 * by, m.gap.1 * by);
+        }
+        out
+    }
+}
+
 /// A reflection, as a program draws it below a shape.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Mirror {
+    pub lean: Lean,
+    /// The direction in which it fades, in degrees.
+    pub fades: f64,
     /// How strong it is at the shape and where it ends, from 0 to 1.
     pub strong: (f64, f64),
     /// Where between the bottom and the top of the shape the fading begins
     /// and ends.
     pub reach: (f64, f64),
-    pub gap: f64,
+    pub gap: (f64, f64),
     pub blur: f64,
 }
 
@@ -201,7 +276,7 @@ pub fn fill_of(el: &Element) -> Option<&Element> {
         .find(|e| &*e.ns == ns::A && FILLS.contains(&e.local()))
 }
 
-fn to_linear(v: f64) -> f64 {
+pub fn to_linear(v: f64) -> f64 {
     if v <= 0.040_45 {
         v / 12.92
     } else {
@@ -209,7 +284,7 @@ fn to_linear(v: f64) -> f64 {
     }
 }
 
-fn from_linear(v: f64) -> f64 {
+pub fn from_linear(v: f64) -> f64 {
     let v = v.clamp(0.0, 1.0);
     if v <= 0.003_130_8 {
         v * 12.92
@@ -218,7 +293,7 @@ fn from_linear(v: f64) -> f64 {
     }
 }
 
-fn to_hsl([r, g, b]: [f64; 3]) -> [f64; 3] {
+pub fn to_hsl([r, g, b]: [f64; 3]) -> [f64; 3] {
     let (max, min) = (r.max(g).max(b), r.min(g).min(b));
     let (l, d) = ((max + min) / 2.0, max - min);
     if d <= 0.0 {
@@ -235,7 +310,7 @@ fn to_hsl([r, g, b]: [f64; 3]) -> [f64; 3] {
     [h / 6.0, s, l]
 }
 
-fn from_hsl([h, s, l]: [f64; 3]) -> [f64; 3] {
+pub fn from_hsl([h, s, l]: [f64; 3]) -> [f64; 3] {
     let (s, l) = (s.clamp(0.0, 1.0), l.clamp(0.0, 1.0));
     let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
     let h = h.rem_euclid(1.0) * 6.0;
@@ -252,37 +327,77 @@ fn from_hsl([h, s, l]: [f64; 3]) -> [f64; 3] {
     [r + m, g + m, b + m]
 }
 
+/// The colours with names of their own, in the order of the alphabet. The
+/// same names stand in web pages.
+#[rustfmt::skip]
+const NAMED: [(&str, u32); 140] = [
+    ("aliceblue", 0xF0F8FF), ("antiquewhite", 0xFAEBD7), ("aqua", 0x00FFFF),
+    ("aquamarine", 0x7FFFD4), ("azure", 0xF0FFFF), ("beige", 0xF5F5DC),
+    ("bisque", 0xFFE4C4), ("black", 0x000000), ("blanchedalmond", 0xFFEBCD),
+    ("blue", 0x0000FF), ("blueviolet", 0x8A2BE2), ("brown", 0xA52A2A),
+    ("burlywood", 0xDEB887), ("cadetblue", 0x5F9EA0), ("chartreuse", 0x7FFF00),
+    ("chocolate", 0xD2691E), ("coral", 0xFF7F50), ("cornflowerblue", 0x6495ED),
+    ("cornsilk", 0xFFF8DC), ("crimson", 0xDC143C), ("cyan", 0x00FFFF),
+    ("darkblue", 0x00008B), ("darkcyan", 0x008B8B), ("darkgoldenrod", 0xB8860B),
+    ("darkgray", 0xA9A9A9), ("darkgreen", 0x006400), ("darkkhaki", 0xBDB76B),
+    ("darkmagenta", 0x8B008B), ("darkolivegreen", 0x556B2F), ("darkorange", 0xFF8C00),
+    ("darkorchid", 0x9932CC), ("darkred", 0x8B0000), ("darksalmon", 0xE9967A),
+    ("darkseagreen", 0x8FBC8F), ("darkslateblue", 0x483D8B), ("darkslategray", 0x2F4F4F),
+    ("darkturquoise", 0x00CED1), ("darkviolet", 0x9400D3), ("deeppink", 0xFF1493),
+    ("deepskyblue", 0x00BFFF), ("dimgray", 0x696969), ("dodgerblue", 0x1E90FF),
+    ("firebrick", 0xB22222), ("floralwhite", 0xFFFAF0), ("forestgreen", 0x228B22),
+    ("fuchsia", 0xFF00FF), ("gainsboro", 0xDCDCDC), ("ghostwhite", 0xF8F8FF),
+    ("gold", 0xFFD700), ("goldenrod", 0xDAA520), ("gray", 0x808080),
+    ("green", 0x008000), ("greenyellow", 0xADFF2F), ("honeydew", 0xF0FFF0),
+    ("hotpink", 0xFF69B4), ("indianred", 0xCD5C5C), ("indigo", 0x4B0082),
+    ("ivory", 0xFFFFF0), ("khaki", 0xF0E68C), ("lavender", 0xE6E6FA),
+    ("lavenderblush", 0xFFF0F5), ("lawngreen", 0x7CFC00), ("lemonchiffon", 0xFFFACD),
+    ("lightblue", 0xADD8E6), ("lightcoral", 0xF08080), ("lightcyan", 0xE0FFFF),
+    ("lightgoldenrodyellow", 0xFAFAD2), ("lightgray", 0xD3D3D3), ("lightgreen", 0x90EE90),
+    ("lightpink", 0xFFB6C1), ("lightsalmon", 0xFFA07A), ("lightseagreen", 0x20B2AA),
+    ("lightskyblue", 0x87CEFA), ("lightslategray", 0x778899), ("lightsteelblue", 0xB0C4DE),
+    ("lightyellow", 0xFFFFE0), ("lime", 0x00FF00), ("limegreen", 0x32CD32),
+    ("linen", 0xFAF0E6), ("magenta", 0xFF00FF), ("maroon", 0x800000),
+    ("mediumaquamarine", 0x66CDAA), ("mediumblue", 0x0000CD), ("mediumorchid", 0xBA55D3),
+    ("mediumpurple", 0x9370DB), ("mediumseagreen", 0x3CB371), ("mediumslateblue", 0x7B68EE),
+    ("mediumspringgreen", 0x00FA9A), ("mediumturquoise", 0x48D1CC), ("mediumvioletred", 0xC71585),
+    ("midnightblue", 0x191970), ("mintcream", 0xF5FFFA), ("mistyrose", 0xFFE4E1),
+    ("moccasin", 0xFFE4B5), ("navajowhite", 0xFFDEAD), ("navy", 0x000080),
+    ("oldlace", 0xFDF5E6), ("olive", 0x808000), ("olivedrab", 0x6B8E23),
+    ("orange", 0xFFA500), ("orangered", 0xFF4500), ("orchid", 0xDA70D6),
+    ("palegoldenrod", 0xEEE8AA), ("palegreen", 0x98FB98), ("paleturquoise", 0xAFEEEE),
+    ("palevioletred", 0xDB7093), ("papayawhip", 0xFFEFD5), ("peachpuff", 0xFFDAB9),
+    ("peru", 0xCD853F), ("pink", 0xFFC0CB), ("plum", 0xDDA0DD),
+    ("powderblue", 0xB0E0E6), ("purple", 0x800080), ("red", 0xFF0000),
+    ("rosybrown", 0xBC8F8F), ("royalblue", 0x4169E1), ("saddlebrown", 0x8B4513),
+    ("salmon", 0xFA8072), ("sandybrown", 0xF4A460), ("seagreen", 0x2E8B57),
+    ("seashell", 0xFFF5EE), ("sienna", 0xA0522D), ("silver", 0xC0C0C0),
+    ("skyblue", 0x87CEEB), ("slateblue", 0x6A5ACD), ("slategray", 0x708090),
+    ("snow", 0xFFFAFA), ("springgreen", 0x00FF7F), ("steelblue", 0x4682B4),
+    ("tan", 0xD2B48C), ("teal", 0x008080), ("thistle", 0xD8BFD8),
+    ("tomato", 0xFF6347), ("turquoise", 0x40E0D0), ("violet", 0xEE82EE),
+    ("wheat", 0xF5DEB3), ("white", 0xFFFFFF), ("whitesmoke", 0xF5F5F5),
+    ("yellow", 0xFFFF00), ("yellowgreen", 0x9ACD32),
+];
+
+/// A colour by its name, where PowerPoint shortens dark, light and medium.
 fn preset_color(name: &str) -> Option<[u8; 3]> {
-    Some(match name {
-        "black" => [0, 0, 0],
-        "white" => [255, 255, 255],
-        "red" => [255, 0, 0],
-        "green" => [0, 128, 0],
-        "lime" => [0, 255, 0],
-        "blue" => [0, 0, 255],
-        "yellow" => [255, 255, 0],
-        "cyan" | "aqua" => [0, 255, 255],
-        "magenta" | "fuchsia" => [255, 0, 255],
-        "gray" | "grey" => [128, 128, 128],
-        "dkGray" | "darkGray" | "dkGrey" | "darkGrey" => [169, 169, 169],
-        "ltGray" | "lightGray" | "ltGrey" | "lightGrey" => [211, 211, 211],
-        "silver" => [192, 192, 192],
-        "maroon" => [128, 0, 0],
-        "navy" => [0, 0, 128],
-        "dkBlue" | "darkBlue" => [0, 0, 139],
-        "olive" => [128, 128, 0],
-        "purple" => [128, 0, 128],
-        "teal" => [0, 128, 128],
-        "orange" => [255, 165, 0],
-        "gold" => [255, 215, 0],
-        "pink" => [255, 192, 203],
-        "brown" => [165, 42, 42],
-        "darkRed" | "dkRed" => [139, 0, 0],
-        "darkGreen" | "dkGreen" => [0, 100, 0],
-        "lightBlue" | "ltBlue" => [173, 216, 230],
-        "lightGreen" | "ltGreen" => [144, 238, 144],
-        _ => return None,
-    })
+    if name.len() > 30 {
+        return None;
+    }
+    let whole = [("dk", "dark"), ("lt", "light"), ("med", "medium")]
+        .into_iter()
+        .find_map(|(short, long)| {
+            let rest = name.strip_prefix(short)?;
+            rest.starts_with(|c: char| c.is_ascii_uppercase())
+                .then(|| format!("{long}{rest}"))
+        })
+        .unwrap_or_else(|| name.to_owned())
+        .to_ascii_lowercase()
+        .replace("grey", "gray");
+    let at = NAMED.binary_search_by_key(&whole.as_str(), |n| n.0).ok()?;
+    let [_, r, g, b] = NAMED.get(at)?.1.to_be_bytes();
+    Some([r, g, b])
 }
 
 impl Look {
@@ -468,7 +583,10 @@ impl Look {
                         .unwrap_or(usual)
                 };
                 Fill::Pattern {
-                    tile: self.tile(el.attr("prst").unwrap_or("pct50")),
+                    tile: tile(el.attr("prst").unwrap_or("pct50")).unwrap_or_else(|| {
+                        self.note("an unknown pattern is shown as dots".to_owned());
+                        [0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55]
+                    }),
                     fore: side("fgClr", [0, 0, 0, 255]),
                     back: side("bgClr", [255; 4]),
                 }
@@ -515,8 +633,45 @@ impl Look {
                 }),
                 "grayscl" => changes.push(Change::Grey),
                 "biLevel" => changes.push(Change::BlackWhite(share(e, "thresh").unwrap_or(0.5))),
-                "clrChange" | "clrRepl" | "hsl" | "tint" => {
-                    self.note("a picture is drawn in its own colours, not in changed ones");
+                "clrChange" => {
+                    let side = |n| self.color_in(e.child(ns::A, n)?, ph);
+                    if let (Some(from), Some(to)) = (side("clrFrom"), side("clrTo")) {
+                        changes.push(Change::Swap(from, to));
+                    }
+                }
+                "clrRepl" => changes.extend(self.color_in(e, ph).map(Change::All)),
+                "hsl" => {
+                    let of = |n| share(e, n).unwrap_or(1.0).clamp(0.0, 100.0);
+                    let hue = number(e, "hue").unwrap_or(0.0) / 21_600_000.0;
+                    changes.push(Change::Hsl(hue, of("sat"), of("lum")));
+                }
+                "tint" => {
+                    let hue = number(e, "hue").unwrap_or(0.0) / 21_600_000.0;
+                    changes.push(Change::Tint(hue, share(e, "amt").unwrap_or(0.0)));
+                }
+                "alphaInv" => changes.push(Change::Alpha(Alpha::Inverse)),
+                "alphaFloor" => changes.push(Change::Alpha(Alpha::Floor)),
+                "alphaCeiling" => changes.push(Change::Alpha(Alpha::Ceiling)),
+                "alphaBiLevel" => {
+                    let from = share(e, "thresh").unwrap_or(0.5);
+                    changes.push(Change::Alpha(Alpha::Step(from)));
+                }
+                "alphaRepl" => {
+                    let a = share(e, "a").unwrap_or(1.0).clamp(0.0, 1.0);
+                    changes.push(Change::Alpha(Alpha::All(a)));
+                }
+                "fillOverlay" => {
+                    let how = match e.attr("blend") {
+                        Some("mult") => Overlay::Multiply,
+                        Some("screen") => Overlay::Screen,
+                        Some("darken") => Overlay::Darken,
+                        Some("lighten") => Overlay::Lighten,
+                        _ => Overlay::Over,
+                    };
+                    let fill = fill_of(e).map(|f| self.fill(f, ph));
+                    if let Some(Fill::Solid(c)) = fill {
+                        changes.push(Change::Over(c, how));
+                    }
                 }
                 _ => {}
             }
@@ -562,55 +717,6 @@ impl Look {
             changes,
             themed: false,
         })
-    }
-
-    /// The tile of a pattern.
-    fn tile(&self, name: &str) -> [u8; 8] {
-        match name {
-            "horz" | "narHorz" => [255, 0, 255, 0, 255, 0, 255, 0],
-            "ltHorz" | "dashHorz" => [255, 0, 0, 0, 255, 0, 0, 0],
-            "dkHorz" => [255, 255, 0, 0, 255, 255, 0, 0],
-            "vert" | "narVert" => [0xAA; 8],
-            "ltVert" | "dashVert" => [0x88; 8],
-            "dkVert" => [0xCC; 8],
-            "ltDnDiag" | "dnDiag" | "dashDnDiag" => {
-                [0x88, 0x44, 0x22, 0x11, 0x88, 0x44, 0x22, 0x11]
-            }
-            "ltUpDiag" | "upDiag" | "dashUpDiag" => {
-                [0x11, 0x22, 0x44, 0x88, 0x11, 0x22, 0x44, 0x88]
-            }
-            "dkDnDiag" => [0xCC, 0x66, 0x33, 0x99, 0xCC, 0x66, 0x33, 0x99],
-            "dkUpDiag" => [0x33, 0x66, 0xCC, 0x99, 0x33, 0x66, 0xCC, 0x99],
-            "wdDnDiag" => [0xC1, 0xE0, 0x70, 0x38, 0x1C, 0x0E, 0x07, 0x83],
-            "wdUpDiag" => [0x83, 0x07, 0x0E, 0x1C, 0x38, 0x70, 0xE0, 0xC1],
-            "smGrid" | "cross" => [255, 0x88, 0x88, 0x88, 255, 0x88, 0x88, 0x88],
-            "lgGrid" | "dotGrid" => [255, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80],
-            "diagCross" | "openDmnd" | "dotDmnd" => {
-                [0x81, 0x42, 0x24, 0x18, 0x18, 0x24, 0x42, 0x81]
-            }
-            "smCheck" => [0x99, 0x66, 0x66, 0x99, 0x99, 0x66, 0x66, 0x99],
-            "lgCheck" => [0xF0, 0xF0, 0xF0, 0xF0, 0x0F, 0x0F, 0x0F, 0x0F],
-            _ => {
-                let Some(percent) = name.strip_prefix("pct").and_then(|n| n.parse::<u32>().ok())
-                else {
-                    self.note(format!("the pattern \"{name}\" is shown as dots"));
-                    return [0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55];
-                };
-                // An ordered raster: as many of the 64 places as it takes.
-                let count = (percent.min(100) * 64).div_ceil(100);
-                std::array::from_fn(|y| {
-                    (0..8u32).fold(0u8, |row, x| {
-                        let y = y as u32;
-                        let mut rank = 0;
-                        for bit in 0..3 {
-                            let (a, b) = (x >> bit & 1, y >> bit & 1);
-                            rank = rank << 2 | ((a ^ b) << 1 | b);
-                        }
-                        row << 1 | u8::from(rank < count)
-                    })
-                })
-            }
-        }
     }
 
     /// The fill a style of the theme stands for.
@@ -707,13 +813,18 @@ impl Look {
                 };
             }
         }
-        if all
-            .iter()
-            .find_map(|l| l.attr("cmpd"))
-            .is_some_and(|c| c != "sng")
-        {
-            self.note("double lines are drawn as one");
-        }
+        let third = 1.0 / 3.0;
+        let bands: &[(f64, f64)] = match all.iter().find_map(|l| l.attr("cmpd")) {
+            Some("dbl") => &[(0.0, third), (2.0 * third, 1.0)],
+            Some("thickThin") => &[(0.0, 0.6), (0.8, 1.0)],
+            Some("thinThick") => &[(0.0, 0.2), (0.4, 1.0)],
+            Some("tri") => &[
+                (0.0, third / 2.0),
+                (third, 2.0 * third),
+                (1.0 - third / 2.0, 1.0),
+            ],
+            _ => &[],
+        };
         let end = |name: &str| -> Option<End> {
             let e = all.iter().find_map(|l| l.child(ns::A, name))?;
             let kind = match e.attr("type")? {
@@ -742,6 +853,7 @@ impl Look {
                 dash,
                 cap,
                 join,
+                bands: bands.to_vec(),
                 miter: all
                     .iter()
                     .find_map(|l| number(l.child(ns::A, "miter")?, "lim"))
@@ -780,6 +892,7 @@ impl Look {
                     };
                     list.push(Soft {
                         color: self.color_in(e, ph).unwrap_or([0, 0, 0, 100]),
+                        lean: Lean::read(e),
                         blur: length(e, "blurRad").unwrap_or(0.0),
                         dx: dist * c,
                         dy: dist * s,
@@ -790,6 +903,7 @@ impl Look {
                     let r = length(e, "rad").unwrap_or(0.0);
                     out.soft.push(Soft {
                         color: self.color_in(e, ph).unwrap_or([0, 0, 0, 0]),
+                        lean: Lean::NONE,
                         blur: r * 0.7,
                         dx: 0.0,
                         dy: 0.0,
@@ -797,29 +911,76 @@ impl Look {
                     });
                 }
                 "softEdge" => out.edge = length(e, "rad").unwrap_or(0.0),
-                // Others are turned or leaning, which is rare.
                 "reflection" => {
                     let of = |n: &str, usual: f64| {
                         number(e, n)
                             .map_or(usual, |v| v / 100_000.0)
                             .clamp(0.0, 1.0)
                     };
-                    if number(e, "sy").is_some_and(|v| v < 0.0) {
-                        out.mirror = Some(Mirror {
-                            strong: (of("stA", 1.0), of("endA", 0.0)),
-                            reach: (of("stPos", 0.0), of("endPos", 1.0)),
-                            gap: length(e, "dist").unwrap_or(0.0),
-                            blur: length(e, "blurRad").unwrap_or(0.0),
-                        });
-                    } else {
-                        self.note("a reflection that is no mirror image is not drawn");
-                    }
+                    let dir = number(e, "dir").unwrap_or(0.0) / 60_000.0;
+                    let (s, c) = dir.to_radians().sin_cos();
+                    let dist = length(e, "dist").unwrap_or(0.0);
+                    out.mirror = Some(Mirror {
+                        lean: Lean::read(e),
+                        fades: number(e, "fadeDir").map_or(90.0, |v| v / 60_000.0),
+                        strong: (of("stA", 1.0), of("endA", 0.0)),
+                        reach: (of("stPos", 0.0), of("endPos", 1.0)),
+                        gap: (dist * c, dist * s),
+                        blur: length(e, "blurRad").unwrap_or(0.0),
+                    });
                 }
-                "prstShdw" => self.note("a shadow of an old kind is not drawn"),
+                "prstShdw" => self.old_shadow(e, ph, &mut out.soft),
                 _ => {}
             }
         }
         out
+    }
+
+    /// One of the twenty shadows of old, as PowerPoint draws them today.
+    fn old_shadow(&self, e: &Element, ph: Option<Rgba>, out: &mut Vec<Soft>) {
+        let dist = length(e, "dist").unwrap_or(0.0);
+        let dir = number(e, "dir").unwrap_or(0.0) / 60_000.0;
+        let (s, c) = dir.to_radians().sin_cos();
+        let color = self.color_in(e, ph).unwrap_or([0, 0, 0, 255]);
+        let one = |scale, skew, at, by: f64, color| Soft {
+            lean: Lean {
+                scale,
+                skew: (skew, 0.0),
+                at,
+                turns: true,
+            },
+            color,
+            blur: 0.0,
+            dx: dist * c * by,
+            dy: dist * s * by,
+            grow: 0.0,
+        };
+        let low = (0.5, 1.0);
+        let pale = [
+            color[0],
+            color[1],
+            color[2],
+            (u32::from(color[3]) * 69 / 100) as u8,
+        ];
+        let n = e.attr("prst").and_then(|p| p.strip_prefix("shdw"));
+        let (scale, skew, at) = match n {
+            Some("3" | "11") => ((1.0, 0.5), 0.866, low),
+            Some("4" | "12") => ((1.0, 0.5), -0.866, low),
+            Some("7" | "15") => ((1.0, -0.5), 0.866, low),
+            Some("8" | "16") => ((1.0, -0.5), -0.866, low),
+            Some("9") => ((0.75, 0.75), 0.0, (0.0, 0.0)),
+            Some("10") => ((1.25, 1.25), 0.0, (1.0, 1.0)),
+            Some("19") => ((1.0, 0.5), 0.0, low),
+            Some("20") => ((1.0, -1.0), 0.0, low),
+            _ => ((1.0, 1.0), 0.0, low),
+        };
+        // Some have a paler one behind them.
+        match n {
+            Some("13") => out.push(one(scale, skew, at, 2.0, pale)),
+            Some("17" | "18") => out.push(one(scale, skew, at, -1.0, pale)),
+            _ => {}
+        }
+        out.push(one(scale, skew, at, 1.0, color));
     }
 
     /// The name of the typeface behind a reference such as `+mn-lt`.
@@ -847,6 +1008,68 @@ impl Look {
             .find(|e| e.local() == "font" && e.attr("script") == Some(script))?
             .attr("typeface")
     }
+}
+
+/// The tile of a pattern: eight rows of eight places, hung up at the corner
+/// of the slide.
+fn tile(name: &str) -> Option<[u8; 8]> {
+    Some(match name {
+        "pct5" => [0x80, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00],
+        "pct10" => [0x80, 0x00, 0x08, 0x00, 0x80, 0x00, 0x08, 0x00],
+        "pct20" => [0x88, 0x00, 0x22, 0x00, 0x88, 0x00, 0x22, 0x00],
+        "pct25" => [0x88, 0x22, 0x88, 0x22, 0x88, 0x22, 0x88, 0x22],
+        "pct30" => [0xAA, 0x44, 0xAA, 0x11, 0xAA, 0x44, 0xAA, 0x11],
+        "pct40" => [0xAA, 0x55, 0xAA, 0x51, 0xAA, 0x55, 0xAA, 0x15],
+        "pct50" => [0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55],
+        "pct60" => [0xEE, 0x55, 0xBB, 0x55, 0xEE, 0x55, 0xBB, 0x55],
+        "pct70" => [0x77, 0xDD, 0x77, 0xDD, 0x77, 0xDD, 0x77, 0xDD],
+        "pct75" => [0x77, 0xFF, 0xDD, 0xFF, 0x77, 0xFF, 0xDD, 0xFF],
+        "pct80" => [0xEF, 0xFF, 0xFE, 0xFF, 0xEF, 0xFF, 0xFE, 0xFF],
+        "pct90" => [0xFF, 0xFF, 0xFF, 0xF7, 0xFF, 0xFF, 0xFF, 0x7F],
+        "horz" => [0xFF, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+        "vert" => [0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80],
+        "ltHorz" => [0xFF, 0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, 0x00],
+        "ltVert" => [0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88],
+        "dkHorz" => [0xFF, 0xFF, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00],
+        "dkVert" => [0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC],
+        "narHorz" => [0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00],
+        "narVert" => [0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55],
+        "dashHorz" => [0xF0, 0x00, 0x00, 0x00, 0x0F, 0x00, 0x00, 0x00],
+        "dashVert" => [0x80, 0x80, 0x80, 0x80, 0x08, 0x08, 0x08, 0x08],
+        "cross" => [0xFF, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80],
+        "dnDiag" => [0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01],
+        "upDiag" => [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80],
+        "ltDnDiag" => [0x88, 0x44, 0x22, 0x11, 0x88, 0x44, 0x22, 0x11],
+        "ltUpDiag" => [0x11, 0x22, 0x44, 0x88, 0x11, 0x22, 0x44, 0x88],
+        "dkDnDiag" => [0xCC, 0x66, 0x33, 0x99, 0xCC, 0x66, 0x33, 0x99],
+        "dkUpDiag" => [0x33, 0x66, 0xCC, 0x99, 0x33, 0x66, 0xCC, 0x99],
+        "wdDnDiag" => [0xC1, 0xE0, 0x70, 0x38, 0x1C, 0x0E, 0x07, 0x83],
+        "wdUpDiag" => [0x83, 0x07, 0x0E, 0x1C, 0x38, 0x70, 0xE0, 0xC1],
+        "dashDnDiag" => [0x00, 0x00, 0x88, 0x44, 0x22, 0x11, 0x00, 0x00],
+        "dashUpDiag" => [0x00, 0x00, 0x11, 0x22, 0x44, 0x88, 0x00, 0x00],
+        "diagCross" => [0x81, 0x42, 0x24, 0x18, 0x18, 0x24, 0x42, 0x81],
+        "smCheck" => [0x99, 0x66, 0x66, 0x99, 0x99, 0x66, 0x66, 0x99],
+        "lgCheck" => [0xF0, 0xF0, 0xF0, 0xF0, 0x0F, 0x0F, 0x0F, 0x0F],
+        "smGrid" => [0xFF, 0x88, 0x88, 0x88, 0xFF, 0x88, 0x88, 0x88],
+        "lgGrid" => [0xFF, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80],
+        "dotGrid" => [0xAA, 0x00, 0x80, 0x00, 0x80, 0x00, 0x80, 0x00],
+        "smConfetti" => [0x80, 0x08, 0x40, 0x02, 0x10, 0x01, 0x20, 0x04],
+        "lgConfetti" => [0xB1, 0x30, 0x03, 0x1B, 0xD8, 0xC0, 0x0C, 0x8D],
+        "horzBrick" => [0xFF, 0x80, 0x80, 0x80, 0xFF, 0x08, 0x08, 0x08],
+        "diagBrick" => [0x01, 0x02, 0x04, 0x08, 0x18, 0x24, 0x42, 0x81],
+        "solidDmnd" => [0x10, 0x38, 0x7C, 0xFE, 0x7C, 0x38, 0x10, 0x00],
+        "openDmnd" => [0x82, 0x44, 0x28, 0x10, 0x28, 0x44, 0x82, 0x01],
+        "dotDmnd" => [0x80, 0x00, 0x22, 0x00, 0x08, 0x00, 0x22, 0x00],
+        "plaid" => [0xAA, 0x55, 0xAA, 0x55, 0xF0, 0xF0, 0xF0, 0xF0],
+        "sphere" => [0x77, 0x89, 0x8F, 0x8F, 0x77, 0x98, 0xF8, 0xF8],
+        "weave" => [0x88, 0x54, 0x22, 0x45, 0x88, 0x14, 0x22, 0x51],
+        "divot" => [0x00, 0x10, 0x08, 0x10, 0x00, 0x80, 0x01, 0x80],
+        "shingle" => [0x03, 0x84, 0x48, 0x30, 0x0C, 0x02, 0x01, 0x01],
+        "wave" => [0x00, 0x18, 0x25, 0xC0, 0x00, 0x18, 0x25, 0xC0],
+        "trellis" => [0xFF, 0x66, 0xFF, 0x99, 0xFF, 0x66, 0xFF, 0x99],
+        "zigZag" => [0x81, 0x42, 0x24, 0x18, 0x81, 0x42, 0x24, 0x18],
+        _ => return None,
+    })
 }
 
 #[cfg(test)]

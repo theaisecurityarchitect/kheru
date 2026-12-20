@@ -17,6 +17,7 @@ use crate::canvas::{Canvas, Matrix, Outline, Paint, Pen, Rgba, Step};
 use crate::fonts::{self, Family};
 use crate::math::Formula;
 use crate::pixels::Pixels;
+use crate::style::{Effects, Fill, Line};
 
 /// Stands in the text where a formula is.
 pub const OBJECT: &str = "\u{FFFC}";
@@ -43,11 +44,35 @@ pub struct Span {
     pub face: Face,
     /// A line around the letters: its width and colour.
     pub edge: Option<(f64, Rgba)>,
+    /// What one colour cannot show: such letters are kept, and drawn by
+    /// whoever asked for them.
+    pub fancy: Option<Rc<Fancy>>,
+    /// Which characters stand upright in a line that runs downwards.
+    pub upright: Upright,
     /// A formula instead of the text, which is [`OBJECT`] then.
     pub formula: Option<Rc<Formula>>,
     /// A picture instead of the text, as high as the letters are large: the
     /// mark of a list.
     pub picture: Option<Rc<Pixels>>,
+}
+
+/// Fills other than a colour, lines of their own, and effects.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Fancy {
+    pub fill: Option<Fill>,
+    pub edge: Option<Line>,
+    pub effects: Effects,
+}
+
+/// Which characters stand upright in a line that runs downwards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Upright {
+    #[default]
+    None,
+    /// Those of East Asian scripts.
+    Wide,
+    /// All, each in a square of its own.
+    All,
 }
 
 /// What is known of a typeface.
@@ -170,6 +195,7 @@ pub struct Para {
     /// The size of an empty line.
     pub size: f64,
     pub face: Face,
+    pub upright: Upright,
 }
 
 /// Where in its frame the text stands.
@@ -196,6 +222,10 @@ struct Row {
     height: f64,
     /// From the top of the line to its baseline.
     base: f64,
+    /// How high the letters of the line are with their room, and how much
+    /// of that is above the baseline.
+    tall: f64,
+    up: f64,
     before: f64,
     wide: f64,
     last: bool,
@@ -209,6 +239,118 @@ pub struct Laid {
     pub width: f64,
     /// Whether there was too much text, and the rest of it is missing.
     pub cut: bool,
+    /// Whether the lines follow each other the other way round, as those
+    /// that run downwards from left to right do.
+    pub back: bool,
+}
+
+/// What is drawn on: the picture, or a list of what is to be drawn.
+pub struct Board<'a> {
+    pub canvas: &'a mut Canvas,
+    pub kept: Option<Kept>,
+}
+
+/// Letters that are to be drawn, or bent first.
+#[derive(Default)]
+pub struct Kept {
+    pub marks: Vec<Mark>,
+    pub rows: Vec<RowAt>,
+    steps: usize,
+    run: usize,
+    /// Whether there was too much to keep.
+    pub cut: bool,
+}
+
+/// Where a line of text lies.
+#[derive(Debug, Clone, Copy)]
+pub struct RowAt {
+    /// The room of its letters: x, y, width and height.
+    pub frame: [f64; 4],
+    pub base: f64,
+    pub align: Align,
+    /// How far letters reach below the line they stand on.
+    pub drop: f64,
+}
+
+/// One thing that is drawn.
+pub struct Mark {
+    pub outline: Outline,
+    pub pen: Option<Pen>,
+    pub ink: Ink,
+    pub row: usize,
+    /// Marks of one stretch of text have the same number.
+    pub run: usize,
+    pub fancy: Option<Rc<Fancy>>,
+    /// Where in the outline each glyph begins, and the middle of its room.
+    pub glyphs: Vec<(usize, f64)>,
+    pub letters: bool,
+}
+
+pub enum Ink {
+    Color(Rgba),
+    /// The fill of the fancy one, or its line.
+    Fill,
+    Edge,
+    Picture(Rc<Pixels>, (f64, f64, f64, f64)),
+}
+
+/// The most steps of outlines that are kept.
+const MAX_KEPT: usize = 2_000_000;
+
+impl Board<'_> {
+    fn put(&mut self, m: &Matrix, mark: Mark) {
+        if let Some(kept) = &mut self.kept {
+            kept.steps += mark.outline.0.len() + 16;
+            if kept.steps > MAX_KEPT {
+                kept.cut = true;
+                return;
+            }
+            let (row, run) = (kept.rows.len().saturating_sub(1), kept.run);
+            kept.marks.push(Mark { row, run, ..mark });
+            return;
+        }
+        match &mark.ink {
+            Ink::Color(c) => {
+                let paint = Paint::Solid(*c);
+                match &mark.pen {
+                    Some(pen) => {
+                        if let Some(c) = self.canvas.cover(&mark.outline, m, Some(pen)) {
+                            self.canvas.paint(&c, &paint, m);
+                        }
+                    }
+                    None if mark.letters => self.canvas.fill_text(&mark.outline, m, &paint),
+                    None => self.canvas.fill(&mark.outline, m, &paint),
+                }
+            }
+            Ink::Picture(pixels, frame) => {
+                let paint = Paint::Picture {
+                    pixels,
+                    frame: *frame,
+                    opacity: 1.0,
+                    tiles: None,
+                    changes: &[],
+                };
+                self.canvas.fill(&mark.outline, m, &paint);
+            }
+            // These are kept always.
+            Ink::Fill | Ink::Edge => {}
+        }
+    }
+}
+
+impl Mark {
+    fn new(outline: Outline, ink: Ink, span: &Span) -> Self {
+        Self {
+            outline,
+            pen: None,
+            ink,
+            row: 0,
+            run: 0,
+            fancy: span.fancy.clone(),
+            glyphs: Vec::new(),
+            letters: false,
+        }
+    }
 }
 
 /// Says that what follows is read from right to left.
@@ -239,11 +381,20 @@ pub fn width_in(text: &str, family: &str, size: f64, bold: bool, italic: bool) -
         tracking: 0.0,
         face: Face::of(family),
         edge: None,
+        fancy: None,
+        upright: Upright::None,
         formula: None,
         picture: None,
     };
     width_of(&span, text)
 }
+
+/// The side of the square a character stands in that is stacked, in em, and
+/// how far below its upper side the letters stand. Measured in PowerPoint.
+fn cell_of(c: char) -> f64 {
+    if is_wide(c) { 1.19 } else { 1.308 }
+}
+const CELL_FOOT: f64 = 1.05;
 
 fn width_of(span: &Span, text: &str) -> f64 {
     if let Some(f) = &span.formula {
@@ -253,6 +404,10 @@ fn width_of(span: &Span, text: &str) -> f64 {
         return PICTURE * span.size * p.width as f64 / p.height.max(1) as f64;
     }
     let count = text.chars().filter(|c| !is_silent(*c)).count() as f64;
+    if span.upright == Upright::All {
+        let cells = text.chars().filter(|c| !is_silent(*c)).map(cell_of);
+        return cells.sum::<f64>() * span.size + count * span.tracking;
+    }
     let (fonts, _) = span.face.set(span.italic);
     let natural = if let Some(w) = span.face.mono {
         count * w * span.size
@@ -335,6 +490,8 @@ pub fn lay(paras: &[Para], width: Option<f64>, scale: f64, less: f64) -> Laid {
                 bullet: None,
                 height: 0.0,
                 base: 0.0,
+                tall: 0.0,
+                up: 0.0,
                 before: 0.0,
                 wide,
                 last,
@@ -474,7 +631,14 @@ pub fn lay(paras: &[Para], width: Option<f64>, scale: f64, less: f64) -> Laid {
             let mut tall = 0.0_f64;
             let mut up = 0.0_f64;
             let mut down = 0.0_f64;
-            let mut look = |size: f64, face: &Face| {
+            let mut look = |size: f64, face: &Face, upright: Upright| {
+                if upright == Upright::All {
+                    // Squares of all sizes have one line through their
+                    // middles.
+                    tall = tall.max(size * 1.308);
+                    up = tall / 2.0;
+                    return;
+                }
                 tall = tall.max(size * face.line);
                 up = up.max(size * face.ascent);
             };
@@ -485,10 +649,10 @@ pub fn lay(paras: &[Para], width: Option<f64>, scale: f64, less: f64) -> Laid {
                 } else {
                     s.size / 0.66
                 };
-                look(size, &s.face);
+                look(size, &s.face, s.upright);
             }
             if row.pieces.is_empty() {
-                look(para.size, &para.face);
+                look(para.size, &para.face, para.upright);
             }
             // A formula may reach further up and down than letters.
             for piece in &row.pieces {
@@ -511,6 +675,7 @@ pub fn lay(paras: &[Para], width: Option<f64>, scale: f64, less: f64) -> Laid {
                 Space::Share(f) => tall * f * scale,
                 Space::Points(v) => v * scale,
             };
+            (row.tall, row.up) = (tall, up);
             row.height = height;
             row.base = base;
             if i == 0 {
@@ -538,6 +703,7 @@ pub fn lay(paras: &[Para], width: Option<f64>, scale: f64, less: f64) -> Laid {
         height,
         width,
         cut: too_long,
+        back: false,
     }
 }
 
@@ -586,10 +752,23 @@ impl PathSink for Glyph<'_> {
 /// The outline of text set in one line from a point on its baseline.
 /// Returns whether every character was there.
 pub fn outline(span: &Span, text: &str, x: f64, y: f64, extra: f64) -> (Outline, bool) {
+    outline_of(span, text, (x, y), extra, &mut Vec::new())
+}
+
+/// The same, which also says where each glyph begins and the middle of its
+/// room.
+fn outline_of(
+    span: &Span,
+    text: &str,
+    (x, y): (f64, f64),
+    extra: f64,
+    glyphs: &mut Vec<(usize, f64)>,
+) -> (Outline, bool) {
     let (fonts, slanted) = span.face.set(span.italic);
     let mut out = Outline::default();
     let mut whole = true;
     let slant = if slanted { SLANT } else { 0.0 };
+    let begins = std::cell::Cell::new(0);
     let mut draw = |font: usize, glyph: u32, x: f64, y: f64, wide: f64| {
         let per = span.size / fonts.units_of(font);
         let mut sink = Glyph {
@@ -601,8 +780,15 @@ pub fn outline(span: &Span, text: &str, x: f64, y: f64, extra: f64) -> (Outline,
             slant,
         };
         fonts.outline_of(font, glyph, &mut sink);
+        begins.set(sink.out.0.len());
     };
-    let plain = span.face.mono.is_none()
+    let stands = |c: char| match span.upright {
+        Upright::None => false,
+        Upright::Wide => is_wide(c),
+        Upright::All => true,
+    };
+    let plain = !text.chars().any(stands)
+        && span.face.mono.is_none()
         && span.tracking == 0.0
         && (extra == 0.0 || !text.contains(' '))
         && text.chars().all(|c| fonts.has(c) || is_silent(c));
@@ -614,8 +800,10 @@ pub fn outline(span: &Span, text: &str, x: f64, y: f64, extra: f64) -> (Outline,
             .into_iter()
             .chain(text.chars().filter(|c| !is_silent(*c)))
             .collect();
-        let (placed, _) = fonts.place(&clean, span.size, span.bold);
-        for g in placed {
+        let (placed, all) = fonts.place(&clean, span.size, span.bold);
+        for (i, g) in placed.iter().enumerate() {
+            let end = placed.get(i + 1).map_or(all, |n| n.x).max(g.x);
+            glyphs.push((begins.get(), x + f64::midpoint(g.x, end) * span.face.wide));
             if let Some(glyph) = g.glyph {
                 draw(
                     g.font,
@@ -631,10 +819,37 @@ pub fn outline(span: &Span, text: &str, x: f64, y: f64, extra: f64) -> (Outline,
     // One character after the other.
     let mut pen = x;
     let mut boxes = Vec::new();
+    let mut turned = Vec::new();
     for c in text.chars().filter(|c| !is_silent(*c)) {
         let s = c.encode_utf8(&mut [0; 4]).to_owned();
         let wide = width_of(span, &s);
-        if fonts.has(c) {
+        glyphs.push((begins.get(), pen + wide / 2.0));
+        if stands(c) && fonts.has(c) {
+            // Drawn level around its middle, and turned back.
+            let (placed, natural) = fonts.place(&s, span.size, span.bold);
+            let foot = if span.upright == Upright::All {
+                (CELL_FOOT - cell_of(c) / 2.0) * span.size
+            } else {
+                0.38 * span.size
+            };
+            let from = begins.get();
+            for g in placed {
+                if let Some(glyph) = g.glyph {
+                    let left = (g.x - natural / 2.0) * span.face.wide;
+                    draw(g.font, glyph, left, foot - g.y, span.face.wide);
+                }
+            }
+            let middle = if span.upright == Upright::All {
+                y
+            } else {
+                y - 0.38 * span.size
+            };
+            turned.push((
+                from..begins.get(),
+                pen + (wide - span.tracking) / 2.0,
+                middle,
+            ));
+        } else if fonts.has(c) {
             let (placed, natural) = fonts.place(&s, span.size, span.bold);
             // In a font whose characters are equally wide, each stands in
             // the middle of its cell.
@@ -656,6 +871,11 @@ pub fn outline(span: &Span, text: &str, x: f64, y: f64, extra: f64) -> (Outline,
             boxes.push((pen, wide - span.tracking));
         }
         pen += wide + if c == ' ' { extra } else { 0.0 };
+    }
+    for (part, x, y) in turned {
+        let back = Matrix([0.0, -1.0, 1.0, 0.0, x, y]);
+        let steps = Outline(out.0[part.clone()].to_vec()).moved(&back);
+        out.0[part].clone_from_slice(&steps.0);
     }
     for (x, wide) in boxes {
         let (a, t) = (span.size * 0.06, span.size * 0.06);
@@ -683,6 +903,7 @@ const PICTURE: f64 = 0.695;
 
 /// Draws one stretch of text from a point on its baseline. Returns whether
 /// every character was there.
+#[cfg(test)]
 pub fn draw_span(
     canvas: &mut Canvas,
     m: &Matrix,
@@ -691,82 +912,145 @@ pub fn draw_span(
     at: (f64, f64),
     extra: f64,
 ) -> bool {
-    let (x, y) = at;
-    if let Some(f) = span.formula.as_ref().filter(|_| !text.is_empty()) {
-        let m = m.then_inner(Matrix::shift(x, y - span.raise * span.size));
-        for (outline, color) in &f.marks {
-            canvas.fill_text(outline, &m, &Paint::Solid(*color));
+    let mut board = Board { canvas, kept: None };
+    board.span(m, span, text, at, extra)
+}
+
+impl Board<'_> {
+    /// Draws or keeps one stretch of text from a point on its baseline.
+    pub fn span(
+        &mut self,
+        m: &Matrix,
+        span: &Span,
+        text: &str,
+        at: (f64, f64),
+        extra: f64,
+    ) -> bool {
+        if let Some(kept) = &mut self.kept {
+            kept.run += 1;
         }
-        return !f.missing;
+        self.stretch(m, span, text, at, extra)
     }
-    if let Some(p) = &span.picture {
-        let (w, h) = (width_of(span, text), PICTURE * span.size);
-        let top = y - h;
-        let mut pixels = Rc::clone(p);
-        while pixels.height > 2 && pixels.height as f64 > 2.0 * h * m.size() {
-            pixels = pixels.half();
+
+    fn stretch(&mut self, m: &Matrix, span: &Span, text: &str, at: (f64, f64), extra: f64) -> bool {
+        let (x, y) = at;
+        if let Some(f) = span.formula.as_ref().filter(|_| !text.is_empty()) {
+            let to = Matrix::shift(x, y - span.raise * span.size);
+            for (outline, color) in &f.marks {
+                let mark = Mark {
+                    glyphs: vec![(0, x + f.width / 2.0)],
+                    letters: true,
+                    ..Mark::new(outline.moved(&to), Ink::Color(*color), span)
+                };
+                self.put(m, mark);
+            }
+            return !f.missing;
         }
-        let paint = Paint::Picture {
-            pixels: &pixels,
-            frame: (x, top, w, h),
-            opacity: 1.0,
-            tiles: None,
-            changes: &[],
-        };
-        canvas.fill(&Outline::rect(x, top, w, h), m, &paint);
-        return true;
-    }
-    // A very long line is drawn piece by piece.
-    if let Some((i, _)) = text.char_indices().nth(MAX_RUN) {
-        let (mut x, mut whole, mut rest) = (x, true, text);
-        let mut cut = Some(i);
-        while !rest.is_empty() && !canvas.late() {
-            let (head, tail) = rest.split_at(cut.unwrap_or(rest.len()));
-            whole &= draw_span(canvas, m, span, head, (x, y), extra);
-            x += width_of(span, head) + extra * head.matches(' ').count() as f64;
-            rest = tail;
-            cut = rest.char_indices().nth(MAX_RUN).map(|(i, _)| i);
+        if let Some(p) = &span.picture {
+            let (w, h) = (width_of(span, text), PICTURE * span.size);
+            let top = y - h;
+            let mut pixels = Rc::clone(p);
+            while pixels.height > 2 && pixels.height as f64 > 2.0 * h * m.size() {
+                pixels = pixels.half();
+            }
+            let ink = Ink::Picture(pixels, (x, top, w, h));
+            self.put(m, Mark::new(Outline::rect(x, top, w, h), ink, span));
+            return true;
         }
-        return whole;
-    }
-    let paint = Paint::Solid(match span.edge {
-        Some((_, c)) if span.color[3] == 0 => c,
-        _ => span.color,
-    });
-    let spaces = text.chars().filter(|c| *c == ' ').count() as f64;
-    let width = width_of(span, text) + extra * spaces;
-    if let Some(c) = span.highlight {
-        let r = Outline::rect(
-            x,
-            y - ASCENT * span.size,
-            width,
-            (ASCENT + DESCENT) * span.size,
+        // A very long line is drawn piece by piece.
+        if let Some((i, _)) = text.char_indices().nth(MAX_RUN) {
+            let (mut x, mut whole, mut rest) = (x, true, text);
+            let mut cut = Some(i);
+            while !rest.is_empty() && !self.canvas.late() {
+                let (head, tail) = rest.split_at(cut.unwrap_or(rest.len()));
+                whole &= self.stretch(m, span, head, (x, y), extra);
+                x += width_of(span, head) + extra * head.matches(' ').count() as f64;
+                rest = tail;
+                cut = rest.char_indices().nth(MAX_RUN).map(|(i, _)| i);
+            }
+            return whole;
+        }
+        let fancy = span.fancy.as_ref().filter(|_| self.kept.is_some());
+        let (filled, lined) = (
+            fancy.is_some_and(|f| f.fill.is_some()),
+            fancy.is_some_and(|f| f.edge.is_some()),
         );
-        canvas.fill(&r, m, &Paint::Solid(c));
-    }
-    let (outline, whole) = outline(span, text, x, y - span.raise * span.size, extra);
-    canvas.fill_text(&outline, m, &Paint::Solid(span.color));
-    if let Some((width, color)) = span.edge {
-        let pen = Pen {
-            width,
-            dash: Vec::new(),
-            cap: Cap::Butt,
-            join: Join::Round,
-            ..Pen::default()
+        let ink = || {
+            if filled {
+                Ink::Fill
+            } else {
+                Ink::Color(span.color)
+            }
         };
-        if let Some(c) = canvas.cover(&outline, m, Some(&pen)) {
-            canvas.paint(&c, &Paint::Solid(color), m);
+        let spaces = text.chars().filter(|c| *c == ' ').count() as f64;
+        let width = width_of(span, text) + extra * spaces;
+        if let Some(c) = span.highlight {
+            let r = Outline::rect(
+                x,
+                y - ASCENT * span.size,
+                width,
+                (ASCENT + DESCENT) * span.size,
+            );
+            let mark = Mark {
+                fancy: None,
+                ..Mark::new(r, Ink::Color(c), span)
+            };
+            self.put(m, mark);
         }
+        let mut glyphs = Vec::new();
+        let foot = y - span.raise * span.size;
+        let (outline, whole) = outline_of(span, text, (x, foot), extra, &mut glyphs);
+        let edge = if lined {
+            let pen = span.fancy.as_ref().and_then(|f| f.edge.as_ref());
+            pen.map(|l| (l.pen.clone(), Ink::Edge))
+        } else {
+            span.edge.map(|(width, color)| {
+                let pen = Pen {
+                    width,
+                    dash: Vec::new(),
+                    cap: Cap::Butt,
+                    join: Join::Round,
+                    ..Pen::default()
+                };
+                (pen, Ink::Color(color))
+            })
+        };
+        let again = edge.map(|(pen, ink)| Mark {
+            pen: Some(pen),
+            glyphs: if self.kept.is_some() {
+                glyphs.clone()
+            } else {
+                Vec::new()
+            },
+            ..Mark::new(outline.clone(), ink, span)
+        });
+        let mark = Mark {
+            glyphs,
+            letters: true,
+            ..Mark::new(outline, ink(), span)
+        };
+        self.put(m, mark);
+        if let Some(again) = again {
+            self.put(m, again);
+        }
+        let bare = span.color[3] == 0 && !filled;
+        let thick = (span.size * 0.06).max(0.4);
+        let mut bar = |y: f64| {
+            let ink = match span.edge {
+                _ if bare && lined => Ink::Edge,
+                Some((_, c)) if bare => Ink::Color(c),
+                _ => ink(),
+            };
+            self.put(m, Mark::new(Outline::rect(x, y, width, thick), ink, span));
+        };
+        if span.underline {
+            bar(y + span.size * 0.1);
+        }
+        if span.strike {
+            bar(y - span.size * 0.3);
+        }
+        whole
     }
-    let thick = (span.size * 0.06).max(0.4);
-    let mut bar = |y: f64| canvas.fill(&Outline::rect(x, y, width, thick), m, &paint);
-    if span.underline {
-        bar(y + span.size * 0.1);
-    }
-    if span.strike {
-        bar(y - span.size * 0.3);
-    }
-    whole
 }
 
 /// How wide a text is in a style.
@@ -786,7 +1070,7 @@ impl Row {
     /// from there.
     fn both_ways(
         &self,
-        canvas: &mut Canvas,
+        board: &mut Board,
         m: &Matrix,
         para: &Para,
         at: (f64, f64),
@@ -804,7 +1088,7 @@ impl Row {
         };
         if let (Some(b), Some(from)) = (&para.bullet, self.bullet) {
             let x = left_of(from, width_of(b, &b.text));
-            whole &= draw_span(canvas, m, b, &b.text, (x, base), 0.0);
+            whole &= board.span(m, b, &b.text, (x, base), 0.0);
         }
         // Tabs part a line; every part turns by itself.
         let mut pushed = 0.0;
@@ -829,7 +1113,7 @@ impl Row {
             let mut x = left_of(self.pieces[first].x + pushed, all);
             for (p, wide) in parts.iter().zip(wides) {
                 let span = &para.spans[p.span];
-                whole &= draw_span(canvas, m, span, &p.text, (x, base), extra);
+                whole &= board.span(m, span, &p.text, (x, base), extra);
                 x += wide;
             }
             pushed += all - (end - self.pieces[first].x);
@@ -896,7 +1180,7 @@ impl Laid {
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &self,
-        canvas: &mut Canvas,
+        board: &mut Board,
         m: &Matrix,
         paras: &[Para],
         frame: (f64, f64, f64, f64),
@@ -936,7 +1220,7 @@ impl Laid {
         let mut column = 0usize;
         let mut y = begin;
         for (i, row) in self.rows.iter().enumerate() {
-            if canvas.late() {
+            if board.canvas.late() {
                 break;
             }
             let new = starts.get(column + 1) == Some(&i);
@@ -970,7 +1254,27 @@ impl Laid {
                 }
                 Align::Justify => (0.0, free / spaces as f64),
             };
-            let base = y + row.base;
+            let high = if self.back {
+                2.0 * top + height - y - row.height
+            } else {
+                y
+            };
+            let base = high + row.base;
+            if let Some(kept) = &mut board.kept {
+                let first = row.bullet.unwrap_or(0.0).min(0.0);
+                let (from, wide) = if para.rtl {
+                    (x + para.right + shift, row.wide - first)
+                } else {
+                    (x + para.margin + shift + first, row.wide - first)
+                };
+                let wide = if extra > 0.0 { room - first } else { wide };
+                kept.rows.push(RowAt {
+                    frame: [from, base - row.up, wide, row.tall],
+                    base,
+                    align: para.align,
+                    drop: row.tall * (DESCENT / 1.2),
+                });
+            }
             if para.rtl || row.pieces.iter().any(|p| turns(&p.text)) {
                 let edge = if para.rtl {
                     // The margin of such a paragraph is at its right.
@@ -978,13 +1282,13 @@ impl Laid {
                 } else {
                     x + para.margin + shift
                 };
-                whole &= row.both_ways(canvas, m, para, (edge, base), extra);
+                whole &= row.both_ways(board, m, para, (edge, base), extra);
                 y += row.height;
                 continue;
             }
             let origin = x + para.margin + shift;
             if let (Some(b), Some(at)) = (&para.bullet, row.bullet) {
-                whole &= draw_span(canvas, m, b, &b.text, (origin + at, base), 0.0);
+                whole &= board.span(m, b, &b.text, (origin + at, base), 0.0);
             }
             let mut pushed = 0.0;
             let mut k = 0;
@@ -1006,14 +1310,7 @@ impl Laid {
                     text.truncate(text.trim_end_matches(' ').len());
                 }
                 let span = &para.spans[first.span];
-                whole &= draw_span(
-                    canvas,
-                    m,
-                    span,
-                    &text,
-                    (origin + first.x + pushed, base),
-                    extra,
-                );
+                whole &= board.span(m, span, &text, (origin + first.x + pushed, base), extra);
                 pushed += extra * text.matches(' ').count() as f64;
             }
             y += row.height;
@@ -1040,6 +1337,8 @@ pub(crate) mod tests {
             tracking: 0.0,
             face: Face::ARIAL,
             edge: None,
+            fancy: None,
+            upright: Upright::None,
             formula: None,
             picture: None,
         }
@@ -1060,6 +1359,7 @@ pub(crate) mod tests {
             tabs: vec![],
             size: 10.0,
             face: Face::ARIAL,
+            upright: Upright::None,
         }
     }
 
@@ -1174,7 +1474,10 @@ pub(crate) mod tests {
         let mut c = Canvas::new(200, 30);
         let laid = lay(&p, Some(200.0), 1.0, 0.0);
         laid.draw(
-            &mut c,
+            &mut Board {
+                canvas: &mut c,
+                kept: None,
+            },
             &Matrix::ONE,
             &p,
             (0.0, 0.0, 200.0, 30.0),

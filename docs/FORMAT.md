@@ -1603,14 +1603,19 @@ slide. They are for looking a deck over, not a replacement for PowerPoint:
 - EMF and WMF are drawn from the calls they hold, also those of GDI+ where a
   file has no others. Ink is drawn from its lines, as wide as the pen was
   pressed. An object of another program shows the picture it brings along.
-- Reflections that are turned or lean,
-  the effects of a group within such a group, bevels and 3-D, bent text, artistic effects and some rare changes to
-  the colours of pictures, error bars,
-  curved trend lines and data tables of charts are left out.
+- Charts are drawn with their legends, tables, trend lines, error bars and
+  lines between series, also in space. Where PowerPoint does not say how it
+  reckons, such as for the steps of an axis, the size of bubbles or a
+  perspective, the pictures were measured; a few steps and places still
+  differ by a little.
+- Bent text follows all 40 forms PowerPoint has. Artistic effects are in the
+  picture a file brings along and are seen as they are there.
+- Effects are drawn within three groups that have effects themselves; what
+  lies deeper is drawn without.
 
 Where something is not drawn as it would be, a line says so: `note: slide
-3: bent text is drawn straight`. Such a note is no warning: `--strict` does
-not count it.
+3: the shape "unheard" is drawn as a rectangle`. Such a note is no warning:
+`--strict` does not count it.
 
 A program that uses Kheru as a library calls the crate `kheru-view`. The
 crate reads no files by itself: `font_needs` says which fonts a presentation
