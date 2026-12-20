@@ -224,6 +224,27 @@ fn is_silent(c: char) -> bool {
     matches!(c as u32, 0x200B..=0x200F | 0xFE00..=0xFE0F | 0x202A..=0x202E | 0x2060..=0x2064 | 0xFEFF)
 }
 
+/// How wide text in a typeface is.
+pub fn width_in(text: &str, family: &str, size: f64, bold: bool, italic: bool) -> f64 {
+    let span = Span {
+        text: String::new(),
+        size,
+        bold,
+        italic,
+        underline: false,
+        strike: false,
+        color: [0, 0, 0, 255],
+        highlight: None,
+        raise: 0.0,
+        tracking: 0.0,
+        face: Face::of(family),
+        edge: None,
+        formula: None,
+        picture: None,
+    };
+    width_of(&span, text)
+}
+
 fn width_of(span: &Span, text: &str) -> f64 {
     if let Some(f) = &span.formula {
         return if text.is_empty() { 0.0 } else { f.width };

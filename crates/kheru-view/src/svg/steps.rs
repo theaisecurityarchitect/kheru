@@ -4,10 +4,14 @@ use std::collections::HashMap;
 
 use super::filter::{Curve, Film, Join, color_matrix};
 use super::path::numbers;
+use super::rare::{Edge, Grain, Kernel, Light, Noise, Source};
 use super::style::{Own, Style, length};
 use super::surface::{Blend, Surface};
 use super::{Area, MAX_FILMS, Painter, around, bounds, shares_of};
 use crate::canvas::Matrix;
+
+/// The most neighbours that are summed up for a pixel.
+const MAX_WEIGHTS: usize = 625;
 
 impl<'a> Painter<'a, '_> {
     /// Changes a sheet by a filter.
@@ -89,6 +93,15 @@ impl<'a> Painter<'a, '_> {
                 };
                 film.with(linear)
             };
+            let side = |key: &str, base: f64| {
+                get(key).and_then(|v| length(v, if shares { 1.0 } else { base }, s.size))
+            };
+            let sides = (
+                side("x", s.view.0),
+                side("y", s.view.1),
+                side("width", s.view.0),
+                side("height", s.view.1),
+            );
             let out = match book.name(*n) {
                 "feMerge" => {
                     let mut sum = Film::new(w, h, s.light);
@@ -185,6 +198,113 @@ impl<'a> Painter<'a, '_> {
                         film.grown(x * scale.0, y * scale.1, thicker)
                     })
                 }
+                "feTurbulence" => {
+                    let rate = pair(get("baseFrequency"), 0.0);
+                    let seed = numbers(get("seed").unwrap_or_default());
+                    let layers = numbers(get("numOctaves").unwrap_or("1"));
+                    let back = lead.inverse().unwrap_or(Matrix::ONE);
+                    let grain = Grain {
+                        rate: (rate.0.max(0.0), rate.1.max(0.0)),
+                        // Finer ones are smaller than what can be shown.
+                        layers: layers.first().map_or(1.0, |n| n.clamp(0.0, 12.0)) as u32,
+                        fractal: get("type") == Some("fractalNoise"),
+                        stitch: (get("stitchTiles") == Some("stitch")).then(|| {
+                            let (x, y, wide, high) = sides;
+                            let (p, q) = (back.apply(0.0, 0.0), back.apply(w as f64, h as f64));
+                            let (x, y) = (x.unwrap_or(p.0), y.unwrap_or(p.1));
+                            [
+                                x,
+                                y,
+                                wide.unwrap_or((q.0 - x).abs()),
+                                high.unwrap_or((q.1 - y).abs()),
+                            ]
+                        }),
+                    };
+                    let noise = Noise::new(seed.first().copied().unwrap_or(0.0));
+                    let mut film = Film::new(w, h, s.light);
+                    film.noise(&noise, grain, &back, &mut || self.late());
+                    Some(film)
+                }
+                "feDisplacementMap" => {
+                    let by = numbers(get("scale").unwrap_or_default());
+                    let channel = |key| match get(key) {
+                        Some("R") => 0,
+                        Some("G") => 1,
+                        Some("B") => 2,
+                        _ => 3,
+                    };
+                    let map = input(*n, "in2", s.light);
+                    let channels = (channel("xChannelSelector"), channel("yChannelSelector"));
+                    let by = by.first().copied().unwrap_or(0.0);
+                    Some(input(*n, "in", s.light).displaced(&map, &lead, by, channels))
+                }
+                "feTile" => {
+                    let film = input(*n, "in", s.light);
+                    let part = film.part.unwrap_or([0.0, 0.0, w as f64, h as f64]);
+                    Some(film.tiled(part))
+                }
+                "feConvolveMatrix" => {
+                    let film = input(*n, "in", s.light);
+                    match kernel(&get) {
+                        Some(k) if k.weights.len() <= MAX_WEIGHTS => {
+                            Some(film.convolved(&k, scale, &mut || self.late()))
+                        }
+                        Some(_) => None,
+                        // A step that is wrong lets nothing through.
+                        None => Some(Film::new(w, h, s.light)),
+                    }
+                }
+                "feDiffuseLighting" | "feSpecularLighting" => {
+                    let one = |key, usual: f64| {
+                        let n = numbers(get(key).unwrap_or_default());
+                        n.first().copied().unwrap_or(usual)
+                    };
+                    let shines = book.name(*n) == "feSpecularLighting";
+                    let from = book.nodes[*n].below.iter().find_map(|at| self.source(*at));
+                    let c = Film::one(
+                        [own.light.r, own.light.g, own.light.b].map(|v| f32::from(v) / 255.0),
+                        s.light,
+                    );
+                    from.map(|from| {
+                        let light = Light {
+                            from,
+                            height: one("surfaceScale", 1.0),
+                            share: one(
+                                if shines {
+                                    "specularConstant"
+                                } else {
+                                    "diffuseConstant"
+                                },
+                                1.0,
+                            )
+                            .max(0.0),
+                            gloss: shines.then(|| one("specularExponent", 1.0).clamp(1.0, 128.0)),
+                            color: c,
+                        };
+                        let film = input(*n, "in", s.light);
+                        let by = f64::midpoint(scale.0, scale.1);
+                        film.lit(&light, &lead, by, &mut || self.late())
+                    })
+                }
+                "feImage" => {
+                    let back = lead.inverse().unwrap_or(Matrix::ONE);
+                    let (p, q) = (back.apply(0.0, 0.0), back.apply(w as f64, h as f64));
+                    let (x, y, wide, high) = sides;
+                    let (x, y) = (x.unwrap_or(p.0.min(q.0)), y.unwrap_or(p.1.min(q.1)));
+                    let frame = [
+                        x,
+                        y,
+                        wide.unwrap_or(p.0.max(q.0) - x),
+                        high.unwrap_or(p.1.max(q.1) - y),
+                    ];
+                    self.pixels(*n).map(|pixels| {
+                        let mut sheet = self.room.sheet(w, h);
+                        if frame[2] > 0.0 && frame[3] > 0.0 {
+                            self.lay(*n, pixels, frame, &lead, &mut sheet);
+                        }
+                        Film::of(&sheet, 0, 0, w, h).with(s.light)
+                    })
+                }
                 _ => None,
             };
             let mut out = out.unwrap_or_else(|| {
@@ -192,11 +312,8 @@ impl<'a> Painter<'a, '_> {
                 input(*n, "in", s.light)
             });
             // A step may be about a part only.
-            let side = |key: &str, base: f64| {
-                get(key).and_then(|v| length(v, if shares { 1.0 } else { base }, s.size))
-            };
-            let (x, y) = (side("x", s.view.0), side("y", s.view.1));
-            let (wide, high) = (side("width", s.view.0), side("height", s.view.1));
+            let (x, y, wide, high) = sides;
+            out.part = None;
             if [x, y, wide, high].iter().any(Option::is_some)
                 && let Some(back) = lead.inverse()
             {
@@ -220,6 +337,43 @@ impl<'a> Painter<'a, '_> {
         if let Some(film) = last {
             film.onto(sheet, l, t);
         }
+    }
+
+    /// A source of light.
+    fn source(&self, at: usize) -> Option<Source> {
+        let one = |key: &str, usual: f64| {
+            let n = numbers(self.book.get(at, key).unwrap_or_default());
+            n.first().copied().unwrap_or(usual)
+        };
+        let place = || [one("x", 0.0), one("y", 0.0), one("z", 0.0)];
+        Some(match self.book.name(at) {
+            "feDistantLight" => {
+                let (s, c) = one("azimuth", 0.0).to_radians().sin_cos();
+                let (up, along) = one("elevation", 0.0).to_radians().sin_cos();
+                Source::Far([c * along, s * along, up])
+            }
+            "fePointLight" => Source::Point(place()),
+            "feSpotLight" => {
+                let at = place();
+                let to = [
+                    one("pointsAtX", 0.0) - at[0],
+                    one("pointsAtY", 0.0) - at[1],
+                    one("pointsAtZ", 0.0) - at[2],
+                ];
+                let long = (to[0] * to[0] + to[1] * to[1] + to[2] * to[2]).sqrt();
+                Source::Spot {
+                    at,
+                    to: to.map(|v| v / long.max(1.0e-12)),
+                    focus: one("specularExponent", 1.0).clamp(0.0, 128.0),
+                    cone: one("limitingConeAngle", 90.0)
+                        .abs()
+                        .min(90.0)
+                        .to_radians()
+                        .cos(),
+                }
+            }
+            _ => return None,
+        })
     }
 
     /// What one of the `feFunc` elements does.
@@ -252,6 +406,38 @@ fn flood(w: usize, h: usize, own: &Own, linear: bool) -> Film {
     let mut film = Film::new(w, h, false);
     film.flood([c.r, c.g, c.b, c.a].map(|v| f32::from(v) / 255.0));
     film.with(linear)
+}
+
+/// The table of `feConvolveMatrix`, unless it is wrong.
+fn kernel<'s>(get: &dyn Fn(&str) -> Option<&'s str>) -> Option<Kernel> {
+    let order = pair(Some(get("order").unwrap_or("3")), 3.0);
+    let whole = |v: f64| ((1.0..=1000.0).contains(&v) && v.fract() == 0.0).then_some(v as usize);
+    let size = (whole(order.0)?, whole(order.1)?);
+    let weights = numbers(get("kernelMatrix")?);
+    if weights.len() != size.0 * size.1 {
+        return None;
+    }
+    let one = |key: &str| numbers(get(key).unwrap_or_default()).first().copied();
+    let sum: f64 = weights.iter().sum();
+    let target = |key: &str, size: usize| match one(key) {
+        Some(v) => (v >= 0.0 && v < size as f64).then_some(v as usize),
+        None => Some(size / 2),
+    };
+    Some(Kernel {
+        size,
+        divisor: one("divisor")
+            .filter(|d| *d != 0.0)
+            .unwrap_or(if sum == 0.0 { 1.0 } else { sum }),
+        bias: one("bias").unwrap_or(0.0) as f32,
+        target: (target("targetX", size.0)?, target("targetY", size.1)?),
+        edge: match get("edgeMode") {
+            Some("wrap") => Edge::Wrap,
+            Some("none") => Edge::None,
+            _ => Edge::Same,
+        },
+        keep_alpha: get("preserveAlpha") == Some("true"),
+        weights,
+    })
 }
 
 /// One number for both directions, or one for each.

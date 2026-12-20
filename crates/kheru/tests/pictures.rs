@@ -402,3 +402,41 @@ fn what_is_not_drawn_is_said() {
         p.notes
     );
 }
+
+/// Adds a part to the slide and gives the id it is named by.
+fn related(pkg: &mut Package, name: &str, kind: &str, data: &[u8]) -> String {
+    pkg.put(name, kind, data.to_vec()).unwrap();
+    let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
+    pkg.relate(SLIDE, rel, name)
+}
+
+#[test]
+fn metafiles_and_ink_are_drawn() {
+    let blank = r#"{"kheru": 1, "slides": [{"layout": "blank"}]}"#;
+    let (p, _) = by_hand(blank, |pkg| {
+        let emf = include_bytes!("../../kheru-view/tests/metafiles/own.emf");
+        let ink = include_bytes!("../../kheru-view/tests/metafiles/ink.xml");
+        let emf = related(pkg, "/ppt/media/m.emf", "image/x-emf", emf);
+        let ink = related(pkg, "/ppt/ink/ink1.xml", "application/inkml+xml", ink);
+        let picture = format!(
+            r#"<p:pic><p:nvPicPr><p:cNvPr id="70" name="m"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="{emf}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="6096000" cy="4118919"/></a:xfrm>{RECT}</p:spPr></p:pic>"#
+        );
+        // A line of 284 points, whose frame begins at 500, 300.
+        let ink = format!(
+            r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main" Requires="p14"><p:contentPart r:id="{ink}"><p14:xfrm><a:off x="6350000" y="3810000"/><a:ext cx="64800" cy="4320"/></p14:xfrm></p:contentPart></mc:Choice></mc:AlternateContent>"#
+        );
+        let xml = text(pkg, SLIDE).replace("</p:spTree>", &format!("{picture}{ink}</p:spTree>"));
+        pkg.get_mut(SLIDE).unwrap().data = xml.into_bytes();
+    });
+    // Without fonts at hand, Georgia is the only thing missing.
+    assert!(
+        matches!(&p.notes[..], [n] if n.contains("another font")),
+        "{:?}",
+        p.notes
+    );
+    // The first rectangle of the metafile, half as wide as the slide.
+    let blue = at(&p, 0.04, 40.0 / 500.0 * 4_118_919.0 / 6_858_000.0);
+    assert_eq!(blue, [0x30, 0x70, 0xC0]);
+    let red = at(&p, 502.5 / 960.0, 300.0 / 540.0);
+    assert!(red[0] > red[1] + 50 && red[0] > red[2] + 50, "{red:?}");
+}

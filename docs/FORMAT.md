@@ -761,8 +761,8 @@ in a JPEG, a PNG or a film, such as where and when it was taken and with what, i
 An SVG stays a drawing in the file, sharp at any size. Programs that cannot
 show SVG, such as PowerPoint before 2016, need a bitmap beside it. Kheru
 draws it, 1600 pixels along the longer side, also behind a slide
-(`background_picture`). Letters are set in Liberation Sans there, and a few
-rare things are left out; a warning says what. A PNG or JPEG of your own
+(`background_picture`). Letters are set in Liberation Sans there; a
+warning says what could not be drawn. A PNG or JPEG of your own
 named as `fallback` takes its place.
 
 PowerPoint itself does not show everything a browser shows. Shapes with the
@@ -1600,14 +1600,16 @@ slide. They are for looking a deck over, not a replacement for PowerPoint:
 - Pictures can therefore differ between computers. `--fonts none` sets all
   text in Liberation Sans and gives the same ones everywhere.
 - A slide is shown as it is when every effect has played, without movement.
-- EMF and WMF are grey boxes; so is what
-  an object of another program shows. Reflections that are turned or lean,
+- EMF and WMF are drawn from the calls they hold, also those of GDI+ where a
+  file has no others. Ink is drawn from its lines, as wide as the pen was
+  pressed. An object of another program shows the picture it brings along.
+- Reflections that are turned or lean,
   the effects of a group within such a group, bevels and 3-D, bent text, artistic effects and some rare changes to
   the colours of pictures, error bars,
   curved trend lines and data tables of charts are left out.
 
 Where something is not drawn as it would be, a line says so: `note: slide
-3: ink is not drawn`. Such a note is no warning: `--strict` does
+3: bent text is drawn straight`. Such a note is no warning: `--strict` does
 not count it.
 
 A program that uses Kheru as a library calls the crate `kheru-view`. The

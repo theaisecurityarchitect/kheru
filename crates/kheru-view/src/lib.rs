@@ -13,8 +13,10 @@ mod chart;
 mod custom;
 mod figures;
 mod fonts;
+mod ink;
 mod jpeg;
 mod math;
+mod metafile;
 mod number;
 mod pixels;
 mod preset;
@@ -111,6 +113,19 @@ pub fn draw_svg(
         png: drawn.pixels.png()?,
         notes: drawn.notes,
     })
+}
+
+/// Turns a metafile of Windows (EMF, EMF+ or WMF) into an SVG, and says what
+/// is missing in it.
+pub fn metafile_svg(data: &[u8]) -> Result<(String, Vec<&'static str>), String> {
+    let drawing = metafile::to_svg(data)?;
+    Ok((drawing.svg, drawing.notes))
+}
+
+/// Turns lines drawn by hand (InkML) into an SVG.
+pub fn ink_svg(data: &[u8], limits: &kheru_ooxml::Limits) -> Result<String, String> {
+    let root = kheru_ooxml::xml::parse(data, limits).map_err(|e| e.to_string())?;
+    Ok(ink::read(&root)?.svg)
 }
 
 /// The most pixels of all pictures together that letters of a file are filled

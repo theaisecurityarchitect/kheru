@@ -169,6 +169,13 @@ pub enum Blend {
     Soft,
     Difference,
     Exclusion,
+    /// Of the colour above only the hue, how full it is, both, or how light.
+    Hue,
+    Fullness,
+    Tint,
+    Lightness,
+    /// Bit by bit, as old drawings of Windows do; no SVG asks for it.
+    Bits,
 }
 
 impl Blend {
@@ -186,6 +193,11 @@ impl Blend {
             "soft-light" => Self::Soft,
             "difference" => Self::Difference,
             "exclusion" => Self::Exclusion,
+            "hue" => Self::Hue,
+            "saturation" => Self::Fullness,
+            "color" => Self::Tint,
+            "luminosity" => Self::Lightness,
+            "x-xor" => Self::Bits,
             _ => return None,
         })
     }
@@ -225,12 +237,59 @@ impl Blend {
             }
             Self::Difference => (b - s).abs(),
             Self::Exclusion => b + s - 2.0 * b * s,
+            // These look at all three at once, see `whole`.
+            Self::Hue | Self::Fullness | Self::Tint | Self::Lightness => s,
+            Self::Bits => {
+                let of = |v: f32| (v * 255.0).round() as u8;
+                f32::from(of(b) ^ of(s)) / 255.0
+            }
         }
+    }
+
+    /// Of a whole colour, for the kinds that need it.
+    fn whole(self, b: [f32; 3], s: [f32; 3]) -> Option<[f32; 3]> {
+        let light = |c: [f32; 3]| 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2];
+        let ends = |c: [f32; 3]| (c[0].min(c[1]).min(c[2]), c[0].max(c[1]).max(c[2]));
+        let full = |c: [f32; 3]| ends(c).1 - ends(c).0;
+        // As light as asked, kept within what can be shown.
+        let lit = |c: [f32; 3], l: f32| {
+            let d = l - light(c);
+            let mut c = c.map(|v| v + d);
+            let (low, high) = ends(c);
+            if low < 0.0 {
+                c = c.map(|v| l + (v - l) * l / (l - low));
+            }
+            if high > 1.0 {
+                c = c.map(|v| l + (v - l) * (1.0 - l) / (high - l));
+            }
+            c
+        };
+        let filled = |c: [f32; 3], f: f32| {
+            let (low, high) = ends(c);
+            if high > low {
+                c.map(|v| (v - low) * f / (high - low))
+            } else {
+                [0.0; 3]
+            }
+        };
+        Some(match self {
+            Self::Hue => lit(filled(s, full(b)), light(b)),
+            Self::Fullness => lit(filled(b, full(s)), light(b)),
+            Self::Tint => lit(s, light(b)),
+            Self::Lightness => lit(b, light(s)),
+            _ => return None,
+        })
     }
 
     /// Two dots, multiplied by how opaque they are, from 0 to 1.
     pub fn dots(self, below: [f32; 4], above: [f32; 4]) -> [f32; 4] {
         let (ab, a) = (below[3], above[3]);
+        let whole = (a > 0.0 && ab > 0.0)
+            .then(|| {
+                let of = |d: [f32; 4], a: f32| [0, 1, 2].map(|i| (d[i] / a).min(1.0));
+                self.whole(of(below, ab), of(above, a))
+            })
+            .flatten();
         std::array::from_fn(|i| {
             if i == 3 {
                 return a + ab * (1.0 - a);
@@ -238,6 +297,9 @@ impl Blend {
             let rest = below[i] * (1.0 - a) + above[i] * (1.0 - ab);
             if self == Self::Normal || a <= 0.0 || ab <= 0.0 {
                 return above[i] + below[i] * (1.0 - a);
+            }
+            if let Some(c) = whole {
+                return rest + a * ab * c[i].clamp(0.0, 1.0);
             }
             rest + a * ab * self.mix((below[i] / ab).min(1.0), (above[i] / a).min(1.0))
         })

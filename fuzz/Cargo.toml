@@ -82,3 +82,10 @@ path = "fuzz_targets/twisted.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "metafile"
+path = "fuzz_targets/metafile.rs"
+test = false
+doc = false
+bench = false

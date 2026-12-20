@@ -7,7 +7,7 @@ use kheru_ooxml::xml::Element;
 /// The most rules of a picture.
 const MAX_RULES: usize = 20_000;
 /// The properties that can be written in a style in another case.
-const NAMES: [&str; 62] = [
+const NAMES: [&str; 63] = [
     "alignment-baseline",
     "baseline-shift",
     "clip-path",
@@ -25,6 +25,7 @@ const NAMES: [&str; 62] = [
     "filter",
     "flood-color",
     "flood-opacity",
+    "lighting-color",
     "font",
     "font-family",
     "font-size",

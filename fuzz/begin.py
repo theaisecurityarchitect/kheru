@@ -67,6 +67,8 @@ def main():
     for way in range(3):
         for part in range(0, 60, 3):
             put("twisted", f"{way}-{part}", bytes([way, part, 7, 0, 0, part, part, 20, 0, 6, 3]))
+    for path in (TOP / "crates/kheru-view/tests/metafiles").iterdir():
+        put("metafile", path.name, path.read_bytes())
     for path in (TOP / "examples").iterdir():
         kind = path.suffix.lower()
         if kind == ".svg":

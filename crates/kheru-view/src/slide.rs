@@ -257,6 +257,15 @@ impl<'a> Deck<'a> {
         let read = || -> Result<Pixels, &'static str> {
             let data = &self.package.get(name).ok_or("it is not in the file")?.data;
             let kind = "its kind cannot be drawn here, or it is damaged";
+            if crate::metafile::is_one(data) {
+                return self.metafile(data).map_err(|_| kind);
+            }
+            if crate::ink::is_one(data) {
+                let root = kheru_ooxml::xml::parse(data, &self.limits.package).map_err(|_| kind)?;
+                return crate::ink::read(&root)
+                    .and_then(|ink| self.own_svg(&ink.svg))
+                    .map_err(|_| kind);
+            }
             let info = kheru_ooxml::image::sniff(data, u32::MAX, &self.limits.package)
                 .map_err(|_| kind)?;
             if info.format == kheru_ooxml::image::Format::Svg {
@@ -298,6 +307,31 @@ impl<'a> Deck<'a> {
         }
         all.known.insert(name.to_owned(), found.clone());
         found
+    }
+
+    /// A metafile of Windows, drawn by way of an SVG.
+    fn metafile(&self, data: &[u8]) -> Result<Pixels, String> {
+        let drawing = crate::metafile::to_svg(data)?;
+        let mut pixels = self.own_svg(&drawing.svg)?;
+        pixels.notes = drawing.notes.into_iter().chain(pixels.notes).collect();
+        Ok(pixels)
+    }
+
+    /// An SVG that was made here.
+    fn own_svg(&self, svg: &str) -> Result<Pixels, String> {
+        let mut limits = self.limits.package.clone();
+        // It may be longer than a part of a file.
+        limits.max_xml_bytes = limits.max_xml_bytes.max(svg.len() as u64);
+        let drawn = crate::svg::draw(
+            svg.as_bytes(),
+            SVG_SIDE,
+            u32::MAX,
+            &limits,
+            Some(self.deadline.get()),
+        )?;
+        let mut pixels = drawn.pixels;
+        pixels.notes = drawn.notes;
+        Ok(pixels)
     }
 
     pub fn late(&self) -> bool {
@@ -716,6 +750,13 @@ impl<'d, 'a> Page<'d, 'a> {
                     }
                     return;
                 }
+                // Older programs get a picture of the ink.
+                let ink = el
+                    .child(ns::MC, "Choice")
+                    .and_then(|c| c.child(ns::P, "contentPart"));
+                if ink.is_some_and(|i| self.ink(i, source, space)) {
+                    return;
+                }
                 let other = el
                     .child(ns::MC, "Fallback")
                     .filter(|f| f.elements().next().is_some());
@@ -739,9 +780,88 @@ impl<'d, 'a> Page<'d, 'a> {
                 let kind = Some(MarkKind::Picture);
                 self.watched(kind, called(el), |page| page.graphic(el, source, space));
             }
-            "contentPart" => self.look.note("ink is not drawn"),
+            "contentPart" if !self.ink(el, source, space) => self.look.note("ink is not drawn"),
             _ => {}
         }
+    }
+
+    /// Draws lines made by hand, as the picture they are.
+    fn ink(&mut self, el: &Element, source: Source, space: Space2) -> bool {
+        let Some(id) = el.attr_ns(ns::R, "id") else {
+            return false;
+        };
+        let Some(name) = self.deck.package.target(source.part, id) else {
+            return false;
+        };
+        let ink = self
+            .deck
+            .package
+            .get(&name)
+            .filter(|p| crate::ink::is_one(&p.data))
+            .and_then(|p| kheru_ooxml::xml::parse(&p.data, &self.deck.limits.package).ok())
+            .and_then(|root| crate::ink::read(&root).ok());
+        let Some(xfrm) = el.elements().find(|e| e.local() == "xfrm") else {
+            return false;
+        };
+        let shown = (self.canvas.width * self.canvas.height) as u64;
+        let Some(ink) = ink.filter(|_| self.deck.picture(&name, shown).is_ok()) else {
+            return false;
+        };
+        if !self.count() {
+            return false;
+        }
+        // The frame is that of the points, with the width of the pen or
+        // without; what the lines add goes beyond it.
+        let per = 72.0 / 2540.0;
+        let frame = frame_of(xfrm);
+        let scale = |now: f64, own: f64| {
+            let (own, edge) = (own * per, ink.edge * per);
+            if own <= 0.0 || (own - 0.5..=own + 2.2 * edge + 0.5).contains(&now) {
+                1.0
+            } else {
+                now / own
+            }
+        };
+        let (sx, sy) = (scale(frame.w, ink.size.0), scale(frame.h, ink.size.1));
+        let emu = |v: f64| format!("{:.0}", v * 12_700.0);
+        let edge = ink.edge * per;
+        let mut off = Element::new("a:off", ns::A);
+        off.set_attr("x", emu(frame.x - edge * sx));
+        off.set_attr("y", emu(frame.y - edge * sy));
+        let mut ext = Element::new("a:ext", ns::A);
+        ext.set_attr("cx", emu((ink.size.0 * per + 2.0 * edge) * sx));
+        ext.set_attr("cy", emu((ink.size.1 * per + 2.0 * edge) * sy));
+        let mut blip = Element::new("a:blip", ns::A);
+        blip.attrs.push(kheru_ooxml::xml::Attr {
+            name: "r:embed".into(),
+            ns: Some(ns::R.into()),
+            value: id.to_owned(),
+        });
+        let with = |name: &str, ns: &str, children: Vec<Element>| {
+            let mut e = Element::new(name, ns);
+            e.children = children
+                .into_iter()
+                .map(kheru_ooxml::xml::Node::Element)
+                .collect();
+            e
+        };
+        let mut form = Element::new("a:prstGeom", ns::A);
+        form.set_attr("prst", "rect");
+        let stretch = with("a:stretch", ns::A, vec![Element::new("a:fillRect", ns::A)]);
+        let mut place = with("a:xfrm", ns::A, vec![off, ext]);
+        place.attrs.clone_from(&xfrm.attrs);
+        let picture = with(
+            "p:pic",
+            ns::P,
+            vec![
+                with("p:blipFill", ns::P, vec![blip, stretch]),
+                with("p:spPr", ns::P, vec![place, form]),
+            ],
+        );
+        self.watched(Some(MarkKind::Picture), called(el), |page| {
+            page.single(&picture, source, space);
+        });
+        true
     }
 
     fn group(&mut self, el: &Element, source: Source, space: Space2, depth: usize) {
@@ -1399,7 +1519,7 @@ impl<'d, 'a> Page<'d, 'a> {
                 };
                 for what in &pixels.notes {
                     self.look
-                        .note(format!("not as it should be in an SVG: {what}"));
+                        .note(format!("not as it should be in a drawing: {what}"));
                 }
                 let (cw, ch) = (
                     (1.0 - crop[0] - crop[2]).max(1.0e-3),
@@ -2909,7 +3029,7 @@ fn shorten(o: &mut Outline, first: bool, dir: (f64, f64), by: f64) {
 }
 
 /// A mark of a list whose font holds signs instead of letters.
-fn symbol(text: &str, font: &str) -> String {
+pub fn symbol(text: &str, font: &str) -> String {
     let font = font.to_ascii_lowercase();
     let first = text.chars().next().unwrap_or('•');
     // Such fonts are also addressed in a range of their own.

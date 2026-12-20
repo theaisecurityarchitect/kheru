@@ -216,6 +216,40 @@ pub fn font_needs(pptx: &[u8], limits: &crate::Limits) -> Result<FontNeeds, Stri
         }
         // Slides, layouts, masters, themes, charts and diagrams, but no
         // pictures and no notes.
+        if crate::metafile::is_one(&part.data) {
+            if let Ok(d) = crate::metafile::to_svg(&part.data)
+                && faces.len() + d.families.len() < MAX_TYPEFACES
+                && letters.len() + d.letters.len() < MAX_LETTERS
+            {
+                faces.extend(d.families);
+                letters.extend(d.letters);
+            }
+            continue;
+        }
+        // Pictures in SVG name fonts as CSS does.
+        if name.ends_with(".svg") {
+            if let Ok(root) = kheru_ooxml::xml::parse(&part.data, &limits.package) {
+                root.walk(&mut |e| {
+                    let style = e.attr("style").and_then(|s| s.split_once("font-family:"));
+                    for list in [e.attr("font-family"), style.map(|s| s.1)]
+                        .into_iter()
+                        .flatten()
+                    {
+                        let first = list.split([',', ';']).next().unwrap_or_default();
+                        let first = first.trim().trim_matches(['"', '\'']);
+                        if !first.is_empty() && faces.len() < MAX_TYPEFACES {
+                            faces.insert(first.chars().take(100).collect());
+                        }
+                    }
+                    if matches!(e.local(), "text" | "tspan" | "textPath")
+                        && letters.len() < MAX_LETTERS
+                    {
+                        letters.extend(e.text().chars().filter(|c| *c > '\u{2BF}'));
+                    }
+                });
+            }
+            continue;
+        }
         if !name.ends_with(".xml") || name.contains("/notes") || name.contains("/customXml") {
             continue;
         }

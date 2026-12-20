@@ -13,6 +13,8 @@ pub struct Film {
     pub data: Vec<Light>,
     /// Whether the colours count light, and not what the eye sees of it.
     pub linear: bool,
+    /// The part of it a step was about, which a tile repeats.
+    pub part: Option<[f64; 4]>,
 }
 
 fn to_light(v: f32) -> f32 {
@@ -80,6 +82,7 @@ impl Film {
             height,
             data: vec![[0.0; 4]; width * height],
             linear,
+            part: None,
         }
     }
 
@@ -126,6 +129,11 @@ impl Film {
         }
     }
 
+    /// A colour counted as a film counts it.
+    pub fn one(color: [f32; 3], linear: bool) -> [f32; 3] {
+        if linear { color.map(to_light) } else { color }
+    }
+
     pub fn flood(&mut self, color: [f32; 4]) {
         let a = color[3];
         let dot = [color[0] * a, color[1] * a, color[2] * a, a];
@@ -142,6 +150,7 @@ impl Film {
 
     /// Takes away what lies outside of a box.
     pub fn within(&mut self, [l, t, r, b]: [f64; 4]) {
+        self.part = Some([l, t, r, b]);
         let width = self.width.max(1);
         for (i, d) in self.data.iter_mut().enumerate() {
             let (x, y) = ((i % width) as f64 + 0.5, (i / width) as f64 + 0.5);

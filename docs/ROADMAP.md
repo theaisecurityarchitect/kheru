@@ -110,7 +110,10 @@ the reason.
       (edges, depth, all 43 views, perspective, materials and lights, worked out from balls and blocks PowerPoint drew, and laid beside its slides)
 - [x] Slides as pictures: other fonts, joined Arabic
       (the fonts of the computer or of a directory, ten families in normal, bold and italic, Arabic, Hebrew, Chinese, Japanese, Korean, Thai and Hindi compared with PowerPoint; `--fonts none` gives the same pictures on every computer)
-- [ ] Slides as pictures: EMF and WMF, ink
-- [ ] SVG: filters with noise, light and distortion, and the four ways of mixing whole colours
+- [x] Slides as pictures: EMF and WMF, ink
+      (own readers, also for GDI+; files of Office and LibreOffice and three that use every call, laid beside PowerPoint, which leaves out turned text, masks and some pictures there; ink measured in PowerPoint: frame, pressure, marker)
+- [ ] Slides as pictures: what notes still name: bent and stacked text, gradients and effects of text, data tables, curved trend lines, error bars by spread, lines between series, changed colours of pictures, double lines, reflections that lean
+- [x] SVG: filters with noise, light and distortion, and the four ways of mixing whole colours
+      (also tiles, weights around a point and pictures in a filter; every step and every way laid beside the picture macOS draws)
 - [ ] Looked at: animations in Keynote, formulas in other programs, the mark of a comment, subtitles while a film plays, a click on an element while presenting, a screen reader
 - [ ] Fuzzing that runs by itself

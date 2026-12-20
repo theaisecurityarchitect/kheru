@@ -8,6 +8,7 @@
 mod css;
 mod filter;
 mod path;
+mod rare;
 mod steps;
 mod style;
 mod surface;
@@ -1365,9 +1366,20 @@ impl<'a> Painter<'a, '_> {
         let Some(frame) = self.image_frame(at, style) else {
             return;
         };
-        let Some(mut pixels) = self.pixels(at) else {
-            return;
-        };
+        if let Some(pixels) = self.pixels(at) {
+            self.lay(at, pixels, frame, m, to);
+        }
+    }
+
+    /// Lays the pixels of an element into a frame.
+    fn lay(
+        &mut self,
+        at: usize,
+        mut pixels: Rc<Pixels>,
+        frame: Area,
+        m: &Matrix,
+        to: &mut Surface,
+    ) {
         let own = [0.0, 0.0, pixels.width as f64, pixels.height as f64];
         let (inner, sticks_out) = fit(own, frame, self.book.aspect(at));
         let mut lead = m.then_inner(inner);

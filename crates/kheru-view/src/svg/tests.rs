@@ -205,14 +205,91 @@ fn base64(data: &[u8]) -> String {
     out
 }
 
+/// The steps that make, bend, sharpen and light a picture, at places that
+/// tell; as a whole they were laid beside the picture the system draws.
+#[test]
+fn rarer_steps_of_filters_are_taken() {
+    let one = |steps: &str, shape: &str, places: [(usize, usize); 2]| {
+        let body = format!(
+            r#"<filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="100" height="100" color-interpolation-filters="sRGB">{steps}</filter><g filter="url(#f)">{shape}</g>"#
+        );
+        assert_eq!(drawn(&body).notes, Vec::<&str>::new(), "{steps}");
+        at(&body, places)
+    };
+    let half = r#"<rect width="50" height="100" fill="red"/>"#;
+    // A flood of full red and half green moves everything by half the scale.
+    let moved = one(
+        r##"<feFlood flood-color="#ff8000" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="40" xChannelSelector="R" yChannelSelector="G"/>"##,
+        half,
+        [(25, 50), (35, 50)],
+    );
+    assert_eq!(moved, [RED, NONE]);
+    let tiles = one(
+        r#"<feOffset x="40" y="0" width="20" height="20"/><feTile/>"#,
+        half,
+        [(5, 90), (15, 90)],
+    );
+    assert_eq!(tiles, [RED, NONE]);
+    // One weight beside the middle takes the point beside it.
+    let beside = one(
+        r#"<feConvolveMatrix order="3 1" kernelMatrix="0 0 1" divisor="1"/>"#,
+        half,
+        [(40, 50), (60, 50)],
+    );
+    assert_eq!(beside, [RED, NONE]);
+    // Light from straight above on what is flat leaves its own colour.
+    let lit = one(
+        r#"<feDiffuseLighting lighting-color="red"><feDistantLight elevation="90"/></feDiffuseLighting>"#,
+        half,
+        [(20, 50), (80, 50)],
+    );
+    assert_eq!(lit, [RED, RED]);
+    let png = base64(&image::solid_png(2, 2, [255, 0, 0, 255]));
+    let inside = one(
+        &format!(
+            r#"<feImage href="data:image/png;base64,{png}" x="10" y="10" width="30" height="30"/>"#
+        ),
+        half,
+        [(20, 20), (45, 45)],
+    );
+    assert_eq!(inside, [RED, NONE]);
+}
+
+/// Grey under a colour: its hue and fullness stay or change as they are told.
+#[test]
+fn whole_colours_are_mixed() {
+    let one = |how: &str| {
+        at(
+            &format!(
+                r##"<rect width="100" height="100" fill="#808080"/><rect width="50" height="100" fill="red" style="mix-blend-mode:{how}"/>"##
+            ),
+            [(25, 50), (75, 50)],
+        )[0]
+    };
+    let grey = [128, 128, 128, 255];
+    assert_eq!(one("hue"), grey);
+    assert_eq!(one("saturation"), grey);
+    // The brightness of red is three tenths.
+    assert_eq!(one("luminosity"), [77, 77, 77, 255]);
+    let tint = one("color");
+    assert!(
+        tint[0] > 240 && tint[1] < 80 && tint[1] == tint[2],
+        "{tint:?}"
+    );
+}
+
 #[test]
 fn what_is_not_drawn_is_said() {
     let d = drawn(
-        r#"<filter id="f"><feTurbulence/></filter><text font-family="Papyrus">a</text><rect width="9" height="9" filter="url(#f)"/>"#,
+        r##"<filter id="f"><feImage href="#g"/></filter><text font-family="Papyrus">a</text><rect width="9" height="9" filter="url(#f)"/>"##,
     );
     assert_eq!(
         d.notes,
-        ["another font than Arial", "a rarer step of a filter"]
+        [
+            "another font than Arial",
+            "a picture inside of it",
+            "a rarer step of a filter"
+        ]
     );
 }
 
@@ -239,7 +316,17 @@ fn hostile_pictures_end_in_time() {
         r##"<path id="p" d="M{zigzag}"/><text font-size="90"><textPath href="#p">{}</textPath></text>"##,
         "a".repeat(15_000)
     );
+    // Steps that cost a lot at every point of the picture.
+    let costly = format!(
+        r##"<filter id="c">{}</filter><rect width="100" height="100" filter="url(#c)"/>"##,
+        format!(
+            r#"<feTurbulence baseFrequency="9" numOctaves="9"/><feConvolveMatrix order="25" kernelMatrix="{}"/><feSpecularLighting specularExponent="99"><feSpotLight z="9"/></feSpecularLighting>"#,
+            "1 ".repeat(625)
+        )
+        .repeat(30)
+    );
     for (body, notes) in [
+        (costly, "what took too long to draw"),
         (deep, "effects within too many other effects"),
         (many, "what took too long to draw"),
         // These are drawn in full, and in much less than the time they have.

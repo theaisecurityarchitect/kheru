@@ -86,6 +86,8 @@ pub struct Own<'a> {
     pub overflow: Option<bool>,
     pub stop: Color,
     pub flood: Color,
+    /// The colour of light that falls on something.
+    pub light: Color,
     /// Whether a mask goes by how opaque it is, not by how bright.
     pub by_alpha: bool,
     /// Whether a line keeps its width however the picture is scaled.
@@ -208,6 +210,7 @@ impl<'a> Style<'a> {
             overflow: None,
             stop: Color::BLACK,
             flood: Color::BLACK,
+            light: Color::parse("white").unwrap_or(Color::BLACK),
             by_alpha: false,
             still: false,
             strange: None,
@@ -379,6 +382,7 @@ impl<'a> Style<'a> {
                 "stop-color" => own.stop = color(value, s.color).unwrap_or(Color::BLACK),
                 "stop-opacity" => stop_opacity = share(value).unwrap_or(1.0),
                 "flood-color" => own.flood = color(value, s.color).unwrap_or(Color::BLACK),
+                "lighting-color" => own.light = color(value, s.color).unwrap_or(own.light),
                 "flood-opacity" => flood_opacity = share(value).unwrap_or(1.0),
                 "mask-type" => own.by_alpha = value == "alpha",
                 "vector-effect" => own.still = value == "non-scaling-stroke",
@@ -434,7 +438,7 @@ impl<'a> Style<'a> {
                 | "ui-sans-serif"
                 | "arimo"
         );
-        if !own_font {
+        if !own_font && crate::fonts::family(&lower).is_none() {
             own.strange = Some("another font than Arial");
         }
     }

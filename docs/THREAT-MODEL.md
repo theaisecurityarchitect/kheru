@@ -91,6 +91,7 @@ its command line, and from one directory what the JSON names.
 | T13 | Using up memory or time by size, number, repetition or references to references | Limits on all of them, a budget for filling in, a clock for the whole | `tests/limits.rs`, `filling_cannot_run_away`, `replacing_cannot_blow_a_file_up`, `what_hostile_files_ask_for_ends_in_time`, `what_a_slide_says_of_its_size_costs_little`, `wrong_references_cost_little`, `codes_that_do_not_end_cost_little` | ✅ the clock is looked at between steps and is no promise to the second |
 | T14 | A small file that becomes a large one, or claims to be one | What unpacking gives is counted while it is unpacked, as a sum and as a ratio; sizes of pictures are checked before anything is set aside | `a_lying_size_does_not_inflate_past_it`, `growth_and_time_can_be_limited`, `small_files_that_claim_to_be_large_cost_nothing` | ✅ the ratio is limited only if the caller asks |
 | T15 | A crash: stack, overflow, a number that is none | Depth is bounded before anything recurses, so that 2 MiB of stack are enough even without optimisation; no `unsafe`; overflow ends the program in release builds too | `nesting_does_not_use_up_the_stack`, `nesting_in_files_does_not_use_up_the_stack`, `films_are_cleaned_in_time_and_without_much_stack`, `wild_numbers_do_no_harm`, `spoiled_files_neither_crash_nor_take_long`, `damaged_files_are_refused_or_changed_never_worse`, `a_list_of_slides_that_is_not_one_is_refused`, the targets in `fuzz/` | ◐ a library takes the setting for overflow from the program it is built into |
+| T24 | A metafile, ink or an SVG of a file that is drawn as a picture | Each becomes an SVG of plain paths, text and bitmaps, which goes the way of any other and has its limits; records, points, pixels and what is written are bounded; fonts of a file are not read, only those of the machine or of the directory that was named | `damaged_metafiles_do_no_harm`, `damaged_fonts_do_no_harm`, the fuzz target `metafile` | ✅ |
 | T16 | A file changed by Kheru is damaged afterwards | What does not hold together is refused, what is not named stays byte for byte | `nothing_but_what_is_named_changes`, `damaged_files_are_refused_or_changed_never_worse`, `a_list_of_slides_that_is_not_one_is_refused`, the targets in `fuzz/` | ✅ |
 
 ### Whoever reads
@@ -100,7 +101,7 @@ its command line, and from one directory what the JSON names.
 | T17 | **Messages that steer a terminal, add a line or hide something** | One line each, short, without control characters, those that turn the direction and those nobody sees; in the library as well as in the program | `the_program_prints_no_signs_that_steer_or_hide`, `problems_are_short_and_carry_no_control_characters` | ✅ |
 | T18 | Text meant for an agent: "ignore your instructions" in a note, a description or in the colour of the ground | Not the job of this layer: it is text the author wrote. Text that is hard to see is reported by the checks of contrast and size | | ☐ who lets an agent read presentations must treat them as data |
 | T19 | A slide that lies: a cut axis, a button that is none | Not the job of this layer; totals that do not add up are told | `what_does_not_add_up_is_told` | ☐ |
-| T20 | What was checked is not what is shown | The same input gives the same file; fonts and clock of the machine are not asked | `the_same_input_gives_the_same_file` | ◐ PowerPoint breaks lines with its own fonts; only the time limit depends on the machine |
+| T20 | What was checked is not what is shown | The same input gives the same file; fonts and clock of the machine are not asked. Pictures of slides are set in the fonts of the machine, unless `--fonts none` says otherwise | `the_same_input_gives_the_same_file` | ◐ PowerPoint breaks lines with its own fonts; only the time limit depends on the machine |
 | T21 | The password of a file gets into a message, a list of processes or the file | It is read from a file, not from the command line, and never shown | `files_are_locked_and_opened_again` | ◐ it is not wiped from memory |
 
 ### Where the code comes from
@@ -124,7 +125,7 @@ its command line, and from one directory what the JSON names.
 ## Looking for more
 
 Tests damage files at random and go through [tests/threats.rs](../crates/kheru/tests/threats.rs)
-from the outside. `fuzz/` holds eight targets for a fuzzer that follows which
+from the outside. `fuzz/` holds nine targets for a fuzzer that follows which
 code a run reaches ([how](../CONTRIBUTING.md)); it runs by hand, as there is
 no server for it yet. Its first hours found a crash in the style sheets of an
 SVG, a file that came out broken and an arrow that could get into subtitles.
