@@ -15,7 +15,7 @@ use kheru_ooxml::xml::{Attr, Element, Node, XmlWriter};
 use kheru_ooxml::{Error, ns};
 
 use crate::design::{Design, LayoutDef, PhDef};
-use crate::media::Play;
+use crate::media::{Play, Source};
 use crate::model::{Info, Mask, VAlign};
 use crate::scene::{
     Comment, Media, Ph, PhKind, PictureShape, Rect, Remark, SceneSlide, Shape, ShapeKind,
@@ -586,10 +586,10 @@ struct Writer<'a> {
 /// Writes which sound or film a picture stands for, and how it is cut.
 fn write_clip(
     w: &mut XmlWriter,
-    link: &str,
-    media: &str,
+    (link, media): (&str, Option<&str>),
     tracks: &[(String, String)],
     play: &Play,
+    marks: &[(String, u32)],
 ) {
     w.start(if play.video {
         "a:videoFile"
@@ -598,6 +598,8 @@ fn write_clip(
     })
     .attr("r:link", link)
     .end();
+    // A film on the web has no more to say.
+    let Some(media) = media else { return };
     w.start("p:extLst");
     w.start("p:ext")
         .attr("uri", "{DAA4B4D4-6D71-4841-9C94-3DE7FCFB9230}");
@@ -622,6 +624,16 @@ fn write_clip(
             if millis > 0 {
                 w.attr(name, millis);
             }
+        }
+        w.end();
+    }
+    if !marks.is_empty() {
+        w.start("p14:bmkLst");
+        for (name, time) in marks {
+            w.start("p14:bmk")
+                .attr("name", name)
+                .attr("time", time)
+                .end();
         }
         w.end();
     }
@@ -688,17 +700,22 @@ impl Writer<'_> {
 
     /// The relationships of a part to a sound or film: the one every
     /// program follows, and the one PowerPoint plays from.
-    fn clip_rels(&mut self, part: &str, play: &Play) -> Result<(String, String), Error> {
-        let name = self.clip_part(play.clip)?;
+    fn clip_rels(&mut self, part: &str, play: &Play) -> Result<(String, Option<String>), Error> {
         let kind = if play.video {
             ns::rel::VIDEO
         } else {
             ns::rel::AUDIO
         };
-        Ok((
-            self.pkg.relate(part, kind, &name),
-            self.pkg.relate(part, ns::rel::MEDIA, &name),
-        ))
+        match &play.source {
+            Source::Web(address) => Ok((self.pkg.relate_external(part, kind, address), None)),
+            Source::File(index) => {
+                let name = self.clip_part(*index)?;
+                Ok((
+                    self.pkg.relate(part, kind, &name),
+                    Some(self.pkg.relate(part, ns::rel::MEDIA, &name)),
+                ))
+            }
+        }
     }
 
     /// The relationships of a part to the subtitles of a film, each with an
@@ -986,7 +1003,8 @@ impl Writer<'_> {
             write_ph(w, ph);
         }
         if let Some(((link, media), tracks, play)) = clip {
-            write_clip(w, &link, &media, &tracks, play);
+            let marks = shape.clip.as_deref().unwrap_or_default();
+            write_clip(w, (&link, media.as_deref()), &tracks, play, marks);
         }
         w.end();
         w.end();

@@ -36,8 +36,8 @@ pub struct Track {
 /// How a clip plays on a slide.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Play {
-    /// The file, as an index into the scene's clips.
-    pub clip: usize,
+    /// Where it comes from.
+    pub source: Source,
     /// Whether there is something to see.
     pub video: bool,
     /// How loud, in thousandths of a percent.
@@ -68,6 +68,88 @@ pub struct Play {
     pub tracks: Vec<Track>,
     /// Whether there is something to hear.
     pub heard: bool,
+}
+
+/// Where a sound or a film comes from.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Source {
+    /// A file, as an index into the scene's clips.
+    File(usize),
+    /// An address on the web that the slide names, and Kheru never opens.
+    Web(String),
+}
+
+/// The most bookmarks of one clip.
+pub(crate) const MAX_BOOKMARKS: usize = 200;
+
+/// The address a film on the web is played from within a slide, for the
+/// places PowerPoint plays films from. `None` for any other address.
+pub(crate) fn web_film(address: &str) -> Option<String> {
+    let rest = address.trim().strip_prefix("https://")?;
+    if rest.len() > 500 || !rest.is_ascii() {
+        return None;
+    }
+    let rest = rest.split('#').next()?;
+    let (place, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let mut steps = place.trim_end_matches('/').split('/');
+    let host = steps.next()?.to_ascii_lowercase();
+    let steps: Vec<&str> = steps.collect();
+    let asked = |key: &str| {
+        let pair = query.split('&').filter_map(|p| p.split_once('='));
+        pair.filter(|(k, _)| *k == key).map(|(_, v)| v).next()
+    };
+    let word = |s: &str, most: usize, more: &str| {
+        (1..=most).contains(&s.len())
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || more.as_bytes().contains(&b))
+    };
+    match host.as_str() {
+        "youtube.com"
+        | "www.youtube.com"
+        | "m.youtube.com"
+        | "youtu.be"
+        | "www.youtube-nocookie.com"
+        | "youtube-nocookie.com" => {
+            let id = match steps[..] {
+                [id] if host == "youtu.be" => id,
+                ["watch"] => asked("v")?,
+                ["embed" | "shorts" | "live" | "v", id] => id,
+                _ => return None,
+            };
+            if !word(id, 20, "-_") {
+                return None;
+            }
+            let mut out = format!("https://www.youtube.com/embed/{id}?feature=oembed");
+            for key in ["start", "end"] {
+                if let Some(n) = asked(key).filter(|n| word(n, 6, "") && n.parse::<u32>().is_ok()) {
+                    out.push_str(&format!("&{key}={n}"));
+                }
+            }
+            Some(out)
+        }
+        "vimeo.com" | "www.vimeo.com" | "player.vimeo.com" => {
+            let (id, hash) = match steps[..] {
+                ["video", id] | [id] => (id, asked("h")),
+                [id, hash] => (id, Some(hash)),
+                _ => return None,
+            };
+            if !word(id, 20, "") || id.parse::<u64>().is_err() {
+                return None;
+            }
+            match hash {
+                Some(h) if !word(h, 40, "") => None,
+                Some(h) => Some(format!("https://player.vimeo.com/video/{id}?h={h}")),
+                None => Some(format!("https://player.vimeo.com/video/{id}")),
+            }
+        }
+        "ted.com" | "www.ted.com" | "embed.ted.com" => match steps[..] {
+            ["talks", name] if word(name, 200, "-_") => {
+                Some(format!("https://embed.ted.com/talks/{name}"))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// The most subtitles of one film.
@@ -294,7 +376,12 @@ impl Builder<'_> {
 
     /// The proportions of a film, if it can be loaded. Problems are
     /// reported when it is placed.
-    pub(crate) fn film_aspect(&mut self, src: &str) -> Option<f64> {
+    pub(crate) fn film_aspect(&mut self, e: &VideoEl) -> Option<f64> {
+        let Some(src) = &e.src else {
+            // Of a film on the web only its picture says how wide it is.
+            let poster = e.poster.as_ref();
+            return poster.and_then(|p| self.aspect(p)).or(Some(16.0 / 9.0));
+        };
         let index = self.trial(|b| b.load_clip(src, "", true));
         let info = &self.clips.get(index?)?.info;
         (info.width > 0).then(|| f64::from(info.width) / f64::from(info.height.max(1)))
@@ -413,7 +500,7 @@ impl Builder<'_> {
             );
         }
         Play {
-            clip,
+            source: Source::File(clip),
             video: info.kind.is_video(),
             volume: (volume * 1000.0).round() as u32,
             muted: false,
@@ -429,6 +516,125 @@ impl Builder<'_> {
             tracks: Vec::new(),
             heard: info.codecs.iter().any(|c| is_sound(c)),
         }
+    }
+
+    /// Checks the bookmarks of a clip that plays for `millis` in all.
+    fn bookmarks(&mut self, p: &Playing, millis: Option<u32>, path: &str) -> Vec<(String, u32)> {
+        let mut out: Vec<(String, u32)> = Vec::new();
+        let path = format!("{path}/bookmarks");
+        if p.bookmarks.len() > MAX_BOOKMARKS {
+            let message = format!("a clip has at most {MAX_BOOKMARKS} bookmarks");
+            self.error(&path, message, None);
+            return out;
+        }
+        for (i, mark) in p.bookmarks.iter().enumerate() {
+            let at = format!("{path}/{i}");
+            let name = mark.name.trim();
+            if name.is_empty() || name.chars().count() > 100 || name.chars().any(char::is_control) {
+                self.error(
+                    &format!("{at}/name"),
+                    "the name of a bookmark has 1 to 100 characters",
+                    None,
+                );
+                continue;
+            }
+            if out.iter().any(|(n, _)| n == name) {
+                self.error(
+                    &format!("{at}/name"),
+                    "another bookmark has this name already",
+                    None,
+                );
+                continue;
+            }
+            let Some(when) = self.second(Some(mark.at), "at", &at) else {
+                continue;
+            };
+            let late = millis.is_some_and(|m| when > m);
+            let cut = p.from.is_some_and(|f| mark.at < f) || p.to.is_some_and(|t| mark.at > t);
+            if late {
+                self.error(
+                    &format!("{at}/at"),
+                    "the clip is over before this bookmark",
+                    None,
+                );
+                continue;
+            }
+            if cut {
+                self.warn(
+                    &format!("{at}/at"),
+                    "the bookmark lies in a part that is not played",
+                    Some("it counts from the beginning of the file, as \"from\" and \"to\" do"),
+                );
+            }
+            out.push((name.to_owned(), when));
+        }
+        // PowerPoint lists them in the order they are reached.
+        out.sort_by_key(|(_, when)| *when);
+        out
+    }
+
+    /// How a film on the web plays: PowerPoint leaves almost all of it to
+    /// the place it comes from.
+    fn web_play(&mut self, web: &str, e: &VideoEl, path: &str) -> Option<Play> {
+        let Some(mut address) = web_film(web) else {
+            self.error(
+                &format!("{path}/web"),
+                "a film is played from YouTube, Vimeo or TED, by an https address that names one film",
+                Some("for any other address place a \"picture\" with a \"link\", or hand the film over and name it as \"src\""),
+            );
+            return None;
+        };
+        let p = &e.playing;
+        let tube = address.contains("youtube");
+        let unused = [
+            ("volume", p.volume.is_some()),
+            ("from", p.from.is_some() && !tube),
+            ("to", p.to.is_some() && !tube),
+            ("fade_in", p.fade_in.is_some()),
+            ("fade_out", p.fade_out.is_some()),
+            ("loop", p.again.0),
+            ("rewind", p.rewind),
+            ("bookmarks", !p.bookmarks.is_empty()),
+            ("subtitles", !e.subtitles.is_empty()),
+            ("muted", e.muted),
+            ("full_screen", e.full_screen),
+        ];
+        for (key, _) in unused.iter().filter(|u| u.1) {
+            self.warn(
+                &format!("{path}/{key}"),
+                format!("\"{key}\" is not used by a film on the web"),
+                Some("hand the film over as a file and name it as \"src\""),
+            );
+        }
+        for (key, name, value) in [("from", "start", p.from), ("to", "end", p.to)] {
+            if let Some(ms) = self.second(value.filter(|_| tube), key, path) {
+                // What the address itself says gives way.
+                let own = format!("&{name}=");
+                if let Some(i) = address.find(&own) {
+                    let digits = address[i + own.len()..].bytes();
+                    let n = digits.take_while(u8::is_ascii_digit).count();
+                    address.replace_range(i..i + own.len() + n, "");
+                }
+                address.push_str(&format!("{own}{}", (f64::from(ms) / 1000.0).round()));
+            }
+        }
+        Some(Play {
+            source: Source::Web(address),
+            video: true,
+            volume: 80_000,
+            muted: false,
+            looped: false,
+            rewind: false,
+            trim: [0, 0],
+            fade: [0, 0],
+            millis: None,
+            full_screen: false,
+            slides: 1,
+            started: p.start != ClipStart::Press,
+            hidden: false,
+            tracks: Vec::new(),
+            heard: false,
+        })
     }
 
     /// Reads the subtitles of a film that plays for `millis`.
@@ -535,24 +741,55 @@ impl Builder<'_> {
 
     /// Places a film.
     pub(crate) fn video(&mut self, e: &VideoEl, frame: Rect, path: &str, out: &mut Vec<Shape>) {
-        let at = format!("{path}/src");
-        let Some(index) = self
-            .not_in_a_group(path)
-            .then(|| self.load_clip(&e.src, &at, true))
-            .flatten()
-        else {
-            return;
-        };
-        let info = self.clips[index].info.clone();
-        if !info.kind.is_video() {
-            self.error(
-                &at,
-                "the file holds sound only",
-                Some("use {\"type\": \"audio\"}"),
-            );
+        if !self.not_in_a_group(path) {
             return;
         }
-        let aspect = f64::from(info.width) / f64::from(info.height.max(1));
+        let (mut play, marks, size) = match (&e.src, &e.web) {
+            (Some(src), None) => {
+                let at = format!("{path}/src");
+                let Some(index) = self.load_clip(src, &at, true) else {
+                    return;
+                };
+                let info = self.clips[index].info.clone();
+                if !info.kind.is_video() {
+                    self.error(
+                        &at,
+                        "the file holds sound only",
+                        Some("use {\"type\": \"audio\"}"),
+                    );
+                    return;
+                }
+                let mut play = self.play_of(index, &e.playing, path);
+                play.muted = e.muted;
+                play.heard &= !e.muted && play.volume > 0;
+                play.full_screen = e.full_screen;
+                play.tracks = self.tracks(&e.subtitles, info.millis, path);
+                let marks = self.bookmarks(&e.playing, info.millis, path);
+                (play, marks, Some((info.width, info.height)))
+            }
+            (None, Some(web)) => match self.web_play(web, e, path) {
+                Some(play) => (play, Vec::new(), None),
+                None => return,
+            },
+            (Some(_), Some(_)) => {
+                self.error(
+                    &format!("{path}/web"),
+                    "a film has either a \"src\" or a \"web\" address",
+                    None,
+                );
+                return;
+            }
+            (None, None) => {
+                self.error(
+                    path,
+                    "\"src\" is missing",
+                    Some("name a file that was handed over, or give the address of a film on YouTube, Vimeo or TED as \"web\""),
+                );
+                return;
+            }
+        };
+        let (width, height) = size.unwrap_or((1920, 1080));
+        let mut aspect = f64::from(width) / f64::from(height.max(1));
         let poster = match &e.poster {
             Some(src) => {
                 let at = format!("{path}/poster");
@@ -567,12 +804,13 @@ impl Builder<'_> {
                     return;
                 }
                 let other = f64::from(p.width) / f64::from(p.height);
-                if (other / aspect - 1.0).abs() > 0.03 {
+                if size.is_none() {
+                    aspect = other;
+                } else if (other / aspect - 1.0).abs() > 0.03 {
                     self.warn(
                         &at,
                         format!(
-                            "the picture has other proportions than the film ({}x{}) and will be distorted",
-                            info.width, info.height
+                            "the picture has other proportions than the film ({width}x{height}) and will be distorted"
                         ),
                         None,
                     );
@@ -580,7 +818,7 @@ impl Builder<'_> {
                 i
             }
             None => {
-                let (w, h) = clip::fitted(info.width, info.height, POSTER_SIDE);
+                let (w, h) = clip::fitted(width, height, POSTER_SIDE);
                 let key = format!("film {w}x{h}");
                 // Dark in every design, with a touch of its own colour.
                 let accent = self.design.rgb(&Color::scheme(SchemeColor::Accent(1)));
@@ -590,13 +828,9 @@ impl Builder<'_> {
                 i
             }
         };
-        let mut play = self.play_of(index, &e.playing, path);
-        play.muted = e.muted;
-        play.heard &= !e.muted && play.volume > 0;
-        play.full_screen = e.full_screen;
-        play.tracks = self.tracks(&e.subtitles, info.millis, path);
+        play.video = true;
         let picture = Picture {
-            src: e.src.clone(),
+            src: e.src.clone().unwrap_or_default(),
             fallback: None,
             alt: e.alt.clone(),
             fit: e.fit,
@@ -607,6 +841,7 @@ impl Builder<'_> {
             place: e.place.clone(),
             finish: e.finish.clone(),
         };
+        let before = out.len();
         self.picture_of(
             &picture,
             poster,
@@ -616,6 +851,7 @@ impl Builder<'_> {
             None,
             out,
         );
+        name_marks(&mut out[before..], marks);
     }
 
     /// The side of the sign a sound has when nothing limits it.
@@ -656,6 +892,7 @@ impl Builder<'_> {
             );
             return;
         }
+        let marks = self.bookmarks(&e.playing, self.clips[index].info.millis, path);
         let mut play = self.play_of(index, &e.playing, path);
         play.slides = match e.slides {
             Some(Slides::All) => ALL_SLIDES,
@@ -723,6 +960,7 @@ impl Builder<'_> {
         };
         let before = out.len();
         self.picture_of(&picture, sign, Some((play, 1.0)), frame, path, None, out);
+        name_marks(&mut out[before..], marks);
         if e.hidden {
             for shape in &mut out[before..] {
                 shape.unseen = true;
@@ -744,11 +982,7 @@ impl Builder<'_> {
         };
         self.effect_seq += 1;
         let order = shape.effects.iter().map(|e| e.order).max().unwrap_or(0);
-        let duration = shape
-            .play()
-            .filter(|p| !p.looped && p.slides == 1)
-            .and_then(|p| p.millis)
-            .unwrap_or(0);
+        let duration = crate::motion::plays_for(shape);
         shape.effects.push(Effect {
             play: true,
             start,
@@ -757,6 +991,13 @@ impl Builder<'_> {
             seq: self.effect_seq,
             ..Effect::none()
         });
+    }
+}
+
+/// Gives the shape that plays its bookmarks.
+fn name_marks(shapes: &mut [Shape], marks: Vec<(String, u32)>) {
+    if let Some(shape) = shapes.iter_mut().find(|s| s.play().is_some()) {
+        shape.clip = Some(marks);
     }
 }
 

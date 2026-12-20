@@ -3,13 +3,15 @@
 //! What plays is settled in [`crate::motion`]; here it is put in order,
 //! clicks first, then moments within a click, then effects within a moment.
 
+use kheru_ooxml::ns;
 use kheru_ooxml::xml::XmlWriter;
 
 use crate::media::Play;
 use kheru_ooxml::color::Color;
 
 use crate::motion::{
-    Afterwards, By, Edge, Effect, EffectKind, Part, Sounds, Start, Unit, follow, parts, share,
+    Afterwards, By, Edge, Effect, EffectKind, NS_P14, Part, Sounds, Start, Unit, follow, parts,
+    share,
 };
 use crate::scene::{Shape, ShapeKind};
 
@@ -112,6 +114,11 @@ const TURN_AWAY: [(u32, &str); 21] = [
     (100_000, "0"),
 ];
 
+/// What starts effects of their own: a click on a shape, or a bookmark of a
+/// sound or a film.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct On<'a>(u32, Option<&'a str>);
+
 /// Writes the pieces of the timeline and numbers its nodes.
 struct Timeline<'w> {
     w: &'w mut XmlWriter,
@@ -197,21 +204,33 @@ impl Timeline<'_> {
         self.w.end();
     }
 
-    /// A moment at which a click on a shape counts.
-    fn on_click(&mut self, list: &str, shape: u32) {
+    /// A moment at which a click on a shape counts, or a bookmark of it.
+    fn on_click(&mut self, list: &str, on: On) {
         self.w.start(list);
-        self.w
-            .start("p:cond")
-            .attr("evt", "onClick")
-            .attr("delay", 0);
-        self.target(Target::all(shape));
+        self.w.start("p:cond");
+        match on {
+            On(shape, None) => {
+                self.w.attr("evt", "onClick").attr("delay", 0);
+                self.target(Target::all(shape));
+            }
+            On(shape, Some(name)) => {
+                self.w.attr("evt", "onMediaBookmark").attr("delay", 0);
+                self.w.start("p:tgtEl");
+                self.w
+                    .start("p14:bmkTgt")
+                    .attr("spid", shape)
+                    .attr("bmkName", name)
+                    .end();
+                self.w.end();
+            }
+        }
         self.w.end();
         self.w.end();
     }
 
     /// Begins what plays by clicks on a shape. The list of the clicks
     /// follows, then [`Self::end_pressed`].
-    fn start_pressed(&mut self, shape: u32) {
+    fn start_pressed(&mut self, on: On) {
         let id = self.id();
         self.w
             .start("p:seq")
@@ -224,7 +243,7 @@ impl Timeline<'_> {
             .attr("fill", "hold")
             .attr("evtFilter", "cancelBubble")
             .attr("nodeType", "interactiveSeq");
-        self.on_click("p:stCondLst", shape);
+        self.on_click("p:stCondLst", on);
         self.w
             .start("p:endSync")
             .attr("evt", "end")
@@ -234,10 +253,10 @@ impl Timeline<'_> {
         self.w.start("p:childTnLst");
     }
 
-    fn end_pressed(&mut self, shape: u32) {
+    fn end_pressed(&mut self, on: On) {
         self.w.end();
         self.w.end();
-        self.on_click("p:nextCondLst", shape);
+        self.on_click("p:nextCondLst", on);
         self.w.end();
     }
 
@@ -368,7 +387,7 @@ impl Timeline<'_> {
 
     /// What a click on a sound or a film does: it plays, or it pauses.
     fn pressed(&mut self, shape: u32, play: &Play) {
-        self.start_pressed(shape);
+        self.start_pressed(On(shape, None));
         for n in 0..2 {
             if n > 0 {
                 self.w.start("p:childTnLst");
@@ -405,7 +424,7 @@ impl Timeline<'_> {
         }
         self.w.end();
         self.w.end();
-        self.end_pressed(shape);
+        self.end_pressed(On(shape, None));
     }
 
     /// The player of a sound or a film.
@@ -867,6 +886,12 @@ impl Timeline<'_> {
         if e.play {
             return self.call(t.shape, "playFrom(0.0)", e.duration);
         }
+        if e.kind == K::Pause {
+            return self.call(t.shape, "togglePause", 1);
+        }
+        if e.kind == K::Stop {
+            return self.call(t.shape, "stop", 1);
+        }
         let d = e.duration.max(2);
         let last = d - 1;
         if let Some((_, _, veil)) = veil(e) {
@@ -882,7 +907,10 @@ impl Timeline<'_> {
         }
         match e.kind {
             // Written above.
-            K::Fade
+            K::Play
+            | K::Pause
+            | K::Stop
+            | K::Fade
             | K::FadeOut
             | K::Wipe
             | K::WipeOut
@@ -1441,6 +1469,9 @@ fn preset(e: &Effect) -> (u32, &'static str, u32) {
     if e.play {
         return (1, "mediacall", 0);
     }
+    if e.kind.commands() {
+        return (if e.kind == K::Pause { 2 } else { 3 }, "mediacall", 0);
+    }
     let class = if e.kind.enters() {
         "entr"
     } else if e.kind.leaves() {
@@ -1526,8 +1557,33 @@ enum Build {
 }
 
 /// Writes the timeline of a slide. `shapes` are the shapes that lie
-/// directly on the slide, each with the number it has in the file.
+/// directly on the slide, each with the number it has in the file. One that
+/// waits for bookmarks is written twice, the second time without what starts
+/// at them, for programs that know none.
 pub fn write_timing(w: &mut XmlWriter, shapes: &[(u32, &Shape)], sounds: &Sounds) {
+    let mut effects = shapes.iter().flat_map(|(_, s)| &s.effects);
+    if !effects.any(|e| e.bookmark.is_some()) {
+        return write_one(w, shapes, sounds, true);
+    }
+    w.start("mc:AlternateContent").attr("xmlns:mc", ns::MC);
+    w.start("mc:Choice")
+        .attr("xmlns:p14", NS_P14)
+        .attr("Requires", "p14");
+    write_one(w, shapes, sounds, true);
+    w.end();
+    w.start("mc:Fallback");
+    write_one(w, shapes, sounds, false);
+    w.end();
+    w.end();
+}
+
+/// Writes a timeline in one form, with or without what bookmarks start.
+pub(crate) fn write_one(
+    w: &mut XmlWriter,
+    shapes: &[(u32, &Shape)],
+    sounds: &Sounds,
+    bookmarks: bool,
+) {
     // What plays, in the order it plays.
     let mut items: Vec<Item> = Vec::new();
     // The build list: shape, group and how it is built.
@@ -1535,6 +1591,9 @@ pub fn write_timing(w: &mut XmlWriter, shapes: &[(u32, &Shape)], sounds: &Sounds
     for &(id, shape) in shapes {
         let own = matches!(shape.kind, ShapeKind::Text(_) | ShapeKind::Chart(..));
         for (g, effect) in shape.effects.iter().enumerate() {
+            if effect.bookmark.is_some() && !bookmarks {
+                continue;
+            }
             let group = own.then_some(g as u32);
             let parts = parts(shape, effect);
             let top = parts
@@ -1587,12 +1646,13 @@ pub fn write_timing(w: &mut XmlWriter, shapes: &[(u32, &Shape)], sounds: &Sounds
         .iter()
         .filter(|i| i.effect.trigger.is_none())
         .collect();
-    let mut pressed: std::collections::BTreeMap<u32, Vec<&Item>> = Default::default();
+    let mut pressed: std::collections::BTreeMap<On, Vec<&Item>> = Default::default();
     for item in &items {
         if let Some(mark) = item.effect.trigger
             && let Some((id, _)) = shapes.iter().find(|(_, s)| s.mark == Some(mark))
         {
-            pressed.entry(*id).or_default().push(item);
+            let on = On(*id, item.effect.bookmark.as_deref());
+            pressed.entry(on).or_default().push(item);
         }
     }
     let by_itself = main.first().is_some_and(|i| i.start != Start::Click);
@@ -1636,13 +1696,13 @@ pub fn write_timing(w: &mut XmlWriter, shapes: &[(u32, &Shape)], sounds: &Sounds
         }
         t.w.end(); // p:seq
     }
-    for (shape, list) in &pressed {
-        t.start_pressed(*shape);
+    for (on, list) in &pressed {
+        t.start_pressed(*on);
         for (n, click) in clicks(list).iter().enumerate() {
             // The first click is the one that starts the sequence.
             t.click(click, if n == 0 { "0" } else { "indefinite" }, false);
         }
-        t.end_pressed(*shape);
+        t.end_pressed(*on);
     }
     for (shape, play) in players {
         if play.video || !play.started {

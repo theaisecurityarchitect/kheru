@@ -755,18 +755,27 @@ fn is_link(el: &Element) -> bool {
     matches!(el.local(), "hlinkClick" | "hlinkHover" | "hlinkMouseOver")
 }
 
+/// Whether a relationship leads to a film at one of the places PowerPoint
+/// plays films from. It is opened when it is played, not with the file.
+fn is_web_film(rel: &kheru_ooxml::opc::Relationship) -> bool {
+    rel.external && rel.rel_type == ns::rel::VIDEO && crate::media::web_film(&rel.target).is_some()
+}
+
 /// The first use of an outside address by something that is not a link, as
 /// a picture that is loaded from there would be.
 fn loads_from_outside<'e>(
     el: &'e Element,
     external: &std::collections::HashSet<&str>,
+    films: &std::collections::HashSet<&str>,
     depth: usize,
 ) -> Option<&'e str> {
     let link = is_link(el);
+    let film = el.is(ns::A, "videoFile");
     if let Some(a) = el.attrs.iter().find(|a| {
+        let name = a.name.rsplit(':').next();
         a.ns.as_deref() == Some(ns::R)
-            && external.contains(a.value.as_str())
-            && !(link && a.name.rsplit(':').next() == Some("id"))
+            && (external.contains(a.value.as_str()) && !(link && name == Some("id"))
+                || films.contains(a.value.as_str()) && !(film && name == Some("link")))
     }) {
         return Some(&a.value);
     }
@@ -774,7 +783,7 @@ fn loads_from_outside<'e>(
         return None;
     }
     el.elements()
-        .find_map(|c| loads_from_outside(c, external, depth + 1))
+        .find_map(|c| loads_from_outside(c, external, films, depth + 1))
 }
 
 /// Takes out the links that lead to an address that is not allowed or that
@@ -1276,7 +1285,7 @@ pub fn read(
         if let Some(rels) = package.rels(source)
             && let Some(rel) = rels
                 .iter()
-                .find(|r| r.external && r.rel_type != ns::rel::HYPERLINK)
+                .find(|r| r.external && r.rel_type != ns::rel::HYPERLINK && !is_web_film(r))
         {
             let target: String = rel.target.chars().take(60).collect();
             return Err(problem(format!(
@@ -1419,10 +1428,15 @@ pub fn read(
             .unwrap_or_default();
         let mut drop_ids: std::collections::HashSet<&str> = std::collections::HashSet::new();
         let mut external: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        let mut films: std::collections::HashSet<&str> = std::collections::HashSet::new();
         let mut bad: std::collections::HashSet<&str> = std::collections::HashSet::new();
         // Pictures that hold more than a drawing, and what is wrong.
         let mut bad_svg: std::collections::HashMap<&str, String> = std::collections::HashMap::new();
         for rel in &rels {
+            if is_web_film(rel) {
+                films.insert(&rel.id);
+                continue;
+            }
             if rel.external {
                 // Only links are left; the rest was refused above.
                 external.insert(&rel.id);
@@ -1609,7 +1623,7 @@ pub fn read(
                 "{source} uses the relationship \"{id}\", which it does not have"
             )));
         }
-        if let Some(id) = loads_from_outside(&root, &external, 0) {
+        if let Some(id) = loads_from_outside(&root, &external, &films, 0) {
             let target: String = rels
                 .iter()
                 .find(|r| r.id == id)

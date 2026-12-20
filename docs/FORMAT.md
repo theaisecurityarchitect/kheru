@@ -540,6 +540,7 @@ object, or a list of them that play one after the other.
 | `darken`, `lighten`, `desaturate`, `complementary` | Its colours change and stay so | |
 | `bold`, `underline` | Its text becomes bold; its text is underlined letter by letter | |
 | `wave` | A wave runs through it | |
+| `play`, `pause`, `stop` | For a film or a sound: it plays from the beginning; it pauses, or goes on; it stops | |
 | `move` | It moves along a way | `path`: an outline as a [curve](#drawings) has it, where `[0, 0]` is the place of the element: `"M 0 0 L 200 0"` moves it 200 points to the right |
 | `disappear`, `fade_out`, `zoom_out`, `dissolve_out` | The element leaves | |
 | `fly_out`, `float_out` | It leaves to a side | `to` |
@@ -577,6 +578,9 @@ Every effect takes:
   `with` and `after` mean the effect before it in that sequence. The element
   is a single one that lies on the slide itself, or a group; a film or a
   sound plays when it is clicked on and starts nothing else.
+- `bookmark`: a bookmark of the film or sound that `on` names. The effect
+  starts when it is reached, such as a name that appears as the film shows
+  the thing.
 - `order`: effects play in the order of the elements on the slide; a
   lower `order` plays earlier (0 when left out). `with` and `after` mean
   the effect that plays before, once the order is settled; where that is
@@ -747,6 +751,7 @@ files is refused. Sound and video cannot lie in a `group`.
 | `fade_in`, `fade_out` | How many seconds it takes to fade. |
 | `loop` | Plays from the beginning again until the slide is left. |
 | `rewind` | Goes back to the beginning when it is over. |
+| `bookmarks` | Places with a name, `[{"name": "hall", "at": 12.5}]`, up to 200. They count in seconds from the beginning of the file, show in PowerPoint's bar below the film, and effects of other elements can start at them. |
 
 Among the effects of a slide it has the place the element has in the JSON.
 An effect that starts `after` a clip waits until it is over, also if the
@@ -785,8 +790,23 @@ sign above the slide, where it is not seen; its place, size and colour are
 then not used. `slides` lets the sound go on
 over so many slides, or over `"all"` that follow.
 
-Not yet: bookmarks in a film, films on the web, and effects that
-stop or pause a clip.
+```json
+{"type": "video", "name": "Tour", "src": "tour.mp4", "alt": "A walk through the plant",
+ "start": "after", "bookmarks": [{"name": "hall", "at": 12.5}]},
+{"type": "text", "content": "The new hall",
+ "animate": {"effect": "fade", "on": "Tour", "bookmark": "hall"}}
+```
+
+A program that knows no bookmarks shows what waits for one from the start.
+
+**A film on the web.** `web` in place of `src` is the https address of a
+film on YouTube, Vimeo or TED, the places PowerPoint plays films from within
+a slide. Kheru writes the address into the presentation and never opens it;
+whoever presents needs a connection, and the place learns that the film is
+watched. `from` and `to` work for YouTube only; `start`, `poster` (the film
+has its proportions, 16:9 without one), `fit`, `mask` and the rest of the
+picture as for any film. For every other address, place a picture with a
+`link`.
 
 ## Tables
 

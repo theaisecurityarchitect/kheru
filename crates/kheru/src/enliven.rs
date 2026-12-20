@@ -156,7 +156,7 @@ pub(crate) fn enliven(
     for (name, uri) in NAMES {
         w.attr(name, uri);
     }
-    crate::timeline::write_timing(&mut w, &all, &sounds);
+    crate::timeline::write_one(&mut w, &all, &sounds, true);
     w.end();
     let made = kheru_ooxml::xml::parse(w.finish().as_bytes(), &b.limits.package);
     let timing = made.ok().and_then(|mut m| {
@@ -167,7 +167,10 @@ pub(crate) fn enliven(
     });
     let Some(timing) = timing else { return false };
     match put(root, timing) {
-        Ok(()) => true,
+        Ok(()) => {
+            in_two_forms(root);
+            true
+        }
         Err(why) => {
             b.error(
                 path,
@@ -214,6 +217,11 @@ fn in_groups(root: &Element) -> BTreeSet<String> {
 
 /// The numbers of the shapes the slide moves already.
 fn moving(root: &Element) -> BTreeSet<u32> {
+    timing_of(root).map(moving_in).unwrap_or_default()
+}
+
+/// The numbers of the shapes a timeline moves.
+fn moving_in(timing: &Element) -> BTreeSet<u32> {
     fn look(e: &Element, moves: bool, out: &mut BTreeSet<u32>) {
         let kinds = [
             "set",
@@ -233,9 +241,7 @@ fn moving(root: &Element) -> BTreeSet<u32> {
         }
     }
     let mut out = BTreeSet::new();
-    if let Some(timing) = timing_of(root) {
-        look(timing, false, &mut out);
-    }
+    look(timing, false, &mut out);
     out
 }
 
@@ -291,6 +297,21 @@ fn read(
     shape.named = !name.is_empty();
     shape.alt = c.attr("descr").map(str::to_owned);
     shape.unseen = c.attr("hidden").is_some_and(|v| matches!(v, "1" | "true"));
+    let props = nv.child(ns::P, "nvPr");
+    let plays = |e: &Element| {
+        let kinds = ["videoFile", "audioFile", "wavAudioFile", "quickTimeFile"];
+        e.ns.as_ref() == ns::A && kinds.contains(&e.local())
+    };
+    if let Some(props) = props.filter(|p| p.elements().any(plays)) {
+        let mut marks = Vec::new();
+        props.walk(&mut |e| {
+            if marks.len() < crate::media::MAX_BOOKMARKS && e.is(NS_P14, "bmk") {
+                let at = e.attr("time").and_then(|t| t.parse().ok()).unwrap_or(0);
+                marks.extend(e.attr("name").map(|n| (n.to_owned(), at)));
+            }
+        });
+        shape.clip = Some(marks);
+    }
     c.walk(&mut |e| {
         shape.decorative |=
             e.is(NS_DECORATIVE, "decorative") && e.attr("val").is_none_or(|v| v != "0");
@@ -486,6 +507,105 @@ fn each(e: &mut Element, f: &mut dyn FnMut(&mut Element)) {
     }
 }
 
+/// Leaves of a timeline that stands in two forms the one for PowerPoint,
+/// which [`in_two_forms`] brings into two again.
+fn in_one_form(root: &mut Element) {
+    let newer = |e: &Element| {
+        e.is(ns::MC, "AlternateContent")
+            && e.elements().any(|f| {
+                f.is(ns::MC, "Choice")
+                    && f.attr("Requires") == Some("p14")
+                    && f.child(ns::P, "timing").is_some()
+            })
+    };
+    for n in &mut root.children {
+        if let Node::Element(both) = n
+            && newer(both)
+        {
+            let forms = both.elements_mut().filter(|f| f.is(ns::MC, "Choice"));
+            let timing = forms
+                .flat_map(|f| f.children.drain(..))
+                .find_map(|n| match n {
+                    Node::Element(e) if e.is(ns::P, "timing") => Some(e),
+                    _ => None,
+                });
+            if let Some(timing) = timing {
+                *n = declared(timing);
+            }
+        }
+    }
+}
+
+/// Puts a timeline that holds more than the first version of the format
+/// knows, such as what waits for bookmarks, into two forms: the second one
+/// is for programs that know nothing of it.
+fn in_two_forms(root: &mut Element) {
+    let waits = |e: &Element| {
+        let mut found = false;
+        e.walk(&mut |e| found |= e.is(NS_P14, "bmkTgt"));
+        found
+    };
+    let newer = |a: &Attr| a.ns.as_deref() == Some(NS_P14);
+    let holds_newer = |e: &Element| {
+        let mut found = false;
+        e.walk(&mut |e| found |= e.ns.as_ref() == NS_P14 || e.attrs.iter().any(newer));
+        found
+    };
+    let Some(at) = root
+        .children
+        .iter()
+        .position(|n| matches!(n, Node::Element(e) if e.is(ns::P, "timing") && holds_newer(e)))
+    else {
+        return;
+    };
+    let Node::Element(new) = root.children.remove(at) else {
+        return;
+    };
+    let mut old = new.clone();
+    each(&mut old, &mut |e| {
+        e.attrs.retain(|a| !newer(a));
+        if e.is(ns::P, "childTnLst") {
+            e.children
+                .retain(|n| !matches!(n, Node::Element(e) if e.is(ns::P, "seq") && waits(e)));
+        }
+    });
+    // Its build list must name only what still moves.
+    let moving = moving_in(&old);
+    if let Some(list) = old.child_mut(ns::P, "bldLst") {
+        list.children.retain(|n| {
+            matches!(n, Node::Element(e) if e.attr("spid").and_then(|v| v.parse().ok())
+                .is_some_and(|id| moving.contains(&id)))
+        });
+        if list.children.is_empty() {
+            old.children
+                .retain(|n| !matches!(n, Node::Element(e) if e.is(ns::P, "bldLst")));
+        }
+    }
+    let form = |name: &str, attrs: Vec<Attr>, e: Element| {
+        Node::Element(Element {
+            name: format!("mc:{name}"),
+            ns: ns::MC.into(),
+            attrs,
+            children: vec![Node::Element(e)],
+        })
+    };
+    let needs = Attr {
+        name: "Requires".into(),
+        ns: None,
+        value: "p14".into(),
+    };
+    let both = Element {
+        name: "mc:AlternateContent".into(),
+        ns: ns::MC.into(),
+        attrs: Vec::new(),
+        children: vec![
+            form("Choice", vec![needs], new),
+            form("Fallback", Vec::new(), old),
+        ],
+    };
+    root.children.insert(at, declared(both));
+}
+
 /// Puts a timeline on a slide, behind what it plays already.
 fn put(root: &mut Element, mut new: Element) -> Result<(), &'static str> {
     if timing_of(root).is_none() {
@@ -499,6 +619,7 @@ fn put(root: &mut Element, mut new: Element) -> Result<(), &'static str> {
         root.children.insert(at, declared(new));
         return Ok(());
     }
+    in_one_form(root);
     let Some(old) = root.child_mut(ns::P, "timing") else {
         return Err("they stand in two forms");
     };

@@ -1115,6 +1115,17 @@ impl crate::decode::Object for Again {
 }
 
 object! {
+    /// A place in a sound or a film that effects can start at.
+    pub struct Bookmark {
+        /// Its name, which effects give as "bookmark".
+        pub name: String,
+        /// The second it stands at, counted from the beginning of the file.
+        pub at: f64,
+    }
+    required(name, at)
+}
+
+object! {
     /// How a sound or a film plays.
     pub struct Playing {
         /// What starts it: "press", a click on it, by default.
@@ -1131,6 +1142,8 @@ object! {
         pub fade_out: Option<f64>,
         /// Goes back to the beginning when it is over.
         pub rewind: bool,
+        /// Places to jump to, and to start effects at.
+        pub bookmarks: Vec<Bookmark>,
     }
     flatten(again: Again)
 }
@@ -1149,11 +1162,14 @@ object! {
 }
 
 object! {
-    /// A film that plays on the slide. It is stored in the presentation.
+    /// A film that plays on the slide. It has a "src" and is stored in the
+    /// presentation, or a "web" address it is played from.
     pub struct VideoEl {
         /// The name of an MP4 or MOV file among the files handed over, or a
         /// `data:` address. H.264 with AAC sound plays everywhere.
-        pub src: String,
+        pub src: Option<String>,
+        /// The address of a film on YouTube, Vimeo or TED, instead of "src".
+        pub web: Option<String>,
         /// The picture that is shown until the film plays, named like
         /// `src`. Without one Kheru draws a dark one with a sign to play.
         pub poster: Option<String>,
@@ -1175,7 +1191,6 @@ object! {
         pub caption: Inline,
     }
     flatten(playing: Playing, place: Place, finish: Finish)
-    required(src)
 }
 
 /// On how many slides a sound goes on.

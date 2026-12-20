@@ -443,6 +443,9 @@ pub struct Shape {
     /// Shadow, glow and the like of a line, a group or a table. What is
     /// text or a picture has its own.
     pub finish: Option<Effects>,
+    /// For a sound or a film: its bookmarks, each with its name and the
+    /// thousandth of a second it stands at.
+    pub clip: Option<Vec<(String, u32)>>,
 }
 
 impl Shape {
@@ -500,6 +503,7 @@ impl Shape {
             item: None,
             icon: false,
             finish: None,
+            clip: None,
         }
     }
 

@@ -1952,7 +1952,7 @@ impl<'a> Builder<'a> {
                 }
             }
             Block::Video(e) => {
-                let aspect = self.film_aspect(&e.src);
+                let aspect = self.film_aspect(e);
                 let caption = if e.caption.is_empty() { 0.0 } else { 26.0 * s };
                 Want {
                     min: 60.0 * s + caption,
@@ -2369,7 +2369,7 @@ impl<'a> Builder<'a> {
                 (side, side)
             }
             Block::Video(e) => {
-                let aspect = self.film_aspect(&e.src).unwrap_or(1.6);
+                let aspect = self.film_aspect(e).unwrap_or(1.6);
                 let w = place.width.map(|d| d.resolve(self.design.size.width));
                 let h = place.height.map(|d| d.resolve(self.design.size.height));
                 match (w, h) {

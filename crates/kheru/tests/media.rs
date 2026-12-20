@@ -462,3 +462,166 @@ fn a_film_that_is_heard_wants_subtitles() {
     };
     assert!(told("") && !told(r#", "muted": true"#) && !told(r#", "volume": 0"#));
 }
+
+#[test]
+fn effects_start_at_bookmarks() {
+    let film = r#"{"type": "video", "name": "Film", "src": "film.mp4", "muted": true, "alt": "A film", "width": 300,
+        "bookmarks": [{"name": "b", "at": 1.5}, {"name": "a", "at": 0.5}]}"#;
+    let halt = r#"{"type": "shape", "name": "Halt", "x": 700, "y": 400, "width": 90, "height": 40, "content": "Halt"}"#;
+    let with = |effect: &str| {
+        format!(
+            r#", "elements": [{halt}, {{"type": "shape", "name": "Box", "x": 800, "y": 400, "width": 90, "height": 40, "content": "Box", "animate": {effect}}}]"#
+        )
+    };
+    let (xml, warnings) = make(
+        film,
+        &with(r#"{"effect": "fade", "on": "Film", "bookmark": "b"}"#),
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    // In the order they are reached.
+    assert!(xml.contains(r#"<p14:bmk name="a" time="500"/><p14:bmk name="b" time="1500"/>"#));
+    let (new, old) = xml.split_once("<mc:Fallback>").unwrap();
+    assert_eq!(new.matches("onMediaBookmark").count(), 2, "{xml}");
+    // Without bookmarks the box is there from the start.
+    assert!(!old.contains("p14:") && !old.contains("entr"), "{old}");
+    assert!(old.contains("togglePause"));
+    for (effect, what) in [
+        (r#"{"effect": "fade", "on": "Film"}"#, "bookmark"),
+        (
+            r#"{"effect": "fade", "on": "Film", "bookmark": "c"}"#,
+            "no bookmark",
+        ),
+        (r#"{"effect": "fade", "bookmark": "b"}"#, "which film"),
+        (
+            r#"{"effect": "fade", "on": "Halt", "bookmark": "b"}"#,
+            "no film",
+        ),
+        (r#""pause""#, "this is none"),
+    ] {
+        let found = check(
+            deck(film, &with(effect)).as_bytes(),
+            &files(),
+            &Limits::default(),
+        );
+        let found = found.unwrap_err().problems;
+        let said = format!("{found:?}");
+        assert!(found.len() == 1 && said.contains(what), "{effect}: {said}");
+    }
+    for marks in [
+        r#"[{"name": "", "at": 1}]"#,
+        r#"[{"name": "a", "at": 1}, {"name": "a", "at": 2}]"#,
+        r#"[{"name": "a", "at": 1000}]"#,
+        r#"[{"name": "a", "at": -1}]"#,
+    ] {
+        let film =
+            format!(r#"{{"type": "video", "src": "film.mp4", "alt": "", "bookmarks": {marks}}}"#);
+        assert_eq!(refused(&film).len(), 1, "{marks}");
+    }
+}
+
+#[test]
+fn effects_tell_a_film_what_to_do() {
+    let (xml, warnings) = make(
+        r#"{"type": "video", "src": "film.mp4", "muted": true, "alt": "A film", "caption": "Seen",
+            "animate": ["play", {"effect": "pause", "start": "after", "delay": 1}, "stop"]}"#,
+        "",
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    for (what, n) in [("playFrom(0.0)", 1), ("togglePause", 2), ("\"stop\"", 1)] {
+        assert_eq!(xml.matches(what).count(), n, "{what}: {xml}");
+    }
+}
+
+#[test]
+fn a_film_on_the_web_is_only_named() {
+    let of = |web: &str| format!(r#"{{"type": "video", "web": "{web}", "alt": "A film"}}"#);
+    for (web, leads) in [
+        (
+            "https://www.youtube.com/watch?v=aqz-KE-bpKQ&t=3",
+            "https://www.youtube.com/embed/aqz-KE-bpKQ?feature=oembed",
+        ),
+        (
+            "https://youtu.be/aqz-KE-bpKQ",
+            "https://www.youtube.com/embed/aqz-KE-bpKQ?feature=oembed",
+        ),
+        (
+            "https://vimeo.com/1084537/abc12",
+            "https://player.vimeo.com/video/1084537?h=abc12",
+        ),
+        (
+            "https://www.ted.com/talks/a_talk",
+            "https://embed.ted.com/talks/a_talk",
+        ),
+    ] {
+        let out = render(deck(&of(web), "").as_bytes(), &files(), &Limits::default())
+            .unwrap_or_else(|f| panic!("{f}"));
+        let pkg = sound(&out.pptx);
+        let rels = pkg.rels("/ppt/slides/slide1.xml").unwrap();
+        let out_there: Vec<_> = rels.iter().filter(|r| r.external).collect();
+        assert_eq!(out_there.len(), 1);
+        assert_eq!(out_there[0].target, leads);
+        // The file can be changed again.
+        let mut files = files();
+        files.insert("a.pptx".into(), out.pptx);
+        let doc = r#"{"kheru": 1, "edit": "a.pptx", "changes": [{"slide": 1, "title": "New"}]}"#;
+        render(doc.as_bytes(), &files, &Limits::default()).unwrap_or_else(|f| panic!("{f}"));
+    }
+    for web in [
+        "http://youtu.be/aqz-KE-bpKQ",
+        "https://example.com/film.mp4",
+        "https://youtube.com@example.com/watch?v=aqz-KE-bpKQ",
+        "https://www.youtube.com.example.com/watch?v=aqz-KE-bpKQ",
+        "https://www.youtube.com/redirect?q=x",
+        "https://youtu.be/../x",
+        "https://youtu.be/a%22b",
+        "file:///etc/passwd",
+    ] {
+        let found = refused(&of(web));
+        assert_eq!(found.len(), 1, "{web}: {found:?}");
+        assert!(found[0].path.ends_with("/web"));
+    }
+    assert_eq!(refused(r#"{"type": "video", "alt": ""}"#).len(), 1);
+    let both =
+        r#"{"type": "video", "alt": "", "src": "film.mp4", "web": "https://youtu.be/aqz-KE-bpKQ"}"#;
+    assert_eq!(refused(both).len(), 1);
+    let (xml, warnings) = make(
+        r#"{"type": "video", "web": "https://youtu.be/aqz-KE-bpKQ?start=9", "from": 5, "loop": true, "alt": "A film"}"#,
+        "",
+    );
+    assert!(!xml.contains("p14:media"));
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+}
+
+#[test]
+fn bookmarks_of_a_file_start_effects() {
+    let content = r#"{"type": "video", "name": "Film", "src": "film.mp4", "muted": true, "alt": "", "bookmarks": [{"name": "a", "at": 1}]}"#;
+    let box_ = |n: &str, x: u32| {
+        format!(
+            r#"{{"type": "shape", "name": "{n}", "x": {x}, "y": 400, "width": 90, "height": 40, "content": "{n}"}}"#
+        )
+    };
+    let more = format!(
+        r#", "elements": [{}, {}]"#,
+        box_("One", 600),
+        box_("Two", 700)
+    );
+    let mut files = files();
+    let mut pptx = render(deck(content, &more).as_bytes(), &files, &Limits::default())
+        .unwrap()
+        .pptx;
+    // One after the other: the second time the timeline has two forms.
+    for name in ["One", "Two"] {
+        files.insert("a.pptx".into(), pptx);
+        let doc = format!(
+            r#"{{"kheru": 1, "edit": "a.pptx", "changes": [{{"slide": 1, "animate": {{"{name}": {{"effect": "fade", "on": "Film", "bookmark": "a"}}}}}}]}}"#
+        );
+        pptx = render(doc.as_bytes(), &files, &Limits::default())
+            .unwrap_or_else(|f| panic!("{f}"))
+            .pptx;
+    }
+    let xml = text(&sound(&pptx), "/ppt/slides/slide1.xml");
+    let (new, old) = xml.split_once("Fallback").unwrap();
+    assert_eq!(new.matches("presetClass=\"entr\"").count(), 2);
+    assert!(!old.contains("entr") && !old.contains("bmkTgt"));
+    assert_eq!(xml.matches("<mc:Choice").count(), 1);
+}

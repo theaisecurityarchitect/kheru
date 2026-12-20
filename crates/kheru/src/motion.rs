@@ -345,6 +345,12 @@ words! {
         Wave = "wave",
         /// It moves along a path.
         Move = "move",
+        /// The film or sound plays.
+        Play = "play",
+        /// The film or sound pauses, or goes on.
+        Pause = "pause",
+        /// The film or sound stops.
+        Stop = "stop",
         /// It is gone at once.
         Disappear = "disappear",
         /// It fades out.
@@ -481,7 +487,12 @@ impl EffectKind {
     /// a second.
     fn usual(self) -> u32 {
         match self.coming() {
-            Self::Appear | Self::Transparency | Self::Bold => 0,
+            Self::Appear
+            | Self::Transparency
+            | Self::Bold
+            | Self::Play
+            | Self::Pause
+            | Self::Stop => 0,
             Self::FloatIn
             | Self::Teeter
             | Self::GrowTurn
@@ -506,6 +517,11 @@ impl EffectKind {
         }
     }
 
+    /// Whether it tells a sound or a film what to do.
+    pub(crate) fn commands(self) -> bool {
+        matches!(self, Self::Play | Self::Pause | Self::Stop)
+    }
+
     /// The colour the effect leads to when nothing is said; `None` for an
     /// effect that takes none.
     fn usual_color(self) -> Option<Color> {
@@ -525,6 +541,7 @@ impl EffectKind {
             .is_some_and(|t| t.paras.iter().any(|p| !blank(p)));
         match self {
             Self::TextColor | Self::Bold | Self::Underline => words,
+            Self::Play | Self::Pause | Self::Stop => shape.clip.is_some(),
             Self::FillColor => has_back(shape),
             Self::LineColor => {
                 is_line(shape)
@@ -656,6 +673,9 @@ object! {
         /// click on that element. Effects with the same "on" play one after
         /// the other, apart from the others of the slide.
         pub on: Option<String>,
+        /// A bookmark of the film or sound "on" names: the effect starts
+        /// when it is reached.
+        pub bookmark: Option<String>,
         /// How long the effect waits before it starts, in seconds.
         pub delay: Seconds,
         /// How long the effect takes, in seconds.
@@ -817,6 +837,8 @@ pub struct Effect {
     pub at: String,
     /// The mark of that element, once it is found.
     pub trigger: Option<u32>,
+    /// The bookmark of that element it starts at, instead of a click.
+    pub bookmark: Option<String>,
     /// The order the author gave.
     pub order: i32,
     /// The order in which the effects were asked for.
@@ -849,6 +871,7 @@ impl Effect {
             on: None,
             at: String::new(),
             trigger: None,
+            bookmark: None,
             order: 0,
             seq: 0,
         }
@@ -1121,7 +1144,16 @@ impl Builder<'_> {
             ("orientation", e.orientation.is_some(), split || lies),
             ("direction", e.direction.is_some(), split || opens),
             ("color", e.color.is_some(), kind.usual_color().is_some()),
-            ("afterwards", e.afterwards.is_some(), !kind.leaves()),
+            (
+                "afterwards",
+                e.afterwards.is_some(),
+                !kind.leaves() && !kind.commands(),
+            ),
+            (
+                "text",
+                e.text.is_some_and(|u| u != Unit::Whole),
+                !kind.commands(),
+            ),
         ] {
             if given && !used {
                 self.warn(
@@ -1130,6 +1162,15 @@ impl Builder<'_> {
                     None,
                 );
             }
+        }
+
+        if e.bookmark.is_some() && e.on.is_none() {
+            self.error(
+                &format!("{path}/bookmark"),
+                "nothing says of which film or sound this is a bookmark",
+                Some("add \"on\" with the \"name\" of the film"),
+            );
+            sound = false;
         }
 
         // How much.
@@ -1204,10 +1245,12 @@ impl Builder<'_> {
             (_, None) => {}
         }
         // Text in pieces.
-        let unit = e.text.unwrap_or(match kind {
-            K::Wave | K::Underline => Unit::Letter,
+        let unit = match (kind, e.text) {
+            (K::Play | K::Pause | K::Stop, _) => Unit::Whole,
+            (_, Some(unit)) => unit,
+            (K::Wave | K::Underline, None) => Unit::Letter,
             _ => Unit::Whole,
-        });
+        };
         let mut gap = None;
         if e.gap.is_some() {
             match self.seconds(e.gap, 0.0, &format!("{path}/gap")) {
@@ -1264,10 +1307,13 @@ impl Builder<'_> {
                 chart: None,
                 unit,
                 gap,
-                afterwards: e.afterwards.filter(|_| !kind.leaves()).map(|a| match a {
-                    Afterwards::Color(c) => Afterwards::Color(self.full(c)),
-                    Afterwards::Hide => Afterwards::Hide,
-                }),
+                afterwards: e
+                    .afterwards
+                    .filter(|_| !kind.leaves() && !kind.commands())
+                    .map(|a| match a {
+                        Afterwards::Color(c) => Afterwards::Color(self.full(c)),
+                        Afterwards::Hide => Afterwards::Hide,
+                    }),
                 sound: e
                     .sound
                     .as_ref()
@@ -1278,6 +1324,7 @@ impl Builder<'_> {
                     .map(|n| Box::new((n.trim().to_owned(), format!("{path}/on")))),
                 at: path.to_owned(),
                 trigger: None,
+                bookmark: e.bookmark.as_ref().map(|b| b.trim().to_owned()),
                 order: e.order,
                 seq: 0,
             },
@@ -1378,6 +1425,19 @@ impl Builder<'_> {
             let by = by.unwrap_or_default();
             self.effect_seq += 1;
             let axes = spec.0.axes.unwrap_or(true);
+            if effect.kind.commands() && !which.iter().any(|&k| shapes[k].clip.is_some()) {
+                if !which.is_empty() {
+                    self.error(
+                        &at,
+                        format!(
+                            "\"{}\" is for a film or a sound, and this is none",
+                            effect.kind.as_str()
+                        ),
+                        None,
+                    );
+                }
+                continue;
+            }
             if !which.is_empty() {
                 let some = |f: &dyn Fn(&Shape) -> bool| which.iter().any(|&k| f(&shapes[k]));
                 let word = effect.kind.as_str();
@@ -1437,6 +1497,17 @@ impl Builder<'_> {
                     e.start = follow(effect.start, j == 0, n == 0);
                     e.paragraphs = by == By::Paragraph && has_paragraphs(&shapes[k]);
                     e.chart = stepwise(&shapes[k], by, axes);
+                    if e.kind.commands() {
+                        // What stands beside the clip, such as its caption,
+                        // has nothing to do.
+                        if shapes[k].clip.is_none() {
+                            continue;
+                        }
+                        if e.kind == EffectKind::Play {
+                            e.play = true;
+                            e.duration = plays_for(&shapes[k]);
+                        }
+                    }
                     if n > 0 {
                         // Several shapes at the same moment are heard once.
                         e.sound = None;
@@ -1696,10 +1767,9 @@ impl Builder<'_> {
                     ),
                     Some("put it into a group, and give the group the name".to_owned()),
                 )),
-                Some(&n) if shapes[n].play().is_some() => Some((
-                    format!("a click on \"{name}\" plays it, and starts no effect"),
-                    None,
-                )),
+                Some(&n) if at_bookmark(&shapes[n], &shapes[i].effects[k]).is_some() => {
+                    at_bookmark(&shapes[n], &shapes[i].effects[k])
+                }
                 Some(&n) => {
                     if shapes[n].link.is_some() && told.insert(at.clone()) {
                         self.warn(
@@ -1858,9 +1928,49 @@ impl Builder<'_> {
     }
 }
 
+/// What is wrong with an effect that a click on a shape, or a bookmark of
+/// it, is to start, and what helps.
+fn at_bookmark(clip: &Shape, e: &Effect) -> Option<(String, Option<String>)> {
+    let short = |s: &str| s.chars().take(60).collect::<String>();
+    let name = short(&clip.name);
+    match (&clip.clip, &e.bookmark) {
+        (None, None) => None,
+        (Some(_), None) => Some((
+            format!("a click on \"{name}\" plays it, and starts no effect"),
+            Some("add a \"bookmark\" of it to start the effect while it plays".to_owned()),
+        )),
+        (None, Some(_)) => Some((
+            format!("\"{name}\" is no film or sound, and has no bookmarks"),
+            None,
+        )),
+        (Some(all), Some(b)) if !all.iter().any(|(n, _)| n == b) => {
+            let known: Vec<String> = all.iter().take(12).map(|(n, _)| short(n)).collect();
+            Some((
+                format!("\"{name}\" has no bookmark \"{}\"", short(b)),
+                Some(if known.is_empty() {
+                    "give it \"bookmarks\": [{\"name\": \"hall\", \"at\": 12}]".to_owned()
+                } else {
+                    format!("its bookmarks: {}", known.join(", "))
+                }),
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// How long a clip plays once the slide starts it; nothing if that is not
+/// known, or if it goes on over other slides.
+pub(crate) fn plays_for(shape: &Shape) -> u32 {
+    shape
+        .play()
+        .filter(|p| !p.looped && p.slides == 1)
+        .and_then(|p| p.millis)
+        .unwrap_or(0)
+}
+
 /// Whether nobody has said yet how the shape comes.
 fn untouched(s: &Shape) -> bool {
-    s.effects.iter().all(|e| e.play)
+    s.effects.iter().all(|e| e.play || e.kind.commands())
 }
 
 fn is_line(s: &Shape) -> bool {

@@ -90,7 +90,8 @@ the reason.
 - [x] Sounds with transitions and effects
       (WAV, once or until the next sound, or an end to it; also in a file that is changed, where a sound nothing plays any more is taken out. PowerPoint opens it and writes every sound back)
 - [ ] The rarer effects of PowerPoint and its ready-made ways of a move
-- [ ] Bookmarks in films, effects started by them, and films on the web as a link
+- [x] Bookmarks in films, effects started by them, and films on the web as a link
+      (also `play`, `pause` and `stop` as effects, and all of it in a file that is changed; PowerPoint opens it and writes it back. Films from YouTube, Vimeo and TED, only named and never opened)
 - [ ] Icons in a line of text
 - [ ] A group scaled as a whole; lines that stay at a point a handle moves; the inside of an outline that crosses itself
 - [ ] Attached lines for class and entity relationship diagrams; a diagram in a file changed by its source
