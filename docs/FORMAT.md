@@ -854,7 +854,8 @@ all further columns. Tables stay tables in PowerPoint.
 ```
 
 Kinds: `column`, `bar`, `line`, `area`, `pie`, `doughnut`, `scatter`,
-`bubble`, `radar`, `waterfall`, `funnel`, `histogram`, `box_plot`. The data travels in the file as a
+`bubble`, `radar`, `waterfall`, `funnel`, `histogram`, `box_plot`,
+`pareto`, `sunburst`, `treemap`. The data travels in the file as a
 workbook, so "Edit data" in PowerPoint works.
 
 | Field | Meaning |
@@ -869,6 +870,7 @@ workbook, so "Edit data" in PowerPoint works.
 | `format` | A number format for values, such as `#,##0`, `0.0` or `0%`. |
 | `title`, `colors`, `smooth`, `markers`, `gap`, `hole`, `filled`, `alt` | A title inside the chart; colours of the series; curved lines; markers on points; the gap between groups of bars; the hole of a doughnut; a filled radar, which shows no markers; a description. |
 | `totals` | In a waterfall: the names of the categories that are totals. |
+| `tree` | In a sunburst or a treemap, in place of `categories` and `series`: the parts and what they are made of. |
 | `bins`, `bin_width` | In a histogram: how many ranges there are, 1 to 100, or how wide each is. Not both. |
 
 Where the bars of a single series say their values, the axis of values and
@@ -931,6 +933,46 @@ lower and the upper part. The axis starts near the values, not at zero, unless
 zero is near. Groups to be compared are categories; there is one series and
 there are no labels. The workbook holds the quarters and the ends, not every
 value: change a quarter there, and the box follows.
+
+```json
+{"type": "chart", "kind": "pareto", "categories": ["Late", "Wrong item", "Broken", "Price"],
+ "series": [{"name": "Complaints", "values": [48, 31, 72, 9]}]}
+```
+
+A `pareto` chart sorts the bars of one series from the largest to the smallest
+and draws a line of the share they make up together. Both axes end at the
+whole, so the line starts at the top of the first bar. Give the categories in
+any order. The workbook works the shares out itself; it does not sort again.
+
+```json
+{"type": "chart", "kind": "treemap", "labels": true,
+ "tree": [{"name": "Europe", "children": [{"name": "Germany", "children": [{"name": "Berlin", "value": 12},
+                                                                          {"name": "Munich", "value": 9}]},
+                                          {"name": "France", "value": 14}]},
+          {"name": "Asia", "value": 24}]}
+```
+
+A `sunburst` shows parts that are made of parts as rings, the first level
+inside; a `treemap` shows them as rectangles, with the first level as a
+heading. A part in `tree` has a `name` and either a `value` above zero or
+`children`, whose sum it is. A `value` beside `children` has to be that sum.
+There are up to 8 levels and 500 parts, sorted by size as PowerPoint does it,
+and no two beside each other have the same name. `color` of a part is also
+that of the parts below it; `colors` of the chart are for the first level, and
+`highlight` names the parts that keep their colour.
+
+Labels hold the names; `"labels": true` adds the values, `false` leaves both
+out. Names without room are left out, and a warning tells which. All labels
+have one colour, light or dark, and the parts are moved a little towards light
+or dark where it could not be read on them; a colour you gave a part stays.
+PowerPoint reads the point of a number format in these charts as the language
+of each computer has it, so a `format` with places behind the point is not
+written, and the numbers are shown as they are.
+
+Both are charts of PowerPoint since 2016, whose data can be edited there.
+Other programs do not know them, so the same picture stands beside them, drawn
+with shapes. Such a chart appears as a whole when it is animated. A map of
+regions is not offered: PowerPoint fetches its outlines from the web.
 
 ## Diagrams
 
@@ -1349,10 +1391,18 @@ written anew: formulas and notes somebody put into the old one go.
   description stayed.
 - On an axis of dates, `categories` are dates such as `"2026-12-18"`.
 - Charts that show a pivot table, and those that mix points placed by x and
-  y with other kinds, cannot be changed; nor can the newer kinds of PowerPoint
-  (its own waterfall, treemap and the like). The waterfalls,
-  funnels, histograms and box plots of Kheru are to be made anew, as their bars
-  are calculated.
+  y with other kinds, cannot be changed. The waterfalls, funnels, histograms,
+  box plots and pareto charts of Kheru are to be made anew, as their bars are
+  calculated.
+- A sunburst or a treemap takes a new `tree`, as a new one does. Parts that
+  stay keep their colours; new ones take that of the parts beside them, and a
+  new branch takes a free one of the theme.
+- The other charts PowerPoint has since 2016 (its own waterfall, funnel,
+  histogram, pareto chart and box plot) take `categories` and `series` row by
+  row, as their sheet has them: in a box plot a category stands once for each
+  of its values. They keep the number of their series; those that were hidden
+  go. The totals of a waterfall stay at their places. What stands beside such
+  a chart for other programs is drawn anew.
 
 In a table, `header`, `rows` and `footer` are lists of rows; a cell is a
 text, a list of paragraphs, or `null` to leave the cell as it is. `rows`

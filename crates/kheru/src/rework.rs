@@ -1290,7 +1290,7 @@ fn set_title(root: &mut Element, text: &str, prefix: &str) -> Result<(), Wrong> 
 
 /// Leaves one paragraph with one run, which says the text in the format of
 /// what was there.
-fn set_run(rich: &mut Element, text: &str) -> bool {
+pub fn set_run(rich: &mut Element, text: &str) -> bool {
     let mut first = true;
     rich.children.retain(|n| match n {
         Node::Element(e) if e.is(ns::A, "p") => std::mem::take(&mut first),

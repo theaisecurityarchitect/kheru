@@ -155,7 +155,7 @@ fn idle_words(e: &ChartEl) -> (String, Vec<(String, bool)>) {
                 kinds.iter().any(|n| n.as_str() == kind)
             })
     };
-    let bars = has(&[K::Column, K::Bar, K::Waterfall, K::Funnel]);
+    let bars = has(&[K::Column, K::Bar, K::Waterfall, K::Funnel, K::Pareto]);
     let mut out = vec![
         ("gap".to_owned(), e.gap.is_some() && !bars),
         ("hole".to_owned(), e.hole.is_some() && !has(&[K::Doughnut])),
@@ -1275,7 +1275,10 @@ impl Builder<'_> {
             | ChartKind::Waterfall
             | ChartKind::Funnel
             | ChartKind::Histogram
-            | ChartKind::BoxPlot => PlotKind::Bar {
+            | ChartKind::BoxPlot
+            | ChartKind::Pareto
+            | ChartKind::Sunburst
+            | ChartKind::Treemap => PlotKind::Bar {
                 horizontal: kind == ChartKind::Bar,
                 grouping,
                 gap_width: e.gap.unwrap_or(60).min(500),
@@ -1312,8 +1315,26 @@ impl Builder<'_> {
         ph: Option<Ph>,
         out: &mut Vec<Shape>,
     ) {
+        if matches!(e.kind, ChartKind::Sunburst | ChartKind::Treemap) {
+            return self.tree(e, (frame, ink), &crate::tree::Kept::default(), path, out);
+        }
+        if !e.tree.is_empty() {
+            self.error(
+                &format!("{path}/tree"),
+                format!(
+                    "a {} chart takes \"series\", not \"tree\"",
+                    e.kind.as_str().replace('_', " ")
+                ),
+                Some("set \"kind\" to \"sunburst\" or \"treemap\""),
+            );
+            return;
+        }
         if e.series.is_empty() {
-            self.error(&format!("{path}/series"), "the chart has no series", None);
+            self.error(
+                &format!("{path}/series"),
+                "the chart has no series",
+                Some("\"series\" is a list such as [{\"name\": \"Sales\", \"values\": [3, 5]}]"),
+            );
             return;
         }
         let xy = matches!(e.kind, ChartKind::Scatter | ChartKind::Bubble);
@@ -1442,6 +1463,9 @@ impl Builder<'_> {
 
         if matches!(e.kind, ChartKind::Waterfall | ChartKind::Funnel) {
             return self.bridge(e, categories, (frame, ink), path, ph, out);
+        }
+        if e.kind == ChartKind::Pareto {
+            return self.pareto(e, categories, (frame, ink), path, ph, out);
         }
         if boxes {
             return self.boxes(e, categories, (frame, ink), path, ph, out);
@@ -1745,7 +1769,7 @@ impl Builder<'_> {
 
     /// A colour for what is not the point: grey, in the tint of the text.
     /// `step` tells several of them apart.
-    fn aside(&self, ink: Color, step: usize) -> Color {
+    pub(crate) fn aside(&self, ink: Color, step: usize) -> Color {
         let away = 0.30 + 0.13 * (step % 3) as f64;
         let back = self.ground_rgb();
         let dark = self.design.rgb(&ink);

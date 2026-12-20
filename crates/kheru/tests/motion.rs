@@ -1378,10 +1378,13 @@ fn every_effect_does_something() {
             "font" => r#", "font": "Georgia""#,
             _ => "",
         };
-        let (slides, warnings) = make(&slide(&boxed(
-            "A",
-            &format!(r#"{{"effect": "{word}"{more}}}"#),
-        )));
+        // With an outline, so that "line_color" has something to change.
+        let element = boxed("A", &format!(r#"{{"effect": "{word}"{more}}}"#)).replacen(
+            r#""content": "x""#,
+            r#""content": "x", "stroke": {"paint": "text", "thickness": 2}"#,
+            1,
+        );
+        let (slides, warnings) = make(&slide(&element));
         assert!(warnings.is_empty(), "{word}: {warnings:?}");
         let xml = &slides[0];
         let from = xml.find("presetClass").unwrap_or_else(|| panic!("{word}"));
@@ -1421,8 +1424,8 @@ fn ready_made_ways_grow() {
         )));
         slides[0].clone()
     };
-    assert!(of("").contains(r#"path="M 0 0 L 0.25 0""#), "{}", of(""));
-    assert!(of(r#", "amount": 2"#).contains(r#"path="M 0 0 L 0.5 0""#));
+    assert!(of("").contains(r#"path="M 0 0 L 0.25 0 E""#), "{}", of(""));
+    assert!(of(r#", "amount": 2"#).contains(r#"path="M 0 0 L 0.5 0 E""#));
     for (bad, at) in [
         (r#"{"effect": "move", "path": "hart"}"#, "/path"),
         (

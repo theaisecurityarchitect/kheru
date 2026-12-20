@@ -438,6 +438,28 @@ impl Design {
         }
     }
 
+    /// The design with the meanings of the colours a slide of a file gives
+    /// them, as far as one is known that has the same.
+    pub(crate) fn as_mapped(&self, slide: &kheru_ooxml::Element) -> &Self {
+        let Some(map) = slide
+            .child(kheru_ooxml::ns::P, "clrMapOvr")
+            .and_then(|o| o.child(kheru_ooxml::ns::A, "overrideClrMapping"))
+        else {
+            return self;
+        };
+        let means = |d: &Self| {
+            let own = d.map_element();
+            own.attrs
+                .iter()
+                .all(|a| map.attr(&a.name).is_none_or(|v| v == a.value))
+        };
+        std::iter::once(self)
+            .chain(self.turned.as_deref())
+            .chain(&self.mapped)
+            .find(|d| means(d))
+            .unwrap_or(self)
+    }
+
     /// Whether light and dark can be turned around: the two differ enough.
     pub fn turns(&self) -> bool {
         contrast(self.slot(SchemeColor::Bg1), self.slot(SchemeColor::Tx1)) >= 7.0

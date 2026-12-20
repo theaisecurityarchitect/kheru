@@ -1,5 +1,6 @@
 //! Writes a scene as a PPTX file.
 
+use kheru_ooxml::chartex;
 use kheru_ooxml::color::{Color, SchemeColor};
 use kheru_ooxml::docprops::{CoreProps, app_xml};
 use kheru_ooxml::drawing::{Effects, Fill, Geometry, Line, PictureFill, ShapeProps, Transform};
@@ -1216,6 +1217,23 @@ impl Writer<'_> {
                 self.shape(w, shape, id, part)?;
                 continue;
             };
+            if let Some(chart) = &shape.chart {
+                let chart_part = chart.add_to(&mut self.pkg, "/ppt")?;
+                let rel = self.pkg.relate(part, chartex::REL, &chart_part);
+                w.start("mc:AlternateContent").attr("xmlns:mc", ns::MC);
+                w.start("mc:Choice")
+                    .attr("xmlns:cx1", chartex::NS_NEEDED)
+                    .attr("Requires", "cx1");
+                self.frame_start(w, shape, None, id, part);
+                w.start("a:graphic");
+                w.start("a:graphicData").attr("uri", chartex::NS_CX);
+                chartex::write_reference(w, &rel);
+                w.end();
+                w.end();
+                w.end();
+                w.end();
+                w.start("mc:Fallback");
+            }
             w.start("p:grpSp");
             w.start("p:nvGrpSpPr");
             self.c_nv_pr(w, shape, id, part);
@@ -1247,6 +1265,10 @@ impl Writer<'_> {
             self.in_group -= 1;
             done?;
             w.end();
+            if shape.chart.is_some() {
+                w.end();
+                w.end();
+            }
         }
         Ok(())
     }
@@ -2217,6 +2239,61 @@ fn full_date(date: &str) -> Option<String> {
         d.to_owned()
     };
     kheru_ooxml::docprops::is_w3c_datetime(&full).then_some(full)
+}
+
+/// Shapes as a slide holds them, for a slide of a file that is changed:
+/// drawn ones and charts. They are numbered from `first` on.
+pub(crate) fn drawing(
+    package: &mut Package,
+    slide: &str,
+    shapes: &[Shape],
+    first: u32,
+    design: &Design,
+    lang: Option<&str>,
+    limits: &kheru_ooxml::Limits,
+) -> Result<Element, Error> {
+    let scene = Scene {
+        newer_comments: false,
+        design,
+        slides: &[],
+        media: &[],
+        clips: &[],
+        info: &Info::default(),
+        lang,
+        template: None,
+        plan: None,
+        limits,
+        deadline: None,
+    };
+    let mut wr = Writer {
+        scene: &scene,
+        pkg: std::mem::take(package),
+        media_parts: Vec::new(),
+        clip_parts: Vec::new(),
+        track_parts: std::collections::HashMap::new(),
+        layout_parts: Vec::new(),
+        design,
+        notes_master: String::new(),
+        slide_parts: Vec::new(),
+        fresh: false,
+        authors: Authors::default(),
+        people: People::default(),
+        slide_ids: Vec::new(),
+        marks: Vec::new(),
+        in_group: 0,
+        formulas: false,
+    };
+    let mut w = XmlWriter::document();
+    w.start("p:spTree")
+        .attr("xmlns:a", ns::A)
+        .attr("xmlns:r", ns::R)
+        .attr("xmlns:p", ns::P);
+    let mut next = first;
+    let done = wr.shapes(&mut w, shapes, &mut next, slide);
+    *package = wr.pkg;
+    done?;
+    w.end();
+    kheru_ooxml::xml::parse(w.finish().as_bytes(), limits)
 }
 
 /// Writes the file.

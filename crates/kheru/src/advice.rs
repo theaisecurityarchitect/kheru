@@ -340,7 +340,13 @@ fn chart_advice(chart: &ChartEl, at: &str, out: &mut Vec<Problem>) {
                 );
             }
         }
-        ChartKind::Waterfall | ChartKind::Funnel | ChartKind::Histogram | ChartKind::BoxPlot => {}
+        ChartKind::Waterfall
+        | ChartKind::Funnel
+        | ChartKind::Histogram
+        | ChartKind::BoxPlot
+        | ChartKind::Sunburst
+        | ChartKind::Treemap
+        | ChartKind::Pareto => {}
         _ => {
             if chart.series.len() > SERIES && plain {
                 out.push(

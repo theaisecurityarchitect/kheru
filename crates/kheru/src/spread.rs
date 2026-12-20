@@ -484,6 +484,202 @@ impl Builder<'_> {
         }
     }
 
+    /// Bars from the largest to the smallest, and a line that says which
+    /// share of the whole they make up together. The number of values and
+    /// the names were looked at before.
+    pub(crate) fn pareto(
+        &mut self,
+        e: &ChartEl,
+        categories: Vec<String>,
+        (frame, ink): (Rect, Color),
+        path: &str,
+        ph: Option<Ph>,
+        out: &mut Vec<Shape>,
+    ) {
+        let [spec] = e.series.as_slice() else {
+            self.error(
+                &format!("{path}/series"),
+                "a pareto chart shows one series",
+                None,
+            );
+            return;
+        };
+        self.unused(
+            "pareto chart",
+            path,
+            &[
+                ("stacking", e.stacking != Stacking::None),
+                ("totals", !e.totals.is_empty()),
+                ("y_axis/log", e.y_axis.log.is_some()),
+                ("y2_axis/log", e.y2_axis.log.is_some()),
+                ("series/0/kind", spec.kind.is_some()),
+                ("series/0/axis", spec.axis != AxisChoice::Primary),
+                ("series/0/trendline", spec.trendline.is_some()),
+            ],
+        );
+        let mut order: Vec<(usize, f64)> = Vec::new();
+        for (i, value) in spec.values.iter().enumerate() {
+            match value {
+                Some(v) if !(0.0..=LARGEST).contains(v) => {
+                    self.error(
+                        &format!("{path}/series/0/values/{i}"),
+                        "the values of a pareto chart are parts of a whole and not below zero",
+                        Some("a \"waterfall\" shows what adds and what takes away"),
+                    );
+                    return;
+                }
+                v => order.push((i, v.unwrap_or(0.0))),
+            }
+        }
+        order.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let total: f64 = order.iter().map(|o| o.1).sum();
+        if total <= 0.0 {
+            self.error(
+                &format!("{path}/series/0/values"),
+                "the values add up to nothing",
+                None,
+            );
+            return;
+        }
+        let mut sum = 0.0;
+        let shares: Vec<f64> = order
+            .iter()
+            .map(|o| {
+                sum += o.1;
+                (sum / total).min(1.0)
+            })
+            .collect();
+        let mut plain = ChartEl {
+            kind: ChartKind::Column,
+            categories: order.iter().map(|o| categories[o.0].clone()).collect(),
+            stacking: Stacking::None,
+            totals: Vec::new(),
+            gap: Some(e.gap.unwrap_or(30)),
+            legend: match e.legend {
+                LegendPos::Auto => LegendPos::None,
+                other => other,
+            },
+            ..e.clone()
+        };
+        plain.y_axis.log = None;
+        // Both axes end at the whole, so that the line starts at the top of
+        // the first bar and can be read against the bars.
+        plain.y_axis.min = plain.y_axis.min.or(Some(0.0));
+        plain.y_axis.max = plain.y_axis.max.or(Some(total));
+        if !e.labels.1 && e.labels.0.is_none() && spec.labels.is_none() {
+            plain.labels = Labels::default();
+        }
+        let shown = spec
+            .labels
+            .clone()
+            .or_else(|| (e.labels.0.is_some() || e.labels.1).then(|| e.labels.clone()))
+            .unwrap_or(Labels(Some(LabelSpec::default()), false));
+        if shown.0.is_some() && e.y_axis == AxisSpec::default() {
+            plain.y_axis.hidden = Some(true);
+            plain.y_axis.gridlines = Some(false);
+        }
+        plain.labels = Labels::default();
+        plain.y2_axis = AxisSpec {
+            min: Some(e.y2_axis.min.unwrap_or(0.0)),
+            max: Some(e.y2_axis.max.unwrap_or(1.0)),
+            format: Some(e.y2_axis.format.clone().unwrap_or_else(|| "0%".into())),
+            step: Some(e.y2_axis.step.unwrap_or(0.2)),
+            log: None,
+            ..e.y2_axis.clone()
+        };
+        let name = name_of(&spec.name, "Value");
+        plain.series = vec![
+            SeriesSpec {
+                name: name.clone(),
+                values: order.iter().map(|o| Some(o.1)).collect(),
+                color: spec.color,
+                colors: order
+                    .iter()
+                    .map(|o| spec.colors.get(o.0).copied().flatten())
+                    .collect(),
+                labels: Some(shown),
+                finish: spec.finish.clone(),
+                ..SeriesSpec::default()
+            },
+            SeriesSpec {
+                name: "Together".into(),
+                values: shares.iter().map(|s| Some(*s)).collect(),
+                kind: Some(ChartKind::Line),
+                axis: AxisChoice::Secondary,
+                dash: spec.dash,
+                ..SeriesSpec::default()
+            },
+        ];
+        if e.alt.as_deref().is_none_or(|a| a.trim().is_empty()) {
+            // What people want to know: how few make up most of it.
+            let most = shares.iter().position(|s| *s >= 0.8 - 1e-9).unwrap_or(0);
+            let lang = self.lang.clone().unwrap_or_default();
+            let share = kheru_view::number_text(shares[most], "0%", &lang);
+            let names: Vec<&str> = plain.categories[..=most]
+                .iter()
+                .take(TOLD)
+                .map(String::as_str)
+                .collect();
+            let more = match (most + 1).saturating_sub(TOLD) {
+                0 => String::new(),
+                n => format!(" and {n} more"),
+            };
+            plain.alt = Some(
+                format!(
+                    "pareto chart: {}; {}{more} make up {share} of it",
+                    e.title.as_deref().unwrap_or(&name),
+                    names.join(", "),
+                )
+                .chars()
+                .take(crate::layout::MAX_ALT)
+                .collect(),
+            );
+        }
+        let before = out.len();
+        self.chart(&plain, frame, ink, path, ph, out);
+
+        // The workbook works the shares out itself.
+        for shape in out.iter_mut().skip(before) {
+            let ShapeKind::Chart(chart, _) = &mut shape.kind else {
+                continue;
+            };
+            let last = order.len() + 1;
+            // The line starts at the top of the first bar, where its label
+            // would be.
+            let back = self.ground_rgb();
+            let color = |s: &c::Series| {
+                let own = s.point_colors.first().copied().flatten().or(s.color);
+                self.design
+                    .rgb_over(&own.unwrap_or(chart.style.palette[0]), back)
+            };
+            if let Some(s) = chart.plots.first_mut().and_then(|p| p.series.first_mut())
+                && s.labels.as_ref().is_some_and(|l| l.position.is_none())
+            {
+                let on = color(s);
+                let (light, dark) = ([255, 255, 255], [17, 24, 39]);
+                let better = kheru_ooxml::color::contrast(light, on)
+                    >= kheru_ooxml::color::contrast(dark, on);
+                let [r, g, b] = if better { light } else { dark };
+                s.point_labels = vec![c::PointLabel {
+                    position: Some("inEnd"),
+                    look: Some(kheru_ooxml::text::RunProps {
+                        fill: Some(kheru_ooxml::drawing::Fill::Solid(
+                            kheru_ooxml::color::Color::rgb(r, g, b),
+                        )),
+                        ..kheru_ooxml::text::RunProps::default()
+                    }),
+                    ..c::PointLabel::default()
+                }];
+            }
+            let line = chart.plots.iter_mut().flat_map(|p| &mut p.series).nth(1);
+            if let Some(s) = line {
+                s.formulas = (2..=last)
+                    .map(|r| format!("SUM(B$2:B{r})/SUM(B$2:B${last})"))
+                    .collect();
+            }
+        }
+    }
+
     /// A box plot. The number of values and the names were looked at before.
     pub(crate) fn boxes(
         &mut self,

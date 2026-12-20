@@ -7,6 +7,7 @@
 use std::cell::Cell;
 
 use kheru_ooxml::chart::Chart;
+use kheru_ooxml::chartex::TreeChart;
 use kheru_ooxml::color::Color;
 use kheru_ooxml::drawing::{Effects, Fill, Geometry, Line, Path, PathCommand};
 use kheru_ooxml::image::Info;
@@ -446,6 +447,9 @@ pub struct Shape {
     /// For a sound or a film: its bookmarks, each with its name and the
     /// thousandth of a second it stands at.
     pub clip: Option<Vec<(String, u32)>>,
+    /// For a group: the chart it is a drawing of. Programs that know the
+    /// kind of the chart show the chart, others the drawing.
+    pub chart: Option<Box<TreeChart>>,
 }
 
 impl Shape {
@@ -504,6 +508,7 @@ impl Shape {
             icon: false,
             finish: None,
             clip: None,
+            chart: None,
         }
     }
 

@@ -1359,6 +1359,13 @@ words! {
         Histogram = "histogram",
         /// How the values of each category spread: a box for the middle half.
         BoxPlot = "box_plot",
+        /// Parts of parts as rings, the first level inside.
+        Sunburst = "sunburst",
+        /// Parts of parts as rectangles.
+        Treemap = "treemap",
+        /// Bars from the largest to the smallest, and a line of what they
+        /// add up to.
+        Pareto = "pareto",
     }
 }
 
@@ -1493,20 +1500,41 @@ object! {
 }
 
 object! {
+    /// A part of a sunburst or a treemap.
+    pub struct TreeNode {
+        /// The name.
+        pub name: String,
+        /// How large it is, above zero. Left out where there are "children":
+        /// it is their sum.
+        pub value: Option<f64>,
+        /// The parts it is made of.
+        pub children: Vec<TreeNode>,
+        /// The colour, also of the parts below it, which are lighter.
+        pub color: Option<Paint>,
+    }
+    required(name)
+}
+
+object! {
     /// A chart that stays editable in PowerPoint: its data travels with it.
     pub struct ChartEl {
         /// The kind: "column" (vertical bars), "bar" (horizontal bars),
         /// "line", "area", "pie", "doughnut", "scatter", "bubble", "radar",
         /// "waterfall" (what adds to a total and what takes away from it),
         /// "funnel" (stages that become fewer), "histogram" (how often values
-        /// fall into each range) or "box_plot" (how values spread).
+        /// fall into each range), "box_plot" (how values spread), "pareto"
+        /// (sorted bars and what they add up to), or "sunburst" and
+        /// "treemap" (parts made of parts, given in "tree").
         pub kind: ChartKind,
         /// A title inside the chart. Usually the slide title says it better.
         pub title: Option<String>,
         /// The categories along the axis, or the slices of a pie.
         pub categories: Vec<String>,
-        /// The series of data.
+        /// The series of data. Every kind but "sunburst" and "treemap"
+        /// needs them.
         pub series: Vec<SeriesSpec>,
+        /// The parts of a sunburst or a treemap, each with its parts.
+        pub tree: Vec<TreeNode>,
         /// The categories of a waterfall that are totals and stand on the
         /// axis. Their value may be null: it is worked out.
         pub totals: Vec<String>,
@@ -1554,7 +1582,6 @@ object! {
         pub alt: Option<String>,
     }
     flatten(place: Place, finish: ChartFinish)
-    required(series)
 }
 
 object! {
@@ -2680,6 +2707,9 @@ object! {
         /// listed goes; one more is drawn like the last, in another colour.
         /// Left out, all stay.
         pub series: Option<Vec<SeriesData>>,
+        /// The parts of a sunburst or a treemap, in place of the old ones.
+        /// Those that stay keep their colours.
+        pub tree: Option<Vec<TreeNode>>,
         /// Another title, where the chart has one.
         pub title: Option<String>,
         /// A new description for people who cannot see the chart.

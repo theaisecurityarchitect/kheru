@@ -996,6 +996,10 @@ struct AxisSpec<'a> {
     far: bool,
     /// The axis it crosses runs the other way, so its ends have changed sides.
     turned: bool,
+    /// Whether there is a second value axis. PowerPoint then measures the
+    /// bars of a value axis that is taken away by the other one, so that it
+    /// is only made invisible.
+    partnered: bool,
     /// A hidden helper that only exists so a secondary value axis has a partner.
     helper: bool,
     cross_between: Option<&'static str>,
@@ -1030,7 +1034,8 @@ fn write_axis(w: &mut XmlWriter, spec: &AxisSpec, style: &ChartStyle) {
         w.val("c:min", number(v));
     }
     w.end();
-    w.val("c:delete", u8::from(axis.hidden || spec.helper));
+    let unseen = axis.hidden && spec.partnered && !spec.helper;
+    w.val("c:delete", u8::from(axis.hidden && !unseen || spec.helper));
     w.val("c:axPos", spec.position);
     if axis.gridlines && !spec.helper {
         w.start("c:majorGridlines");
@@ -1069,6 +1074,7 @@ fn write_axis(w: &mut XmlWriter, spec: &AxisSpec, style: &ChartStyle) {
     // Names stand at the edge, not within the columns of losses.
     // "Low" is the side of the first category, wherever that is.
     let labels = match (spec.far, spec.turned) {
+        _ if unseen => "none",
         (true, _) => "nextTo",
         (false, false) => "low",
         (false, true) => "high",
@@ -1076,7 +1082,7 @@ fn write_axis(w: &mut XmlWriter, spec: &AxisSpec, style: &ChartStyle) {
     w.val("c:tickLblPos", labels);
     w.start("c:spPr");
     Fill::None.write(w);
-    if axis.line {
+    if axis.line && !unseen {
         style.axis.write(w, "a:ln");
     } else {
         Line::none().write(w, "a:ln");
@@ -1344,6 +1350,7 @@ impl Chart {
             let xy = first.uses_xy();
             // The axis of a radar starts at the centre, whichever way round.
             let turned = self.category_axis.reversed && !matches!(first, PlotKind::Radar { .. });
+            let partnered = self.plots.iter().any(|p| p.secondary);
             write_axis(
                 &mut w,
                 &AxisSpec {
@@ -1356,6 +1363,7 @@ impl Chart {
                     // Names follow the zero line when the values are reversed.
                     turned: false,
                     helper: false,
+                    partnered,
                     cross_between: xy.then_some("midCat"),
                     default_format: None,
                 },
@@ -1372,12 +1380,13 @@ impl Chart {
                     far: false,
                     turned,
                     helper: false,
+                    partnered,
                     cross_between: Some(between),
                     default_format: shares(false),
                 },
                 style,
             );
-            if self.plots.iter().any(|p| p.secondary) {
+            if partnered {
                 write_axis(
                     &mut w,
                     &AxisSpec {
@@ -1389,6 +1398,7 @@ impl Chart {
                         far: false,
                         turned: false,
                         helper: true,
+                        partnered,
                         cross_between: xy.then_some("midCat"),
                         default_format: None,
                     },
@@ -1405,6 +1415,7 @@ impl Chart {
                         far: true,
                         turned,
                         helper: false,
+                        partnered,
                         cross_between: Some(between),
                         default_format: shares(true),
                     },

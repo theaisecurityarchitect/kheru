@@ -7,6 +7,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use kheru_ooxml::chartex;
+use kheru_ooxml::color::{Color, SchemeColor};
 use kheru_ooxml::image::Format;
 use kheru_ooxml::ns;
 use kheru_ooxml::opc::Package;
@@ -15,7 +17,7 @@ use kheru_ooxml::xml::{Attr, Element, Node};
 use crate::layout::Builder;
 use crate::model::{Change, ChartData, Document, Line, Lines, TableData};
 use crate::pptx::{Plan, Slot};
-use crate::scene::SceneSlide;
+use crate::scene::{Rect, SceneSlide};
 use crate::template::{Template, is_small};
 
 /// The most changes in one request.
@@ -1294,9 +1296,11 @@ impl Charts {
                     }
                     let diagram = [DIAGRAM_DATA, DIAGRAM_DRAWING].contains(&rel.rel_type.as_str());
                     if let Some(target) = package.target(name, &rel.id)
-                        && package
-                            .get(&target)
-                            .is_some_and(|p| diagram || p.content_type == ns::ct::CHART)
+                        && package.get(&target).is_some_and(|p| {
+                            diagram
+                                || p.content_type == ns::ct::CHART
+                                || p.content_type == chartex::CT
+                        })
                         && (!diagram || diagrams.insert(target.clone()))
                     {
                         *uses.entry(target).or_default() += 1;
@@ -1517,6 +1521,377 @@ fn still_described(b: &mut Builder, path: &str, what: &str) {
     );
 }
 
+/// Where a sunburst or a treemap stands on a slide.
+struct TreePlace {
+    rel: String,
+    /// The number of its shape.
+    id: String,
+    frame: Rect,
+    alt: Option<String>,
+}
+
+/// The charts of this name that are written in the form of 2016.
+fn trees(parent: &Element, name: &str, out: &mut Vec<TreePlace>, depth: usize) {
+    for child in parent.elements() {
+        if depth < 300
+            && (child.is(ns::P, "grpSp")
+                || child.is(ns::MC, "AlternateContent")
+                || child.is(ns::MC, "Choice"))
+        {
+            trees(child, name, out, depth + 1);
+        }
+        if !child.is(ns::P, "graphicFrame") {
+            continue;
+        }
+        let Some(rel) = child
+            .path(ns::A, &["graphic", "graphicData"])
+            .and_then(|g| g.child(chartex::NS_CX, "chart"))
+            .and_then(|c| c.attr_ns(ns::R, "id"))
+        else {
+            continue;
+        };
+        let Some(props) = child.path(ns::P, &["nvGraphicFramePr", "cNvPr"]) else {
+            continue;
+        };
+        if props.attr("name") != Some(name) {
+            continue;
+        }
+        let place = |tag: &str, key: &str| -> f64 {
+            child
+                .child(ns::P, "xfrm")
+                .and_then(|x| x.child(ns::A, tag))
+                .and_then(|e| e.attr(key))
+                .and_then(|v| v.parse::<i32>().ok())
+                .map_or(0.0, |v| f64::from(v) / 12_700.0)
+        };
+        out.push(TreePlace {
+            rel: rel.to_owned(),
+            id: props.attr("id").unwrap_or("2").to_owned(),
+            frame: Rect::new(
+                place("off", "x"),
+                place("off", "y"),
+                place("ext", "cx").max(1.0),
+                place("ext", "cy").max(1.0),
+            ),
+            alt: props.attr("descr").map(str::to_owned),
+        });
+    }
+}
+
+/// Puts another drawing beside a chart, for programs
+/// that do not know its kind, and gives the chart another relationship.
+fn redraw(
+    parent: &mut Element,
+    place: &TreePlace,
+    new: Option<&str>,
+    group: &Element,
+    depth: usize,
+) {
+    for child in parent.elements_mut() {
+        if depth >= 300 {
+            return;
+        }
+        if child.is(ns::P, "grpSp") {
+            redraw(child, place, new, group, depth + 1);
+        }
+        let mut chart = None;
+        if child.is(ns::MC, "AlternateContent") {
+            chart = child.child_mut(ns::MC, "Choice");
+        } else if child.is(ns::P, "graphicFrame") {
+            chart = Some(&mut *child);
+        }
+        let frame = match chart {
+            Some(c) if c.is(ns::MC, "Choice") => c.child_mut(ns::P, "graphicFrame"),
+            other => other,
+        };
+        let same = |f: &&mut Element| {
+            f.path(ns::P, &["nvGraphicFramePr", "cNvPr"])
+                .and_then(|p| p.attr("id"))
+                == Some(&place.id)
+        };
+        let Some(id) = frame
+            .filter(same)
+            .and_then(|f| f.child_mut(ns::A, "graphic"))
+            .and_then(|g| g.child_mut(ns::A, "graphicData"))
+            .and_then(|g| g.child_mut(chartex::NS_CX, "chart"))
+            .and_then(|c| {
+                c.attrs
+                    .iter_mut()
+                    .find(|a| a.ns.as_deref() == Some(ns::R) && a.value == place.rel)
+            })
+        else {
+            continue;
+        };
+        if let Some(new) = new {
+            new.clone_into(&mut id.value);
+        }
+        if let Some(other) = child.child_mut(ns::MC, "Fallback") {
+            other.children = vec![Node::Element(group.clone())];
+        }
+    }
+}
+
+/// Puts new data into the sunbursts and treemaps of this name.
+#[allow(clippy::too_many_arguments)]
+fn set_trees(
+    b: &mut Builder,
+    file: &mut Template,
+    slide: &str,
+    root: &mut Element,
+    (name, n, places): (&str, usize, Vec<TreePlace>),
+    data: &ChartData,
+    charts: &mut Charts,
+    path: &str,
+) -> bool {
+    let shapes = places.len();
+    let mut stale = false;
+    for place in places {
+        if b.spent() {
+            return false;
+        }
+        stale |= data.alt.is_none() && place.alt.as_deref().is_some_and(|a| !a.trim().is_empty());
+        if let Err((at, message, hint)) = set_one_tree(
+            b,
+            &mut file.package,
+            slide,
+            root,
+            &place,
+            name,
+            data,
+            charts,
+            path,
+        ) {
+            // What was wrong with the data is told already.
+            if !message.is_empty() {
+                b.error(&format!("{path}{at}"), message, hint);
+            }
+            return false;
+        }
+    }
+    several(b, path, name, n, shapes);
+    if let Some(tree) = tree(root) {
+        each_shape(tree, false, &mut |shape, _| {
+            if shape_name(shape) == Some(name) && data.alt.is_some() {
+                describe(shape, data.alt.as_deref());
+            }
+            false
+        });
+    }
+    if stale {
+        still_described(b, path, "chart");
+    }
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
+fn set_one_tree(
+    b: &mut Builder,
+    package: &mut Package,
+    slide: &str,
+    root: &mut Element,
+    place: &TreePlace,
+    name: &str,
+    data: &ChartData,
+    charts: &mut Charts,
+    path: &str,
+) -> Result<(), crate::rework::Wrong> {
+    let fail = |message: String| (String::new(), message, None);
+    let Some(mut part) = package
+        .target(slide, &place.rel)
+        .filter(|t| package.contains(t))
+    else {
+        return Err(fail("the chart is missing in the file".into()));
+    };
+    let mut chart = package
+        .xml(&part, &b.limits.package)
+        .map_err(|e| fail(format!("the chart cannot be read: {e}")))?;
+    let old = crate::retree::read(&chart, b.limits.max_chart_points);
+    let rows = match (&old, data.series.is_some() || data.categories.is_some()) {
+        (Some(_), true) => {
+            return Err((
+                if data.series.is_some() {
+                    "/series"
+                } else {
+                    "/categories"
+                }
+                .into(),
+                "the chart is made of parts within parts".into(),
+                Some("give its new data as \"tree\""),
+            ));
+        }
+        (None, given) => {
+            let mut rows = crate::retree::rows(&chart, b.limits.max_chart_points)?;
+            if data.tree.is_some() {
+                return Err((
+                    "/tree".into(),
+                    "the chart is no sunburst and no treemap".into(),
+                    Some("give its new data as \"categories\" and \"series\""),
+                ));
+            }
+            if given {
+                let most = crate::rework::Most {
+                    points: b.limits.max_chart_points,
+                    series: b.limits.max_chart_series,
+                    label: b.limits.max_chart_label_chars,
+                };
+                rows.update(data, &most)?;
+            }
+            given.then_some(rows)
+        }
+        _ => None,
+    };
+    if let Some(title) = &data.title {
+        crate::retree::set_title(&mut chart, title)?;
+    }
+    // The chart as Kheru would make it anew: the drawing beside it.
+    let title = crate::retree::title(&chart);
+    let e = match (&old, &data.tree, &rows) {
+        (Some(old), Some(tree), _) => Some(old.element(tree, title.as_deref())),
+        (_, _, Some(rows)) => Some(rows.element(title)),
+        _ => None,
+    };
+    let mut drawn = None;
+    let mut made = None;
+    if let Some(e) = e {
+        let ink = old.as_ref().and_then(|o| o.ink);
+        let ink = ink.unwrap_or(Color::scheme(SchemeColor::Tx1));
+        // The lines between the parts have the colour behind the chart.
+        let (ground, usual) = (b.ground, b.design);
+        b.design = usual.as_mapped(root);
+        if let Some(c) = old.as_ref().and_then(|o| o.separator) {
+            b.ground = Some(b.design.rgb(&c));
+        }
+        let mut out = Vec::new();
+        let before = b.errors.len();
+        match &old {
+            Some(old) => {
+                let kept = crate::tree::Kept {
+                    taken: old.taken(),
+                    colors: old.colors.clone(),
+                };
+                b.tree(&e, (place.frame, ink), &kept, path, &mut out);
+            }
+            None => b.chart(&e, place.frame, ink, path, None, &mut out),
+        }
+        (b.ground, b.design) = (ground, usual);
+        let Some(mut shape) = out.pop().filter(|_| b.errors.len() == before) else {
+            return Err(fail(String::new()));
+        };
+        made = shape.chart.take();
+        shape.name = name.to_owned();
+        shape.named = true;
+        shape.alt = data.alt.clone().or_else(|| place.alt.clone());
+        let mut most = 0;
+        root.walk(&mut |e| {
+            if e.local() == "cNvPr" {
+                let id = e.attr("id").and_then(|i| i.parse::<u32>().ok());
+                most = most.max(id.unwrap_or(0));
+            }
+        });
+        let holder = crate::pptx::drawing(
+            package,
+            slide,
+            &[shape],
+            most.min(1 << 30) + 1,
+            b.design,
+            b.lang.as_deref(),
+            &b.limits.package,
+        )
+        .map_err(|e| fail(format!("the chart cannot be drawn: {e}")))?;
+        let mut group = holder
+            .elements()
+            .next()
+            .cloned()
+            .ok_or_else(|| fail("the chart cannot be drawn".into()))?;
+        // Both forms are one shape.
+        if let Some(props) = group
+            .elements_mut()
+            .find(|e| e.local().starts_with("nv"))
+            .and_then(|e| e.child_mut(ns::P, "cNvPr"))
+        {
+            props.set_attr("id", place.id.clone());
+        }
+        drawn = Some(group);
+    }
+    let mut seen = 0;
+    if let Some(tree) = tree(root) {
+        let mut all = Vec::new();
+        tree.walk(&mut |e| {
+            if e.is(chartex::NS_CX, "chart") && e.attr_ns(ns::R, "id") == Some(&place.rel) {
+                all.push(());
+            }
+        });
+        seen = all.len();
+    }
+    let new = own_part(
+        b,
+        package,
+        slide,
+        (&place.rel, seen < 2),
+        chartex::REL,
+        &mut part,
+        charts,
+    )
+    .map_err(fail)?;
+    if let Some(rows) = &rows {
+        b.chart_points = b.chart_points.saturating_add(rows.points());
+    }
+    if drawn.is_some() {
+        // The workbook is new, as the old one may hold anything.
+        let name = package.free_name("/ppt/embeddings/Microsoft_Excel_Sheet", ".xlsx");
+        package
+            .put(&name, ns::ct::XLSX, Vec::new())
+            .map_err(|e| fail(e.to_string()))?;
+        let id = package.relate(&part, ns::rel::PACKAGE, &name);
+        let book = match (&old, &made, &rows) {
+            (Some(old), Some(new), _) => {
+                let (new, book) = crate::retree::parts_of(new, &b.limits.package).map_err(fail)?;
+                crate::retree::put(&mut chart, old, &new, &id)?;
+                book
+            }
+            (_, _, Some(rows)) => rows.put(&mut chart, &id).map_err(fail)?,
+            _ => return Err(fail("the chart cannot be read".into())),
+        };
+        package
+            .put(&name, ns::ct::XLSX, book)
+            .map_err(|e| fail(e.to_string()))?;
+        drop_books(package, &part, &id, None);
+    }
+    if let Some(group) = &drawn
+        && let Some(tree) = tree(root)
+    {
+        let before = rels_of_drawings(tree);
+        redraw(tree, place, new.as_deref(), group, 0);
+        // The picture of the old chart goes with it, or a chart that stood
+        // there for it.
+        let gone: Vec<String> = before
+            .into_iter()
+            .filter(|id| !uses_rel(root, id, 0))
+            .collect();
+        package.rels_mut(slide).retain(|r| !gone.contains(&r.id));
+    }
+    let xml = chart.to_document();
+    kheru_ooxml::xml::parse(xml.as_bytes(), &b.limits.package)
+        .and_then(|_| package.put_xml(&part, chartex::CT, xml))
+        .map_err(|e| fail(format!("the chart cannot be written: {e}")))
+}
+
+/// The relationships of all pictures and older charts of a slide.
+fn rels_of_drawings(tree: &Element) -> Vec<String> {
+    let mut out = Vec::new();
+    tree.walk(&mut |e| {
+        let key = if e.is(ns::A, "blip") {
+            "embed"
+        } else if e.is(ns::C, "chart") {
+            "id"
+        } else {
+            return;
+        };
+        out.extend(e.attr_ns(ns::R, key).map(str::to_owned));
+    });
+    out
+}
+
 /// Puts new data into the charts of this name on a slide. Says whether the
 /// slide itself has changed.
 #[allow(clippy::too_many_arguments)]
@@ -1540,6 +1915,13 @@ fn set_chart(
             None,
         );
         return false;
+    }
+    if let Some(tree) = tree(root) {
+        let mut places = Vec::new();
+        trees(tree, name, &mut places, 0);
+        if !places.is_empty() {
+            return set_trees(b, file, slide, root, (name, n, places), data, charts, path);
+        }
     }
     // The relationships of the charts; a chart may stand in two forms.
     let mut rels: BTreeSet<String> = BTreeSet::new();
@@ -1576,6 +1958,14 @@ fn set_chart(
             path,
             "the shape is not a chart, or one of a kind Kheru cannot change",
             None,
+        );
+        return false;
+    }
+    if data.tree.is_some() {
+        b.error(
+            &format!("{path}/tree"),
+            "the chart is no sunburst and no treemap",
+            Some("give its new data as \"categories\" and \"series\""),
         );
         return false;
     }
@@ -1620,6 +2010,76 @@ fn set_chart(
         still_described(b, path, "chart");
     }
     changed
+}
+
+/// Gives a place of a slide a chart of its own where others show the same
+/// one. A new relationship is returned if `alone` says that the old one is
+/// still needed.
+fn own_part(
+    b: &Builder,
+    package: &mut Package,
+    slide: &str,
+    (rel, alone): (&str, bool),
+    kind: &str,
+    part: &mut String,
+    charts: &mut Charts,
+) -> Result<Option<String>, String> {
+    let mut new = None;
+    if !alone || charts.shared(package, part) {
+        // Another place shows the same chart: this one gets its own.
+        *part = copy_part(
+            package,
+            part,
+            &mut BTreeMap::new(),
+            &mut charts.copied,
+            b.limits,
+            0,
+        )?;
+        if alone {
+            let target = kheru_ooxml::opc::relative(slide, part);
+            for r in package.rels_mut(slide).iter_mut().filter(|r| r.id == rel) {
+                r.target.clone_from(&target);
+            }
+        } else {
+            new = Some(package.relate(slide, kind, part));
+        }
+    }
+    Ok(new)
+}
+
+/// Takes the workbooks of a chart from the file, except the one it has now.
+fn drop_books(package: &mut Package, part: &str, keep: &str, old: Option<&String>) {
+    // The old workbook goes with the old data, and so does any other
+    // the chart still holds.
+    let mut gone: BTreeSet<String> = BTreeSet::new();
+    let dead: Vec<(String, bool)> = package
+        .rels(part)
+        .into_iter()
+        .flat_map(|r| r.iter())
+        .filter(|r| r.id != keep)
+        .filter(|r| old == Some(&r.id) || r.rel_type == ns::rel::PACKAGE)
+        .map(|r| (r.id.clone(), r.external))
+        .collect();
+    for (id, external) in dead {
+        if !external {
+            gone.extend(package.target(part, &id));
+        }
+        package.rels_mut(part).remove(&id);
+    }
+    if !gone.is_empty() {
+        for source in package.names() {
+            for r in package.rels(source).into_iter().flat_map(|r| r.iter()) {
+                if !r.external
+                    && let Some(target) = package.target(source, &r.id)
+                {
+                    gone.remove(&target);
+                }
+            }
+        }
+    }
+    for part in gone {
+        package.remove(&part);
+    }
 }
 
 /// Changes the chart behind a relationship of a slide. Where others show the
@@ -1668,27 +2128,16 @@ fn put_chart(
     for note in made.notes {
         b.warn(path, note, None);
     }
-    let mut new = None;
-    if !alone || charts.shared(package, &part) {
-        // Another place shows the same chart: this one gets its own.
-        part = copy_part(
-            package,
-            &part,
-            &mut BTreeMap::new(),
-            &mut charts.copied,
-            b.limits,
-            0,
-        )
-        .map_err(fail)?;
-        if alone {
-            let target = kheru_ooxml::opc::relative(slide, &part);
-            for r in package.rels_mut(slide).iter_mut().filter(|r| r.id == rel) {
-                r.target.clone_from(&target);
-            }
-        } else {
-            new = Some(package.relate(slide, ns::rel::CHART, &part));
-        }
-    }
+    let new = own_part(
+        b,
+        package,
+        slide,
+        (rel, alone),
+        ns::rel::CHART,
+        &mut part,
+        charts,
+    )
+    .map_err(fail)?;
     if let Some(book) = &made.book {
         let book = crate::rework::book(book).map_err(fail)?;
         let name = package.free_name("/ppt/embeddings/Microsoft_Excel_Sheet", ".xlsx");
@@ -1697,37 +2146,7 @@ fn put_chart(
             .map_err(|e| fail(e.to_string()))?;
         let id = package.relate(&part, ns::rel::PACKAGE, &name);
         let old = crate::rework::name_workbook(&mut root, &id);
-        // The old workbook goes with the old data, and so does any other
-        // the chart still holds.
-        let mut gone: BTreeSet<String> = BTreeSet::new();
-        let dead: Vec<(String, bool)> = package
-            .rels(&part)
-            .into_iter()
-            .flat_map(|r| r.iter())
-            .filter(|r| r.id != id)
-            .filter(|r| old.as_ref() == Some(&r.id) || r.rel_type == ns::rel::PACKAGE)
-            .map(|r| (r.id.clone(), r.external))
-            .collect();
-        for (id, external) in dead {
-            if !external {
-                gone.extend(package.target(&part, &id));
-            }
-            package.rels_mut(&part).remove(&id);
-        }
-        if !gone.is_empty() {
-            for source in package.names() {
-                for r in package.rels(source).into_iter().flat_map(|r| r.iter()) {
-                    if !r.external
-                        && let Some(target) = package.target(source, &r.id)
-                    {
-                        gone.remove(&target);
-                    }
-                }
-            }
-        }
-        for part in gone {
-            package.remove(&part);
-        }
+        drop_books(package, &part, &id, old.as_ref());
     }
     let xml = root.to_document();
     kheru_ooxml::xml::parse(xml.as_bytes(), &b.limits.package)

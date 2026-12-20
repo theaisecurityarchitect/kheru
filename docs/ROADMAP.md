@@ -66,7 +66,7 @@ brackets say how far an open item is.
 - [x] Fill placeholders, repeat slides over supplied data, within limits
       (`data`, `let`, `each`, `if`, components, formats by language, data from outside with `--data`; in a file that is changed, `fill` fills placeholders in the text of its slides. Looked at in PowerPoint with `examples/regions.json`. A slide of an existing file is repeated with `copy`, each with its own charts and notes)
 - [x] Change an existing PPTX by JSON instructions and leave everything else in it untouched
-      (text, pictures, notes, the data of charts, rows and columns of tables, hiding, removing, moving, copying and adding slides; checked by hand with files saved by PowerPoint for Mac. The transition of its slides can be changed their effects taken off and new ones given to what is on them, which PowerPoint read and wrote back as meant, and texts in diagrams replaced and filled. Not yet: boxes of diagrams added or taken away, charts of the newer kinds)
+      (text, pictures, notes, the data of charts, rows and columns of tables, hiding, removing, moving, copying and adding slides; checked by hand with files saved by PowerPoint for Mac. The transition of its slides can be changed their effects taken off and new ones given to what is on them, which PowerPoint read and wrote back as meant, and texts in diagrams replaced and filled. Not yet: boxes of diagrams added or taken away)
 - [x] Good own templates: pitch, report, project status, training, company introduction
       (`templates/`, each with example data, optional parts, and fixed words and language that the data can set; looked at in PowerPoint)
 
@@ -86,7 +86,8 @@ the reason.
       (twelve edges, ten materials, fifteen lights, nine views and free turns with perspective, on elements, groups and letters; looked at in PowerPoint. What light and material make of a colour was measured there, so that the contrast of a text is checked against what is seen)
 - [x] Shadows, glows, soft edges and bevels on charts
       (for all of a chart or for a series; every kind looked at in PowerPoint)
-- [ ] Sunburst and treemap as charts of PowerPoint, and the other kinds of PowerPoint 2016; changing their data in a file
+- [x] Sunburst and treemap as charts of PowerPoint, and the other kinds of PowerPoint 2016; changing their data in a file
+      (sunburst and treemap are written as PowerPoint's own, with a drawing beside them for programs that do not know them; waterfall, funnel, histogram, box plot and pareto are made of older charts, so that every program shows them. In a file the data of all of them can be changed, also of those PowerPoint made. Looked at in PowerPoint, before and after it saved the file itself, in a group and on dark slides. Not possible: maps of regions, as PowerPoint fetches their outlines from the web, and Kheru makes nothing that needs the network)
 - [x] Sounds with transitions and effects
       (WAV, once or until the next sound, or an end to it; also in a file that is changed, where a sound nothing plays any more is taken out. PowerPoint opens it and writes every sound back)
 - [x] The rarer effects of PowerPoint and its ready-made ways of a move
