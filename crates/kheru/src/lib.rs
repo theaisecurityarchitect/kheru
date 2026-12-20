@@ -43,13 +43,16 @@ mod rare;
 mod refs;
 mod retree;
 mod rework;
+mod scale;
 pub mod scene;
+mod sites;
 mod spread;
 pub mod template;
 pub mod text;
 mod timeline;
 mod tree;
 pub mod values;
+mod wind;
 
 use std::collections::BTreeMap;
 use std::fmt;

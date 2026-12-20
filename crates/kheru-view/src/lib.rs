@@ -488,3 +488,33 @@ pub fn line_of(font: &str) -> (f64, f64) {
     let face = text::Face::of(font);
     (face.line, face.ascent)
 }
+
+/// The points a preset shape of a size is drawn through, one after the
+/// other: its corners, and of every curve its middle and its end. `adjust`
+/// holds its handles as a file names them. Nothing for what is not known.
+pub fn corners(preset: &str, adjust: &[(String, f64)], w: f64, h: f64) -> Vec<(f64, f64)> {
+    let frame = preset::Frame { w, h, adjust };
+    let mut out = Vec::new();
+    let mut last = (0.0, 0.0);
+    for part in preset::parts(preset, &frame).unwrap_or_default() {
+        for step in &part.outline.0 {
+            let end = match *step {
+                canvas::Step::Move(x, y) | canvas::Step::Line(x, y) => (x, y),
+                canvas::Step::Quad(a, b, x, y) => {
+                    let mid = |p: f64, q: f64, r: f64| (p + 2.0 * q + r) / 4.0;
+                    out.push((mid(last.0, a, x), mid(last.1, b, y)));
+                    (x, y)
+                }
+                canvas::Step::Cubic(a, b, c, d, x, y) => {
+                    let mid = |p: f64, q: f64, r: f64, s: f64| (p + 3.0 * q + 3.0 * r + s) / 8.0;
+                    out.push((mid(last.0, a, c, x), mid(last.1, b, d, y)));
+                    (x, y)
+                }
+                canvas::Step::Close => continue,
+            };
+            last = end;
+            out.push(end);
+        }
+    }
+    out
+}

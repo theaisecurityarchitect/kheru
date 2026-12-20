@@ -414,21 +414,21 @@ fn lines_are_attached_to_the_elements_they_name() {
 
 #[test]
 fn a_line_takes_a_side_that_has_a_point_to_hold_on_to() {
-    // An arrow to the right has points at its tip and tail only; a star
-    // only at its top. A line from below goes to the next best side.
+    // Below, an arrow to the right has its point at the corner of its head;
+    // no point of a gear was found that stays with its handles.
     let (slides, warnings) = make(&slide(
         r##"{"type": "shape", "shape": "arrow_right", "name": "Arrow", "x": 300, "y": 150, "width": 200, "height": 80},
             {"type": "shape", "name": "Below", "x": 420, "y": 400, "width": 100, "height": 50},
             {"type": "line", "name": "Up", "from": "Below", "to": "Arrow"},
-            {"type": "shape", "shape": "star", "name": "Star", "x": 700, "y": 150, "width": 100, "height": 100},
-            {"type": "line", "name": "Forced", "from": "Below", "to": {"shape": "Star", "side": "left"}},
+            {"type": "shape", "shape": "gear6", "name": "Gear", "x": 700, "y": 150, "width": 100, "height": 100},
+            {"type": "line", "name": "Forced", "from": "Below", "to": {"shape": "Gear", "side": "left"}},
             {"type": "table", "name": "Grid", "header": [["a", "b"]], "rows": [["1", "2"]], "x": 60, "y": 400, "width": 200},
             {"type": "line", "name": "ToGrid", "from": "Below", "to": "Grid"}"##,
     ));
     let xml = &slides[0];
     let up = shape(xml, "Up");
-    // The tip of the arrow, on its right.
-    assert_eq!(after(up, "<a:endCxn ", "idx"), "3");
+    assert_eq!(after(up, "<a:endCxn ", "idx"), "2");
+    assert_eq!(frame(up), [460.0, 230.0, 10.0, 170.0]);
     // Where a side has no point, the line is drawn to it all the same, and
     // that it does not hold is said.
     let forced = shape(xml, "Forced");

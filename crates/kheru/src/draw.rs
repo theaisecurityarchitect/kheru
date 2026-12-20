@@ -10,9 +10,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::curve::{self, PathItem, Point};
 use crate::layout::{Builder, fill_of, line_of};
 use crate::model::{
-    Align, Arrow, Block, Content, CurveEl, End, Flip, GroupEl, Icon, IconEl, LineEl, Mask,
-    OwnIcons, Place, Route, Side, TextStyle, VAlign, View,
+    Align, Arrow, Block, Content, CurveEl, End, FillRule, Flip, GroupEl, Icon, IconEl, LineEl,
+    Mask, OwnIcons, Place, Route, Side, TextStyle, VAlign, View,
 };
+use crate::scale::Fit;
 use crate::scene::{Rect, Shape, ShapeKind, TextShape};
 use crate::values::{Dim, FillSpec, Finish, Length, Paint, StrokeSpec};
 
@@ -48,210 +49,6 @@ pub(crate) struct Look<'e> {
     /// that is not gets a line instead, to be seen at all.
     pub filled: bool,
 }
-
-/// The numbers of the connection points in the middle of the top, right,
-/// bottom and left side of an outline, for each side where PowerPoint has
-/// such a point.
-fn sites(geometry: &Geometry) -> [Option<u32>; 4] {
-    match geometry {
-        // Written by Kheru in the order of a rectangle.
-        Geometry::Custom(..) => [Some(0), Some(3), Some(2), Some(1)],
-        Geometry::Preset(name, _) => SITES
-            .binary_search_by(|(n, _)| n.cmp(name))
-            .map_or([None; 4], |i| SITES[i].1),
-    }
-}
-
-/// The presets that have a connection point in the middle of a side: the
-/// numbers of the points at the top, right, bottom and left. Sorted.
-///
-/// Measured, not taken from a description: PowerPoint for Mac was made to
-/// lead a line to each preset from each of the four directions, at three
-/// proportions of the shape (`tools/connection-points.sh`). A point is
-/// listed where it lay in the middle of the side every time; a point that
-/// wanders with the proportions, as on an arrow, is left out.
-const SITES: &[(&str, [Option<u32>; 4])] = &[
-    ("accentBorderCallout1", [Some(3), Some(0), Some(1), Some(2)]),
-    ("accentBorderCallout2", [Some(3), Some(0), Some(1), Some(2)]),
-    ("accentBorderCallout3", [Some(3), Some(0), Some(1), Some(2)]),
-    ("accentCallout1", [Some(3), Some(0), Some(1), Some(2)]),
-    ("accentCallout2", [Some(3), Some(0), Some(1), Some(2)]),
-    ("accentCallout3", [Some(3), Some(0), Some(1), Some(2)]),
-    (
-        "actionButtonBackPrevious",
-        [Some(3), Some(0), Some(1), Some(2)],
-    ),
-    (
-        "actionButtonBeginning",
-        [Some(3), Some(0), Some(1), Some(2)],
-    ),
-    ("actionButtonBlank", [Some(3), Some(0), Some(1), Some(2)]),
-    ("actionButtonDocument", [Some(3), Some(0), Some(1), Some(2)]),
-    ("actionButtonEnd", [Some(3), Some(0), Some(1), Some(2)]),
-    (
-        "actionButtonForwardNext",
-        [Some(3), Some(0), Some(1), Some(2)],
-    ),
-    ("actionButtonHelp", [Some(3), Some(0), Some(1), Some(2)]),
-    ("actionButtonHome", [Some(3), Some(0), Some(1), Some(2)]),
-    (
-        "actionButtonInformation",
-        [Some(3), Some(0), Some(1), Some(2)],
-    ),
-    ("actionButtonMovie", [Some(3), Some(0), Some(1), Some(2)]),
-    ("actionButtonReturn", [Some(3), Some(0), Some(1), Some(2)]),
-    ("actionButtonSound", [Some(3), Some(0), Some(1), Some(2)]),
-    ("arc", [Some(0), Some(2), None, None]),
-    ("bevel", [Some(6), Some(0), Some(2), Some(4)]),
-    ("borderCallout1", [Some(3), Some(0), Some(1), Some(2)]),
-    ("borderCallout2", [Some(3), Some(0), Some(1), Some(2)]),
-    ("borderCallout3", [Some(3), Some(0), Some(1), Some(2)]),
-    ("bracePair", [Some(0), Some(3), Some(2), Some(1)]),
-    ("bracketPair", [Some(0), Some(3), Some(2), Some(1)]),
-    ("callout1", [Some(3), Some(0), Some(1), Some(2)]),
-    ("callout2", [Some(3), Some(0), Some(1), Some(2)]),
-    ("callout3", [Some(3), Some(0), Some(1), Some(2)]),
-    ("can", [Some(1), Some(4), Some(3), Some(2)]),
-    ("chevron", [None, Some(3), None, None]),
-    ("chord", [Some(1), None, None, None]),
-    ("cloud", [None, Some(0), Some(1), Some(2)]),
-    ("cloudCallout", [None, Some(2), None, Some(0)]),
-    ("corner", [None, None, Some(1), Some(2)]),
-    ("decagon", [None, Some(1), None, Some(6)]),
-    ("diamond", [Some(0), Some(3), Some(2), Some(1)]),
-    ("donut", [Some(0), Some(6), Some(4), Some(2)]),
-    ("doubleWave", [None, Some(3), None, Some(1)]),
-    ("downArrow", [Some(0), None, Some(2), None]),
-    ("downArrowCallout", [Some(0), None, Some(2), None]),
-    ("ellipse", [Some(0), Some(6), Some(4), Some(2)]),
-    ("ellipseRibbon", [None, None, Some(2), None]),
-    ("ellipseRibbon2", [Some(0), None, None, None]),
-    (
-        "flowChartAlternateProcess",
-        [Some(0), Some(3), Some(2), Some(1)],
-    ),
-    ("flowChartCollate", [Some(0), None, Some(2), None]),
-    ("flowChartConnector", [Some(0), Some(6), Some(4), Some(2)]),
-    ("flowChartDecision", [Some(0), Some(3), Some(2), Some(1)]),
-    ("flowChartDelay", [Some(0), Some(3), Some(2), Some(1)]),
-    ("flowChartDisplay", [Some(0), Some(3), Some(2), Some(1)]),
-    ("flowChartDocument", [Some(0), Some(3), None, Some(1)]),
-    ("flowChartExtract", [Some(0), None, Some(2), None]),
-    ("flowChartInputOutput", [Some(1), None, Some(4), None]),
-    (
-        "flowChartInternalStorage",
-        [Some(0), Some(3), Some(2), Some(1)],
-    ),
-    (
-        "flowChartMagneticDisk",
-        [Some(1), Some(4), Some(3), Some(2)],
-    ),
-    (
-        "flowChartMagneticDrum",
-        [Some(0), Some(4), Some(2), Some(1)],
-    ),
-    (
-        "flowChartMagneticTape",
-        [Some(0), Some(3), Some(2), Some(1)],
-    ),
-    ("flowChartManualInput", [None, Some(3), Some(2), Some(1)]),
-    ("flowChartManualOperation", [Some(0), None, Some(2), None]),
-    ("flowChartMerge", [Some(0), None, Some(2), None]),
-    ("flowChartMultidocument", [None, Some(3), None, Some(1)]),
-    ("flowChartOfflineStorage", [Some(3), None, Some(1), None]),
-    (
-        "flowChartOffpageConnector",
-        [Some(0), Some(3), Some(2), Some(1)],
-    ),
-    ("flowChartOnlineStorage", [Some(0), None, Some(2), Some(1)]),
-    ("flowChartOr", [Some(0), Some(6), Some(4), Some(2)]),
-    (
-        "flowChartPredefinedProcess",
-        [Some(0), Some(3), Some(2), Some(1)],
-    ),
-    ("flowChartPreparation", [Some(0), Some(3), Some(2), Some(1)]),
-    ("flowChartProcess", [Some(0), Some(3), Some(2), Some(1)]),
-    ("flowChartPunchedCard", [Some(0), Some(3), Some(2), Some(1)]),
-    ("flowChartPunchedTape", [None, Some(3), None, Some(1)]),
-    ("flowChartSort", [Some(0), Some(3), Some(2), Some(1)]),
-    (
-        "flowChartSummingJunction",
-        [Some(0), Some(6), Some(4), Some(2)],
-    ),
-    ("flowChartTerminator", [Some(0), Some(3), Some(2), Some(1)]),
-    ("foldedCorner", [Some(0), Some(3), Some(2), Some(1)]),
-    ("frame", [Some(0), Some(3), Some(2), Some(1)]),
-    ("gear9", [Some(8), None, None, None]),
-    ("halfFrame", [Some(3), None, None, Some(2)]),
-    ("heart", [None, None, Some(1), None]),
-    ("heptagon", [Some(6), None, None, None]),
-    ("hexagon", [None, Some(0), None, Some(3)]),
-    ("homePlate", [None, Some(3), None, Some(1)]),
-    ("horizontalScroll", [None, Some(3), None, Some(1)]),
-    ("leftArrow", [None, Some(3), None, Some(1)]),
-    ("leftArrowCallout", [None, Some(3), None, Some(1)]),
-    ("leftBrace", [None, None, None, Some(1)]),
-    ("leftBracket", [None, None, None, Some(1)]),
-    ("leftRightArrow", [None, Some(7), None, Some(3)]),
-    (
-        "leftRightArrowCallout",
-        [Some(0), Some(3), Some(2), Some(1)],
-    ),
-    ("leftRightUpArrow", [Some(0), None, None, None]),
-    ("moon", [None, None, None, Some(1)]),
-    ("noSmoking", [Some(0), Some(6), Some(4), Some(2)]),
-    ("nonIsoscelesTrapezoid", [Some(3), None, Some(1), None]),
-    ("notchedRightArrow", [None, Some(3), None, None]),
-    ("parallelogram", [Some(0), None, Some(4), None]),
-    ("pentagon", [Some(0), None, Some(3), None]),
-    ("pie", [Some(3), Some(0), Some(1), Some(2)]),
-    ("pieWedge", [None, Some(0), Some(1), None]),
-    ("plaque", [Some(0), Some(3), Some(2), Some(1)]),
-    ("plus", [Some(0), Some(3), Some(2), Some(1)]),
-    ("quadArrow", [Some(0), Some(3), Some(2), Some(1)]),
-    ("quadArrowCallout", [Some(0), Some(3), Some(2), Some(1)]),
-    ("rect", [Some(0), Some(3), Some(2), Some(1)]),
-    ("ribbon", [None, None, Some(2), None]),
-    ("ribbon2", [Some(0), None, None, None]),
-    ("rightArrow", [None, Some(3), None, Some(1)]),
-    ("rightArrowCallout", [None, Some(3), None, Some(1)]),
-    ("rightBrace", [None, Some(1), None, None]),
-    ("rightBracket", [None, Some(2), None, None]),
-    ("round1Rect", [Some(0), Some(3), Some(2), Some(1)]),
-    ("round2DiagRect", [Some(3), Some(0), Some(1), Some(2)]),
-    ("round2SameRect", [Some(3), Some(0), Some(1), Some(2)]),
-    ("roundRect", [Some(0), Some(3), Some(2), Some(1)]),
-    ("rtTriangle", [None, None, Some(3), Some(1)]),
-    ("smileyFace", [Some(0), Some(6), Some(4), Some(2)]),
-    ("snip1Rect", [Some(3), Some(0), Some(1), Some(2)]),
-    ("snip2DiagRect", [Some(3), Some(0), Some(1), Some(2)]),
-    ("snip2SameRect", [Some(3), Some(0), Some(1), Some(2)]),
-    ("snipRoundRect", [Some(3), Some(0), Some(1), Some(2)]),
-    ("star10", [Some(8), None, Some(3), None]),
-    ("star12", [Some(10), Some(1), Some(4), Some(7)]),
-    ("star16", [Some(14), Some(2), Some(6), Some(10)]),
-    ("star24", [Some(0), Some(3), Some(2), Some(1)]),
-    ("star32", [Some(0), Some(3), Some(2), Some(1)]),
-    ("star4", [Some(0), Some(3), Some(2), Some(1)]),
-    ("star5", [Some(0), None, None, None]),
-    ("star6", [Some(5), None, Some(2), None]),
-    ("star7", [Some(6), None, None, None]),
-    ("star8", [Some(6), Some(0), Some(2), Some(4)]),
-    ("stripedRightArrow", [None, Some(3), None, Some(1)]),
-    ("sun", [Some(0), Some(3), Some(2), Some(1)]),
-    ("teardrop", [Some(6), Some(0), Some(2), Some(4)]),
-    ("trapezoid", [Some(0), None, Some(2), None]),
-    ("triangle", [Some(0), None, Some(3), None]),
-    ("upArrow", [Some(0), None, Some(2), None]),
-    ("upArrowCallout", [Some(0), None, Some(2), None]),
-    ("upDownArrow", [Some(0), None, Some(4), None]),
-    ("upDownArrowCallout", [Some(0), Some(3), Some(2), Some(1)]),
-    ("verticalScroll", [Some(0), None, Some(2), None]),
-    ("wave", [None, Some(3), None, Some(1)]),
-    ("wedgeEllipseCallout", [Some(0), Some(6), None, Some(2)]),
-    ("wedgeRectCallout", [Some(0), Some(3), None, Some(1)]),
-    ("wedgeRoundRectCallout", [Some(0), Some(3), None, Some(1)]),
-];
 
 /// The outline a shape of the scene has, as far as lines can be attached.
 fn outline_of(shape: &Shape) -> Option<Geometry> {
@@ -491,16 +288,17 @@ struct Target {
 }
 
 /// The numbers of the connection points at the top, right, bottom and left
-/// of an outline, and where they lie, as shares of the frame.
-pub(crate) fn sites_of(geometry: &Geometry) -> ([Option<u32>; 4], [(f64, f64); 4]) {
-    let points = match geometry {
-        // Written in the order of a rectangle: top, left, bottom, right.
-        Geometry::Custom(_, s) => {
-            [s[0], s[3], s[2], s[1]].map(|(x, y)| (f64::from(x) / 1.0e5, f64::from(y) / 1.0e5))
+/// of an outline, and where they lie, as shares of the frame: in the middle
+/// of a side that has none.
+pub(crate) fn sites_of(geometry: &Geometry, frame: Rect) -> ([Option<u32>; 4], [(f64, f64); 4]) {
+    let found = crate::sites::of_outline(geometry, (frame.w, frame.h));
+    let mut points = MIDDLES;
+    for (point, hold) in points.iter_mut().zip(&found) {
+        if let Some((_, at)) = hold {
+            *point = *at;
         }
-        _ => MIDDLES,
-    };
-    (sites(geometry), points)
+    }
+    (found.map(|h| h.map(|h| h.0)), points)
 }
 
 /// In a mirrored shape the point on the left is the one that was made for
@@ -525,7 +323,7 @@ fn targets(shapes: &[Shape], next: &mut usize, out: &mut Vec<Target>) {
         if shape.named {
             let (mut sites, mut points) = outline_of(shape)
                 .as_ref()
-                .map_or(([None; 4], MIDDLES), sites_of);
+                .map_or(([None; 4], MIDDLES), |o| sites_of(o, shape.frame));
             mirrored(shape.flip, &mut sites, &mut points);
             out.push(Target {
                 name: shape.name.clone(),
@@ -1025,6 +823,46 @@ impl Builder<'_> {
         (w.max(0.0), h.max(0.0))
     }
 
+    /// Fills an outline by the rule that is asked for. Where PowerPoint
+    /// would leave a part open, what is filled is an outline of its own.
+    fn fill_whole(
+        &mut self,
+        geometry: Geometry,
+        items: &[PathItem],
+        rule: Option<FillRule>,
+        (origin, size, frame): (Point, (f64, f64), Rect),
+        path: &str,
+    ) -> Geometry {
+        if rule == Some(FillRule::EvenOdd) {
+            return geometry;
+        }
+        let edge = match crate::wind::fill(items, &mut self.winding) {
+            crate::wind::Filled::Same => return geometry,
+            crate::wind::Filled::Edge(edge) => edge,
+            crate::wind::Filled::TooMuch => {
+                // Only said to those who ask for it: most outlines of that
+                // many pieces do not cross themselves.
+                if rule.is_some() {
+                    self.warn(
+                        &format!("{path}/fill_rule"),
+                        "the outline has too many pieces to be filled by \"non_zero\"; what it goes around twice stays open",
+                        None,
+                    );
+                }
+                return geometry;
+            }
+        };
+        let inner = geometry_of(&edge, origin, size, frame);
+        match (inner, geometry) {
+            (Geometry::Custom(mut paths, _), Geometry::Custom(lines, sites)) => {
+                paths.iter_mut().for_each(|p| p.stroke = false);
+                paths.extend(lines.into_iter().map(|p| Path { fill: false, ..p }));
+                Geometry::Custom(paths, sites)
+            }
+            (_, geometry) => geometry,
+        }
+    }
+
     /// A curve or a polygon. Without a frame its numbers are points of
     /// the slide.
     pub(crate) fn drawing(
@@ -1074,7 +912,20 @@ impl Builder<'_> {
                 }
             }
         };
+        let rule = match block {
+            Block::Curve(e) => (e.fill_rule, e.fill.is_some()),
+            Block::Polygon(e) => (e.fill_rule, true),
+            _ => (None, false),
+        };
         let geometry = geometry_of(&items, origin, size, frame);
+        let geometry = match rule {
+            (rule, true) => self.fill_whole(geometry, &items, rule, (origin, size, frame), path),
+            (Some(_), _) => {
+                self.unused("curve without \"fill\"", path, &[("fill_rule", true)]);
+                geometry
+            }
+            _ => geometry,
+        };
         let shape = match block {
             Block::Curve(e) => self.outline(
                 &Look {
@@ -1212,6 +1063,17 @@ impl Builder<'_> {
                         PathItem::Close => PathItem::Close,
                     })
                     .collect();
+            }
+            if icon.filled && icon.fill_rule != Some(FillRule::EvenOdd) {
+                match crate::wind::fill(&items, &mut self.winding) {
+                    crate::wind::Filled::Edge(edge) => items = edge,
+                    crate::wind::Filled::TooMuch if icon.fill_rule.is_some() => self.warn(
+                        &format!("{path}/fill_rule"),
+                        "the outline has too many pieces to be filled by \"non_zero\"; what it goes around twice stays open",
+                        None,
+                    ),
+                    _ => {}
+                }
             }
             self.own_icons.push((name.clone(), items, icon.filled));
         }
@@ -1473,10 +1335,14 @@ impl Builder<'_> {
         }
         let part = self.group();
         set_part(&mut inner, part);
+        self.fit_group(e, &mut inner, path);
         let turn = e.rotate.filter(|r| r.is_finite()).unwrap_or(0.0);
         let flip = e.flip.map_or((false, false), Flip::ways);
         if turn != 0.0 || flip != (false, false) {
-            self.attach_within(&mut inner, turn, flip);
+            self.attach_within(&mut inner, |shapes| {
+                let swing = Swing::of(shapes, turn, flip)?;
+                Some(Box::new(move |p| swing.at(p)))
+            });
             if carry(&mut inner, turn, flip) {
                 self.warn(
                     path,
@@ -1509,6 +1375,38 @@ impl Builder<'_> {
             shape.named = true;
         }
         out.push(shape);
+    }
+
+    /// Moves and sizes a group as a whole, if it says so.
+    fn fit_group(&mut self, e: &GroupEl, inner: &mut Vec<Shape>, path: &str) {
+        let (sw, sh) = (self.design.size.width, self.design.size.height);
+        let corner = (e.x.map(|d| d.resolve(sw)), e.y.map(|d| d.resolve(sh)));
+        let size = (
+            e.width.map(|d| d.resolve(sw)),
+            e.height.map(|d| d.resolve(sh)),
+        );
+        if corner == (None, None) && size == (None, None) {
+            return;
+        }
+        for (key, value) in [("width", size.0), ("height", size.1)] {
+            if value.is_some_and(|v| v <= 0.0) {
+                self.error(
+                    &format!("{path}/{key}"),
+                    format!("\"{key}\" must be more than zero"),
+                    None,
+                );
+                return;
+            }
+        }
+        let fit = move |shapes: &[Shape]| Some(Fit::new(around(shapes)?, corner, size));
+        self.attach_within(inner, |shapes| {
+            let fit = fit(shapes)?;
+            Some(Box::new(move |p| fit.at(p)))
+        });
+        if let Some(fit) = fit(inner) {
+            fit.apply(inner);
+            self.place_icons(inner, 0);
+        }
     }
 
     /// A line. One that names elements finds its way when the slide is
@@ -1608,9 +1506,13 @@ impl Builder<'_> {
     }
 
     /// Leads the lines of a group that stay inside it, before the group is
-    /// turned: they then turn with it, corners and all. Of the others only
+    /// turned or sized: they then go with it, corners and all. Of the others only
     /// the ends that are points of the group come along.
-    fn attach_within(&mut self, shapes: &mut [Shape], turn: f64, flip: (bool, bool)) {
+    fn attach_within(
+        &mut self,
+        shapes: &mut [Shape],
+        way: impl Fn(&[Shape]) -> Option<Box<dyn Fn(Point) -> Point>>,
+    ) {
         if self.pending.is_empty() {
             return;
         }
@@ -1643,12 +1545,12 @@ impl Builder<'_> {
         self.join(shapes, &composed, &own);
         // Lines that reach out move the middle the group is turned about,
         // so it is known only now.
-        let swing = Swing::of(shapes, turn, flip);
+        let way = way(shapes);
         for (here, mut p) in others {
-            if let Some(swing) = swing.filter(|_| here) {
+            if let Some(to) = way.as_ref().filter(|_| here) {
                 for end in [&mut p.from, &mut p.to] {
                     if let End::At(x, y) = end {
-                        let at = swing.at(Point::new(x.resolve(sw), y.resolve(sh)));
+                        let at = to(Point::new(x.resolve(sw), y.resolve(sh)));
                         *end = End::At(Dim::Pt(at.x), Dim::Pt(at.y));
                     }
                 }
@@ -1758,10 +1660,19 @@ impl Builder<'_> {
                 let side = match side {
                     Side::Auto => {
                         let order = facing(t.frame, t.rotate, rough[1 - i]);
-                        order
-                            .into_iter()
-                            .find(|s| t.sites[side_index(*s)].is_some())
-                            .unwrap_or(order[0])
+                        // First of all one about the middle of its side.
+                        let holds = |s: &Side| t.sites[side_index(*s)].is_some();
+                        let middle = |s: &Side| {
+                            let (x, y) = t.points[side_index(*s)];
+                            let along = match s {
+                                Side::Top | Side::Bottom => x,
+                                _ => y,
+                            };
+                            (along - 0.5).abs() < 0.35
+                        };
+                        let best = order.iter().find(|s| holds(s) && middle(s));
+                        let best = best.or_else(|| order.iter().find(|s| holds(s)));
+                        best.copied().unwrap_or(order[0])
                     }
                     s => *s,
                 };
@@ -1776,7 +1687,7 @@ impl Builder<'_> {
                     self.warn(
                         &line.path,
                         format!(
-                            "the line ends at \"{}\" but is not attached to it: this kind of element has no point to hold on to in the middle of that side",
+                            "the line ends at \"{}\" but is not attached to it: this kind of element has no point to hold on to at that side",
                             t.name
                         ),
                         Some("the line does not follow when the element is moved in PowerPoint"),
@@ -1913,19 +1824,5 @@ mod tests {
         // Turned by a quarter, the bottom points to the left.
         let p = point_on(f, 90.0, MIDDLES[2]);
         assert_eq!((p.x.round(), p.y.round()), (175.0, 125.0));
-    }
-
-    #[test]
-    fn the_table_of_connection_points_is_sorted() {
-        assert!(SITES.windows(2).all(|w| w[0].0 < w[1].0));
-        for (name, points) in SITES {
-            assert!(kheru_ooxml::drawing::preset(name).is_some(), "{name}");
-            assert!(points.iter().any(Option::is_some), "{name}");
-        }
-        let rect = sites(&Geometry::rect());
-        assert_eq!(rect, [Some(0), Some(3), Some(2), Some(1)]);
-        // An arrow to the right has points at its tip and its tail only.
-        let arrow = sites(&Geometry::Preset("rightArrow", Vec::new()));
-        assert_eq!(arrow, [None, Some(3), None, Some(1)]);
     }
 }

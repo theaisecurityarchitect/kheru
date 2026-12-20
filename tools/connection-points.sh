@@ -1,15 +1,24 @@
 #!/bin/sh
 # Measures where PowerPoint for Mac attaches lines to its preset shapes,
-# and prints the table `SITES` of crates/kheru/src/draw.rs.
+# and writes the table `SITES` of crates/kheru/src/sites.rs anew.
 #
-# For every preset a slide is made with the shape and four small boxes
-# above, right of, below and left of it, each joined to the shape by a
-# line. PowerPoint is told to lead every line the shortest way; the point
-# of the shape it then ends at is the one that faces that direction. This
-# is done at three proportions of the shape. A point is listed where it
-# lay in the middle of the side every time.
+# First: which point of a shape belongs to which side. For every preset a
+# slide is made with the shape and four small boxes above, right of, below
+# and left of it, each joined to the shape by a line. PowerPoint is told to
+# lead every line the shortest way and says at which number it ends. This
+# is done at three proportions; a number counts if it came out twice, and
+# at one side only where another came out as well.
 #
-# Needs PowerPoint, python3 and a built target/debug/kheru.
+# Second: where these points lie. Every shape stands eight times on a
+# slide, in three proportions and with its handles at random places, with
+# lines attached to the numbers found before. Moving the shapes makes
+# PowerPoint work out where the lines end. What fits all eight is looked
+# for among the corners of the outline and the middles between two.
+#
+# What could not be placed is printed at the end.
+#
+# Needs PowerPoint, python3, a built target/debug/kheru and
+# `cargo build -p kheru-view --example corners`.
 # Usage: tools/connection-points.sh        (run from the top of the repository)
 set -eu
 dir=out/connection-points
@@ -19,7 +28,7 @@ mkdir -p "$box"
 
 measure() {
   tag=$1
-  python3 - "$dir" "$@" <<'EOF'
+  python3 -I - "$dir" "$@" <<'EOF'
 import json, re, sys
 dir, tag = sys.argv[1], sys.argv[2]
 x, y, w, h = map(int, sys.argv[3:7])
@@ -41,7 +50,7 @@ EOF
   target/debug/kheru render "$dir/$tag.json" -o "$dir/$tag.pptx" >/dev/null 2>&1
   # Every line is tied to its box and to the shape, at any point: where
   # exactly is what PowerPoint is asked to decide.
-  python3 - "$dir" "$tag" <<'EOF'
+  python3 -I - "$dir" "$tag" <<'EOF'
 import re, sys, zipfile
 dir, tag = sys.argv[1], sys.argv[2]
 src = zipfile.ZipFile(f'{dir}/{tag}.pptx')
@@ -81,49 +90,182 @@ end timeout
 EOF
   mv "$box/kheru-points-out.pptx" "$dir/$tag-led.pptx"
   rm -f "$box/kheru-points.pptx"
-  python3 - "$dir" "$tag" <<'EOF'
-import json, re, sys, zipfile
-dir, tag = sys.argv[1], sys.argv[2]
-names = json.load(open(f'{dir}/names.json'))
-z = zipfile.ZipFile(f'{dir}/{tag}-led.pptx')
-middle = [(.5, 0), (1, .5), (.5, 1), (0, .5)]
-frame = r'<a:xfrm([^>]*)><a:off x="(-?\d+)" y="(-?\d+)"/><a:ext cx="(\d+)" cy="(\d+)"/>'
-table = {}
-for n, name in enumerate(names, start=1):
-    s = z.read(f'ppt/slides/slide{n}.xml').decode()
-    m = re.search(r'<p:sp>(?:(?!</p:sp>).)*?name="S"(?:(?!</p:sp>).)*?' + frame, s, re.S)
-    x, y, w, h = map(int, m.groups()[1:])
-    four = [None] * 4
-    for line in re.finditer(r'<p:cxnSp>.*?</p:cxnSp>', s, re.S):
-        t = line.group(0)
-        k = int(re.search(r'name="L(\d)"', t).group(1))
-        end = re.search(r'<a:endCxn id="\d+" idx="(\d+)"', t)
-        f = re.search(frame, t)
-        attrs = f.group(1)
-        cx, cy, cw, ch = map(int, f.groups()[1:])
-        if 'rot=' in attrs or not end:
-            continue
-        ex = cx if 'flipH' in attrs else cx + cw
-        ey = cy if 'flipV' in attrs else cy + ch
-        at = ((ex - x) / w, (ey - y) / h)
-        if abs(at[0] - middle[k][0]) < 0.006 and abs(at[1] - middle[k][1]) < 0.006:
-            four[k] = int(end.group(1))
-    table[name] = four
-json.dump(table, open(f'{dir}/{tag}-points.json', 'w'))
-EOF
 }
 
 measure wide 360 190 240 160
 measure tall 405 120 150 300
 measure square 380 170 200 200
 
-python3 - "$dir" <<'EOF'
-import json, sys
+python3 -I - "$dir" <<'EOF'
+import collections, json, random, re, sys, zipfile
 dir = sys.argv[1]
-wide, tall, square = [json.load(open(f'{dir}/{t}-points.json')) for t in ('wide', 'tall', 'square')]
-for name in sorted(wide):
-    four = [a if a == b == c else None for a, b, c in zip(wide[name], tall[name], square[name])]
-    if any(v is not None for v in four):
-        cells = ', '.join('None' if v is None else f'Some({v})' for v in four)
-        print(f'    ("{name}", [{cells}]),')
+names = json.load(open(f'{dir}/names.json'))
+seen = {n: [[] for _ in range(4)] for n in names}
+for tag in ('wide', 'tall', 'square'):
+    z = zipfile.ZipFile(f'{dir}/{tag}-led.pptx')
+    for n, name in enumerate(names, start=1):
+        s = z.read(f'ppt/slides/slide{n}.xml').decode()
+        for line in re.findall(r'<p:cxnSp>.*?</p:cxnSp>', s, re.S):
+            end = re.search(r'<a:endCxn id="\d+" idx="(\d+)"', line)
+            if end:
+                seen[name][int(re.search(r'name="L(\d)"', line).group(1))].append(int(end.group(1)))
+sides = {}
+for name, four in seen.items():
+    best = [collections.Counter(v).most_common(1) for v in four]
+    won = [b[0][0] if b and b[0][1] > 1 else None for b in best]
+    # A point that won at two sides belongs to the one that had no other.
+    for side, v in enumerate(four):
+        other = [i for i in v if i not in won]
+        if won.count(won[side]) > 1 and other:
+            won[side] = other[0]
+    sides[name] = won
+json.dump(sides, open(f'{dir}/sides.json', 'w'))
+
+random.seed(7)
+src = open('crates/kheru-ooxml/src/handles.rs').read()
+src = src[src.index('const HANDLES'):]
+handles = {
+    m.group(1): [(k, float(v)) for k, v in re.findall(r'(Share|Angle)\(([-\d.]+)\)', m.group(2))]
+    for m in re.finditer(r'\(\s*"(\w+)",\s*&\[(.*?)\],?\s*\)', src, re.S)
+}
+slides = []
+for name in sorted(names):
+    els = [{"type": "shape", "name": "B", "x": 2, "y": 2, "width": 6, "height": 6}]
+    for k in range(8):
+        w, h = [(200, 130), (110, 220), (160, 160)][k % 3]
+        e = {"type": "shape", "shape": name, "name": f"S{k}", "width": w, "height": h,
+             "x": 15 + k % 4 * 235, "y": 20 + k // 4 * 260}
+        if k > 2 and name in handles:
+            e["adjust"] = [
+                round(v + random.uniform(-.5, .5) * max(abs(v), .15), 4) if kind == 'Share'
+                else round((v + random.uniform(-50, 50)) % 360, 2)
+                for kind, v in handles[name]]
+        els.append(e)
+        els += [{"type": "line", "from": [5, 5 + s], "to": [12, 9 + s], "name": f"L{k}{s}"} for s in range(4)]
+    slides.append({"layout": "blank", "title": name, "elements": els})
+json.dump({"kheru": 1, "slides": slides}, open(f'{dir}/places.json', 'w'))
+EOF
+target/debug/kheru render "$dir/places.json" -o "$dir/places.pptx" >/dev/null 2>&1
+python3 -I - "$dir" <<'EOF'
+import json, re, sys, zipfile
+dir = sys.argv[1]
+sides = json.load(open(f'{dir}/sides.json'))
+names = sorted(sides)
+src = zipfile.ZipFile(f'{dir}/places.pptx')
+dst = zipfile.ZipFile(f'{dir}/places-tied.pptx', 'w', zipfile.ZIP_DEFLATED)
+for item in src.namelist():
+    data = src.read(item)
+    m = re.match(r'ppt/slides/slide(\d+)\.xml$', item)
+    if m:
+        name, s = names[int(m.group(1)) - 1], data.decode()
+        ids = {q.group(2): q.group(1) for q in re.finditer(r'<p:cNvPr id="(\d+)" name="(S\d|B)"', s)}
+        def tie(q):
+            t = q.group(0)
+            k, side = re.search(r'name="L(\d)(\d)"', t).groups()
+            i = sides[name][int(side)]
+            if i is None:
+                return ''
+            # Only a line of this kind, held at both ends, follows a script.
+            return t.replace('prst="line"', 'prst="straightConnector1"').replace(
+                '<p:cNvCxnSpPr/>',
+                f'<p:cNvCxnSpPr><a:stCxn id="{ids["B"]}" idx="0"/>'
+                f'<a:endCxn id="{ids["S" + k]}" idx="{i}"/></p:cNvCxnSpPr>')
+        data = re.sub(r'<p:cxnSp>.*?</p:cxnSp>', tie, s, flags=re.S).encode()
+    dst.writestr(item, data)
+dst.close()
+EOF
+cp "$dir/places-tied.pptx" "$box/kheru-points.pptx"
+osascript <<EOF
+with timeout of 3000 seconds
+  tell application "Microsoft PowerPoint"
+    open POSIX file "$box/kheru-points.pptx"
+    delay 3
+    set p to active presentation
+    repeat with i from 1 to (count of slides of p)
+      tell slide i of p
+        repeat with k from 0 to 7
+          set top of shape ("S" & k) to (top of shape ("S" & k)) + 20
+        end repeat
+      end tell
+    end repeat
+    save p in (POSIX file "$box/kheru-points-out.pptx") as save as Open XML presentation
+    close p saving no
+  end tell
+end timeout
+EOF
+mv "$box/kheru-points-out.pptx" "$dir/places-led.pptx"
+rm -f "$box/kheru-points.pptx"
+python3 -I - "$dir" <<'EOF'
+import json, re, subprocess, sys, zipfile
+dir = sys.argv[1]
+sides = json.load(open(f'{dir}/sides.json'))
+names = sorted(sides)
+frame = r'<a:xfrm([^>]*)><a:off x="(-?\d+)" y="(-?\d+)"/><a:ext cx="(\d+)" cy="(\d+)"/>'
+z = zipfile.ZipFile(f'{dir}/places-led.pptx')
+asked, found = [], []
+for n, name in enumerate(names, 1):
+    s = z.read(f'ppt/slides/slide{n}.xml').decode()
+    shapes, ends = {}, {}
+    for t in re.findall(r'<p:sp>.*?</p:sp>', s, re.S):
+        q = re.search(r'name="S(\d)"', t)
+        if q:
+            shapes[int(q.group(1))] = (
+                *map(int, re.search(frame, t).groups()[1:]),
+                re.findall(r'<a:gd name="(\w+)" fmla="val (-?\d+)"', t))
+    for t in re.findall(r'<p:cxnSp>.*?</p:cxnSp>', s, re.S):
+        k, side = map(int, re.search(r'name="L(\d)(\d)"', t).groups())
+        attrs, *f = re.search(frame, t).groups()
+        if '<a:endCxn' not in t or 'rot=' in attrs:
+            continue
+        x, y, w, h = map(int, f)
+        ends[k, side] = (((x if 'flipH' in attrs else x + w) - shapes[k][0]) / 12700,
+                         ((y if 'flipV' in attrs else y + h) - shapes[k][1]) / 12700)
+    for k in range(8):
+        x, y, w, h, adjust = shapes[k]
+        asked.append(f'{name} {w / 12700} {h / 12700} ' + ' '.join(f'{a}={v}' for a, v in adjust))
+        found.append((name, w / 12700, h / 12700, [ends.get((k, s)) for s in range(4)]))
+out = subprocess.run(['target/debug/examples/corners'], input='\n'.join(asked) + '\n',
+                     capture_output=True, text=True, check=True).stdout.splitlines()
+assert len(out) == len(asked)
+rows = {}
+for (name, w, h, four), line in zip(found, out):
+    corners = json.loads(line.replace('(', '[').replace(')', ']'))
+    rows.setdefault(name, []).append(([(0, 0), (w, h), *corners], four))
+
+def place(rows, axis, side):
+    """The corner, or the two, that lie there in every row."""
+    n = min(len(c) for c, _ in rows)
+    at = [[p[axis] for p in c] for c, _ in rows]
+    to = [four[side][axis] for _, four in rows]
+    for pairs in ([(i, i) for i in range(n)], [(i, j) for i in range(n) for j in range(i + 1, n)]):
+        best = None
+        for i, j in pairs:
+            off = max(abs((a[i] + a[j]) / 2 - t) for a, t in zip(at, to))
+            if off < .4 and (best is None or off < best[0] - .05):
+                best = (off, i, j)
+        if best:
+            return list(best[1:])
+
+text, lost = '', []
+for name in names:
+    cells = []
+    for side in range(4):
+        number, cell = sides[name][side], 'None'
+        if number is not None:
+            whole = [r for r in rows[name] if r[1][side]]
+            x, y = (place(whole, a, side) for a in (0, 1)) if len(whole) == 8 else (None, None)
+            if x and y:
+                cell = f'Some(({number}, {x}, {y}))'
+            else:
+                lost.append(f'{name} {("top", "right", "bottom", "left")[side]}')
+        cells.append(cell)
+    if any(c != 'None' for c in cells):
+        text += f'    ("{name}", [{", ".join(cells)}]),\n'
+path = 'crates/kheru/src/sites.rs'
+src = open(path).read()
+start = src.index('const SITES')
+start = src.index('\n', start) + 1
+end = src.index('];\n', start)
+open(path, 'w').write(src[:start] + text + src[end:])
+print('no place found:', ', '.join(lost))
 EOF

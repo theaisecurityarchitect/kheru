@@ -335,11 +335,13 @@ It may stand before the element in the JSON, and reach into a group.
   look the same way, such as top to top, it goes out and comes back. One
   that would have to run through an element it joins is drawn so, with a
   warning. A line from an element to itself is an error.
-- Lines hold on to text boxes, pictures, curves, polygons and shapes. Not
-  every shape has a point to hold on to in the middle of every side: a
-  rectangle, a diamond or an ellipse has four, an arrow only at its tip
-  and tail, a star only at its top. Left alone, a line takes a side that
-  has one. Where the side that was asked for has none, and at a table or
+- Lines hold on to text boxes, pictures, curves, polygons and shapes. Where
+  these points lie differs: a rectangle, a diamond or an ellipse has them
+  in the middle of its sides, an arrow at its tip, its tail and the corners
+  of its head. A few shapes, such as gears and round arrows, have none at
+  some sides. Left alone, a line takes a side that has one, best about the
+  middle. A handle (`adjust`) takes the point along, such as the tip of a
+  triangle. Where the side that was asked for has none, and at a table or
   chart, the line is drawn to the side and a warning says that it does
   not follow. Which shape has which points was measured in PowerPoint
   (`tools/connection-points.sh`).
@@ -372,6 +374,14 @@ counts from where the last step ended. A `polygon` takes its corners as
 - `fill`, `stroke`, `shadow`, `content`, `alt`, `rotate` and `name` work
   as for a shape. A curve without `fill` is a line of 1.5 points; a
   polygon is filled like a shape.
+- An outline that crosses itself, or goes around something twice, is filled
+  whole, as in SVG: `fill_rule` is `non_zero`. With `even_odd` what it goes
+  around twice stays open, as in the middle of a star drawn in one line. A
+  hole is a part that runs the other way round, or any inner part with
+  `even_odd`. PowerPoint itself only knows the second rule, so for the
+  first Kheru works out the edge of what is filled; outlines of more than
+  2500 straight pieces (a curve counts as 24), or very many of them, are left to PowerPoint, with
+  a warning if `fill_rule` is given. Filled icons of your own take it too.
 - An outline has up to 5000 pieces (an arc counts as up to four) and
   numbers up to 100 000, all outlines together up to 200 000 pieces. One
   that leads far beyond its `view` is an error.
@@ -394,7 +404,11 @@ where it usually stands. More numbers than the shape has handles is an error
 that says how many there are and where they usually stand.
 
 **Groups.** A `group` holds `elements`, each with its own place on the
-slide; its size is what they take together. PowerPoint moves and sizes
+slide; its size is what they take together. With `x`, `y`, `width` or
+`height` the finished group is moved and sized as a whole: text, the
+thickness of lines and the space around text grow and shrink with it. With
+only `width` or only `height` it keeps its proportions; with both, shapes are
+stretched, but never letters. PowerPoint moves and sizes
 the group as one, and `alt` describes it as a whole. What lies on top of
 each other inside a group gives no warning. Groups may lie in groups, up
 to 8 deep; a table cannot be part of one. `rotate` and `flip` turn and

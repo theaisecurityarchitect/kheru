@@ -793,6 +793,9 @@ object! {
         pub fill: Option<FillSpec>,
         /// The line. The colour of the text by default, unless there is a fill.
         pub stroke: Option<StrokeSpec>,
+        /// What is filled where the outline crosses itself: "non_zero", so
+        /// all of it, by default, or "even_odd".
+        pub fill_rule: Option<FillRule>,
         /// The space between the edge and the text.
         pub inset: Option<Length>,
         /// The vertical position of the text.
@@ -854,6 +857,17 @@ fn icon_key(name: &str) -> String {
     name.trim().to_lowercase().replace(['-', ' '], "_")
 }
 
+words! {
+    /// What is filled where an outline goes around something twice.
+    pub enum FillRule {
+        /// It is filled, unless the outline goes around it once this way and
+        /// once the other.
+        NonZero = "non_zero",
+        /// It is open.
+        EvenOdd = "even_odd",
+    }
+}
+
 object! {
     /// An icon of the author's own, drawn from an outline.
     pub struct OwnIcon {
@@ -866,6 +880,9 @@ object! {
         /// Whether the outline is filled, as in most signs of companies.
         /// Otherwise it is drawn with lines.
         pub filled: bool,
+        /// What is filled where the outline goes around something twice:
+        /// "non_zero" by default, or "even_odd".
+        pub fill_rule: Option<FillRule>,
     }
     required(path)
 }
@@ -955,7 +972,7 @@ impl Decode for Icon {
 }
 
 object! {
-    /// An icon as high as the letters beside it.
+    /// An icon as high as the letters.
     pub struct IconInText {
         /// Its name.
         pub icon: Option<Icon>,
@@ -1025,6 +1042,9 @@ object! {
         pub fill: Option<FillSpec>,
         /// The outline. None by default.
         pub stroke: Option<StrokeSpec>,
+        /// What is filled where the outline crosses itself: "non_zero", so
+        /// all of it, by default, or "even_odd".
+        pub fill_rule: Option<FillRule>,
         /// The space between the edge and the text.
         pub inset: Option<Length>,
         /// The vertical position of the text.
@@ -1044,6 +1064,16 @@ object! {
         pub alt: Option<String>,
         /// A name for the group, shown in PowerPoint's selection pane.
         pub name: Option<String>,
+        /// The left edge the whole group is moved to.
+        pub x: Option<Dim>,
+        /// The top edge the whole group is moved to.
+        pub y: Option<Dim>,
+        /// The width the whole group is brought to, with its text, lines and
+        /// effects. Without "height" it keeps its proportions.
+        pub width: Option<Dim>,
+        /// The height the whole group is brought to. With both, shapes are
+        /// stretched, but never letters.
+        pub height: Option<Dim>,
         /// Clockwise rotation of the whole group around its middle, in
         /// degrees.
         pub rotate: Option<f64>,

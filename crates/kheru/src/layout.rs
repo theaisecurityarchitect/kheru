@@ -116,6 +116,8 @@ pub struct Builder<'a> {
     pub(crate) last_mark: u32,
     /// The icons of the document: name, outline, and whether it is filled.
     pub(crate) own_icons: Vec<(String, Vec<crate::curve::PathItem>, bool)>,
+    /// What is left of the work on outlines that cross themselves.
+    pub(crate) winding: usize,
     /// How much code was measured.
     pub(crate) code_bytes: usize,
     /// Problems that found no room in the lists.
@@ -612,6 +614,7 @@ impl<'a> Builder<'a> {
             icons_in_text: false,
             last_mark: 0,
             own_icons: Vec::new(),
+            winding: crate::wind::WORK,
             code_bytes: 0,
             dropped: 0,
             stopped: false,
@@ -2461,7 +2464,7 @@ impl<'a> Builder<'a> {
         self.element(block, frame, ink, path, None, out);
         // A line to an icon goes to its background, which is what is meant.
         if place.name.is_some()
-            && out.len() - before > 1
+            && out[before..].iter().filter(|s| s.rides.is_none()).count() > 1
             && let Some(named) = out[before..].iter().find(|s| s.named)
             && !matches!(block, Block::Icon(_))
         {
