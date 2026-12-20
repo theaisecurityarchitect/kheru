@@ -458,6 +458,12 @@ pub struct Shape {
 }
 
 impl Shape {
+    /// Whether PowerPoint cannot turn it: tables and charts, also the newer
+    /// ones, which come with a drawing for other programs.
+    pub(crate) fn is_stiff(&self) -> bool {
+        self.chart.is_some() || matches!(self.kind, ShapeKind::Table(_) | ShapeKind::Chart(..))
+    }
+
     /// Whether the area of the shape holds a point of the slide: by its
     /// outline where that is an ellipse, a diamond or one of its own, by
     /// its frame for other presets.

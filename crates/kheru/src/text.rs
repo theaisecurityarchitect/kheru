@@ -15,7 +15,7 @@ use crate::model::{Align, Fit, VAlign};
 pub const CODE_FONT: &str = "Consolas";
 
 /// What stands in the file where an icon is laid over the text.
-const GAP_SIGN: char = '\u{B7}';
+pub(crate) const GAP_SIGN: char = '\u{B7}';
 
 /// Which font a run uses.
 #[derive(Debug, Clone, PartialEq, Eq)]

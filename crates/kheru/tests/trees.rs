@@ -385,3 +385,82 @@ fn charts_made_in_powerpoint_get_new_rows() {
     let problems = change(&map, &json!({"series": [{}]})).unwrap_err();
     assert!(problems[0].message.contains("web"), "{problems:?}");
 }
+
+#[test]
+fn numbers_keep_their_format_when_the_data_change() {
+    let names = ["a", "b", "c", "d"];
+    let file = native("waterfall", "", &names, &[0.1, 0.5, 0.3, 0.2]);
+    let mut pkg = sound(&file);
+    let ex = "/ppt/charts/chartEx1.xml";
+    let xml = text(&pkg, ex).replace(
+        "<cx:numDim type=\"val\"><cx:f>Sheet1!$B$2:$B$9</cx:f><cx:lvl ",
+        "<cx:numDim type=\"val\"><cx:f>Sheet1!$B$2:$B$9</cx:f><cx:lvl formatCode=\"0.0%\" ",
+    );
+    assert!(xml.contains("0.0%"));
+    pkg.get_mut(ex).unwrap().data = xml.into_bytes();
+    let data = json!({"categories": ["x", "y"], "series": [{"values": [0.6, 0.2]}]});
+    let (after, _) = change(&pkg.write().unwrap(), &data).unwrap();
+    let pkg = holds(&after).unwrap();
+    assert!(text(&pkg, ex).contains("formatCode=\"0.0%\""));
+    // Also in the workbook and in the chart for other programs.
+    let older = pkg
+        .names()
+        .find(|n| n.starts_with("/ppt/charts/chart") && !n.contains("Ex"))
+        .unwrap()
+        .to_owned();
+    assert!(text(&pkg, &older).contains("0.0%"));
+    let book = pkg
+        .names()
+        .find(|n| n.ends_with(".xlsx"))
+        .unwrap()
+        .to_owned();
+    let book = Package::read(
+        &pkg.get(&book).unwrap().data,
+        &kheru_ooxml::Limits::default(),
+    )
+    .unwrap();
+    assert!(text(&book, "/xl/styles.xml").contains("0.0%"));
+
+    let (file, _) = run(&json!({"kind": "treemap", "name": "C",
+        "labels": {"value": true, "format": "0 \"t\""}, "tree": world()}))
+    .unwrap();
+    let (after, _) = change(&file, &json!({"tree": [{"name": "A", "value": 4}]})).unwrap();
+    let xml = text(&holds(&after).unwrap(), ex);
+    assert!(xml.contains("formatCode=\"0 &quot;t&quot;\""), "{xml}");
+}
+
+#[test]
+fn a_tree_in_a_turned_group_stands_upright_everywhere() {
+    // Every frame of the chart and of its drawing: the turn and the place.
+    let frames = |turn: f64| {
+        let group = json!({"type": "group", "x": 100, "y": 100, "rotate": turn, "elements": [
+            {"type": "chart", "kind": "sunburst", "alt": "A", "x": 0, "y": 0, "width": 300, "height": 300, "tree": world()},
+            {"type": "shape", "x": 320, "y": 0, "width": 100, "height": 50}]});
+        let doc = json!({"kheru": 1, "slides": [{"title": "T", "elements": [group]}]});
+        let (pptx, warnings) = render_doc(&doc, &Assets::new()).unwrap();
+        let told = warnings
+            .iter()
+            .any(|w| w.message.contains("cannot turn charts"));
+        assert_eq!(told, turn != 0.0, "{warnings:?}");
+        let mut out = Vec::new();
+        part(&sound(&pptx), "/ppt/slides/slide1.xml").walk(&mut |e| {
+            if e.local() == "AlternateContent" {
+                e.walk(&mut |e| {
+                    let off = e.child(ns::A, "off").filter(|_| e.local() == "xfrm");
+                    let number = |k: &str| off.and_then(|o| o.attr(k)?.parse::<i64>().ok());
+                    if let (Some(x), Some(y)) = (number("x"), number("y")) {
+                        out.push((e.attr("rot").map(str::to_owned), x, y));
+                    }
+                });
+            }
+        });
+        out
+    };
+    let (flat, turned) = (frames(0.0), frames(30.0));
+    assert!(flat.len() > 10 && flat.len() == turned.len());
+    let way = (turned[0].1 - flat[0].1, turned[0].2 - flat[0].2);
+    for (a, b) in flat.iter().zip(&turned) {
+        assert_eq!(a.0, b.0);
+        assert!((b.1 - a.1 - way.0).abs() < 3 && (b.2 - a.2 - way.1).abs() < 3);
+    }
+}

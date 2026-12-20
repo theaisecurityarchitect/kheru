@@ -98,6 +98,7 @@ fn span(style: &Style) -> Span {
         upright: crate::text::Upright::None,
         formula: None,
         picture: None,
+        gap: None,
     }
 }
 

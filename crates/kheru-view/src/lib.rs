@@ -342,6 +342,38 @@ pub fn count(pptx: &[u8], limits: &Limits) -> Result<usize, String> {
     Ok(slide::Deck::new(&package, limits)?.slides.len())
 }
 
+/// The attribute that marks a run of text for [`gaps`]: its number.
+pub const GAP: &str = slide::GAP;
+
+/// Where the marked runs of a slide stand: the middle of each on its
+/// baseline, in points. Marked is a run whose properties have the attribute
+/// [`GAP`]. What is not drawn, such as hidden shapes, is not there.
+pub fn gaps(
+    package: &Package,
+    part: &str,
+    limits: &Limits,
+) -> Result<std::collections::BTreeMap<u32, (f64, f64)>, String> {
+    // The picture is of no interest, so it is a small one.
+    const WIDTH: usize = 64;
+    let mut deck = slide::Deck::new(package, limits)?;
+    let index = deck
+        .slides
+        .iter()
+        .position(|s| s == part)
+        .ok_or("there is no such slide")?;
+    deck.gaps = Some(Default::default());
+    slide::Page::draw(&deck, index, WIDTH)?;
+    let scale = WIDTH as f64 / deck.size.0;
+    Ok(deck
+        .gaps
+        .take()
+        .unwrap_or_default()
+        .into_inner()
+        .into_iter()
+        .map(|(n, (x, y))| (n, (x / scale, y / scale)))
+        .collect())
+}
+
 /// Draws slides, one after the other, and hands each over as soon as it is
 /// ready: a long presentation never lies in memory as a whole. What `each`
 /// gives back as an error ends it.

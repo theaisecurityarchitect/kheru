@@ -606,8 +606,20 @@ impl Builder<'_> {
                 Some("hand the film over as a file and name it as \"src\""),
             );
         }
+        let mut begins = None;
         for (key, name, value) in [("from", "start", p.from), ("to", "end", p.to)] {
             if let Some(ms) = self.second(value.filter(|_| tube), key, path) {
+                // The place knows whole seconds only.
+                let ms = (ms.saturating_add(500) / 1000).saturating_mul(1000);
+                if key == "to" && begins.unwrap_or(0) >= ms {
+                    self.error(
+                        &format!("{path}/to"),
+                        "the film ends before it begins",
+                        Some("\"to\" has to be after \"from\", by a second at least"),
+                    );
+                    return None;
+                }
+                begins = Some(ms);
                 // What the address itself says gives way.
                 let own = format!("&{name}=");
                 if let Some(i) = address.find(&own) {

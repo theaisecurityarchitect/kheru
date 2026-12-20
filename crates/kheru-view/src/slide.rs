@@ -29,6 +29,8 @@ use crate::text::{
 const SVG_SIDE: usize = 2000;
 /// How deep groups may lie in each other.
 const MAX_DEPTH: usize = 32;
+/// What marks a piece of text whose place is asked for: its number.
+pub const GAP: &str = "kheruGap";
 /// The most steps of the outlines of all formulas of a slide.
 const MAX_FORMULAS: usize = 2_000_000;
 
@@ -48,6 +50,8 @@ pub struct Deck<'a> {
     letters: std::cell::RefCell<HashMap<String, Option<[u8; 3]>>>,
     letter_pixels: std::cell::Cell<u64>,
     pub deadline: std::cell::Cell<Instant>,
+    /// Where the marked pieces of text stand, if anybody asked for it.
+    pub gaps: Option<text::Gaps>,
 }
 
 #[derive(Default)]
@@ -220,6 +224,7 @@ impl<'a> Deck<'a> {
             letters: Default::default(),
             letter_pixels: std::cell::Cell::new(crate::MAX_LETTER_PIXELS),
             deadline: std::cell::Cell::new(Instant::now() + limits.max_time),
+            gaps: None,
         })
     }
 
@@ -1992,6 +1997,7 @@ impl<'d, 'a> Page<'d, 'a> {
         Board {
             canvas: &mut self.canvas,
             kept: keeps.then(Kept::default),
+            gaps: self.deck.gaps.as_ref(),
         }
     }
 
@@ -2410,6 +2416,7 @@ impl<'d, 'a> Page<'d, 'a> {
             upright: Upright::None,
             formula: None,
             picture: None,
+            gap: own.and_then(|o| o.attr(GAP)?.parse().ok()),
         }
     }
 
@@ -2662,6 +2669,7 @@ impl<'d, 'a> Page<'d, 'a> {
             upright: Upright::None,
             formula: None,
             picture: None,
+            gap: None,
         })
     }
 

@@ -54,7 +54,12 @@ pub struct Span {
     /// A picture instead of the text, as high as the letters are large: the
     /// mark of a list.
     pub picture: Option<Rc<Pixels>>,
+    /// The number of a piece whose place is asked for.
+    pub gap: Option<u32>,
 }
+
+/// The middles of marked pieces of text on their baselines, in pixels.
+pub type Gaps = std::cell::RefCell<std::collections::BTreeMap<u32, (f64, f64)>>;
 
 /// Fills other than a colour, lines of their own, and effects.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -248,6 +253,7 @@ pub struct Laid {
 pub struct Board<'a> {
     pub canvas: &'a mut Canvas,
     pub kept: Option<Kept>,
+    pub gaps: Option<&'a Gaps>,
 }
 
 /// Letters that are to be drawn, or bent first.
@@ -385,6 +391,7 @@ pub fn width_in(text: &str, family: &str, size: f64, bold: bool, italic: bool) -
         upright: Upright::None,
         formula: None,
         picture: None,
+        gap: None,
     };
     width_of(&span, text)
 }
@@ -912,7 +919,11 @@ pub fn draw_span(
     at: (f64, f64),
     extra: f64,
 ) -> bool {
-    let mut board = Board { canvas, kept: None };
+    let mut board = Board {
+        canvas,
+        kept: None,
+        gaps: None,
+    };
     board.span(m, span, text, at, extra)
 }
 
@@ -928,6 +939,10 @@ impl Board<'_> {
     ) -> bool {
         if let Some(kept) = &mut self.kept {
             kept.run += 1;
+        }
+        if let (Some(all), Some(number)) = (self.gaps, span.gap) {
+            let middle = m.apply(at.0 + width_of(span, text) / 2.0, at.1);
+            all.borrow_mut().entry(number).or_insert(middle);
         }
         self.stretch(m, span, text, at, extra)
     }
@@ -1341,6 +1356,7 @@ pub(crate) mod tests {
             upright: Upright::None,
             formula: None,
             picture: None,
+            gap: None,
         }
     }
 
@@ -1477,6 +1493,7 @@ pub(crate) mod tests {
             &mut Board {
                 canvas: &mut c,
                 kept: None,
+                gaps: None,
             },
             &Matrix::ONE,
             &p,

@@ -336,7 +336,7 @@ fn targets(shapes: &[Shape], next: &mut usize, out: &mut Vec<Target>) {
                     && !matches!(shape.kind, ShapeKind::Line { .. } | ShapeKind::Group(_)),
                 unseen: shape.unseen,
                 mark: shape.mark,
-                stiff: matches!(shape.kind, ShapeKind::Table(_) | ShapeKind::Chart(..)),
+                stiff: shape.is_stiff(),
             });
         }
         if let ShapeKind::Group(inner) = &shape.kind {
@@ -541,18 +541,28 @@ fn carry_about(shapes: &mut [Shape], swing: Swing) -> bool {
     let Swing { turn, flip, .. } = swing;
     let mut stiff = false;
     for shape in shapes {
-        if let ShapeKind::Group(inner) = &mut shape.kind {
+        let is_stiff = shape.is_stiff();
+        if let ShapeKind::Group(inner) = &mut shape.kind
+            && !is_stiff
+        {
             stiff |= carry_about(inner, swing);
             shape.frame = around(inner).unwrap_or(shape.frame);
             continue;
         }
-        let f = &mut shape.frame;
+        let f = shape.frame;
         let at = swing.at(Point::new(f.x + f.w / 2.0, f.y + f.h / 2.0));
-        (f.x, f.y) = (at.x - f.w / 2.0, at.y - f.h / 2.0);
-        if matches!(shape.kind, ShapeKind::Table(_) | ShapeKind::Chart(..)) {
+        let to = (at.x - f.w / 2.0, at.y - f.h / 2.0);
+        if is_stiff {
+            // A chart of the newer kinds is a group: its drawing goes along.
+            let way = crate::scale::Fit::new(f, (Some(to.0), Some(to.1)), (None, None));
+            if let ShapeKind::Group(inner) = &mut shape.kind {
+                way.apply(inner);
+            }
+            (shape.frame.x, shape.frame.y) = to;
             stiff = true;
             continue;
         }
+        (shape.frame.x, shape.frame.y) = to;
         // Seen in a mirror, a turn goes the other way round.
         if flip.0 != flip.1 {
             shape.rotate = -shape.rotate;

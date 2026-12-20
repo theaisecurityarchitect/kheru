@@ -9,13 +9,14 @@
 use crate::decode::Problem;
 use crate::model::{ChartEl, ChartKind};
 
+// Nouns such as "growth" say nothing: growth may slow, stop or be what the
+// chart shows.
 const UP: &[&str] = &[
     "grow",
     "grows",
     "grew",
     "grown",
     "growing",
-    "growth",
     "rise",
     "rises",
     "rose",
@@ -33,7 +34,6 @@ const UP: &[&str] = &[
     "wuchs",
     "wuchsen",
     "gewachsen",
-    "wachstum",
     "steigt",
     "steigen",
     "stieg",
@@ -46,8 +46,6 @@ const UP: &[&str] = &[
     "augmenté",
     "progresse",
     "progressent",
-    "hausse",
-    "croissance",
     "crece",
     "crecen",
     "creció",
@@ -92,7 +90,6 @@ const DOWN: &[&str] = &[
     "schrumpft",
     "schrumpfen",
     "abgenommen",
-    "rückgang",
     "baisse",
     "baissent",
     "baissé",
@@ -109,6 +106,128 @@ const DOWN: &[&str] = &[
     "disminuye",
     "disminuyen",
     "disminuyó",
+];
+/// Words of these that are nouns behind one of [`ARTICLES`], or at the start:
+/// "the rise of", "Fall brings".
+const EITHER: &[&str] = &[
+    "rise",
+    "fall",
+    "increase",
+    "decrease",
+    "decline",
+    "shrinking",
+    "rising",
+    "falling",
+    "growing",
+    "declining",
+    "increasing",
+    "decreasing",
+    "dropping",
+    "climbing",
+    "steigen",
+    "sinken",
+    "wachsen",
+    "schrumpfen",
+    "baisse",
+];
+const ARTICLES: &[&str] = &[
+    "the", "a", "an", "this", "that", "its", "our", "their", "any", "every", "each", "of", "in",
+    "from", "by", "for", "with", "to", "das", "ein", "im", "am", "beim", "vom", "zum", "la", "une",
+    "cette", "sa", "leur", "en", "de",
+];
+/// What a superlative is about if it is not the level that is shown.
+const CHANGES: &[&str] = &[
+    "drop",
+    "drops",
+    "jump",
+    "jumps",
+    "gain",
+    "gains",
+    "fall",
+    "falls",
+    "rise",
+    "rises",
+    "leap",
+    "step",
+    "loss",
+    "losses",
+    "change",
+    "changes",
+    "swing",
+    "increase",
+    "increases",
+    "decrease",
+    "decline",
+    "growth",
+    "slump",
+    "surge",
+    "difference",
+    "gap",
+    "sprung",
+    "rückgang",
+    "anstieg",
+    "zuwachs",
+    "zunahme",
+    "abnahme",
+    "einbruch",
+    "wachstum",
+    "verlust",
+    "verluste",
+    "veränderung",
+    "unterschied",
+    "abstand",
+    "hausse",
+    "baisse",
+    "chute",
+    "saut",
+    "croissance",
+    "écart",
+    "perte",
+    "subida",
+    "caída",
+    "salto",
+    "aumento",
+    "crecimiento",
+    "pérdida",
+    "diferencia",
+];
+/// A number with one of these near it is a bound, not a number of the chart.
+const BOUNDS: &[&str] = &[
+    "over",
+    "under",
+    "above",
+    "below",
+    "more",
+    "least",
+    "most",
+    "exceeds",
+    "exceed",
+    "exceeded",
+    "up",
+    "least",
+    "minimum",
+    "maximum",
+    "mehr",
+    "über",
+    "unter",
+    "mindestens",
+    "höchstens",
+    "maximal",
+    "minimal",
+    "übersteigt",
+    "überschreitet",
+    "unterschreitet",
+    "unterhalb",
+    "oberhalb",
+    "plus",
+    "sous",
+    "dessus",
+    "dessous",
+    "maximum",
+    "más",
+    "menos",
+    "bajo",
+    "encima",
 ];
 /// Words for more than a direction: how many times as much.
 const TIMES: &[(&str, f64)] = &[
@@ -171,6 +290,79 @@ const LEAST: &[&str] = &[
 /// What turns a sentence around, sets two things against each other, or
 /// looks ahead. Such a title is left alone.
 const DOUBT: &[&str] = &[
+    "slow",
+    "slows",
+    "slowed",
+    "slowing",
+    "slowdown",
+    "cool",
+    "cools",
+    "cooled",
+    "cooling",
+    "weaken",
+    "weakens",
+    "weakened",
+    "weakening",
+    "ease",
+    "eases",
+    "eased",
+    "easing",
+    "flatten",
+    "flattens",
+    "flattened",
+    "flattening",
+    "flat",
+    "fade",
+    "fades",
+    "faded",
+    "short",
+    "halt",
+    "halts",
+    "halted",
+    "pause",
+    "pauses",
+    "paused",
+    "end",
+    "ends",
+    "ended",
+    "peak",
+    "peaks",
+    "peaked",
+    "recover",
+    "recovers",
+    "recovered",
+    "before",
+    "verlangsamt",
+    "verlangsamen",
+    "langsam",
+    "gebremst",
+    "bremst",
+    "gestoppt",
+    "stoppt",
+    "stoppen",
+    "abgeschwächt",
+    "schwächt",
+    "schwächer",
+    "flacht",
+    "abgeflacht",
+    "gebrochen",
+    "vorbei",
+    "beendet",
+    "endet",
+    "ende",
+    "stagniert",
+    "erholt",
+    "erholen",
+    "vor",
+    "ralentit",
+    "ralentissent",
+    "freine",
+    "stoppé",
+    "stoppée",
+    "frena",
+    "frenan",
+    "desacelera",
+    "detiene",
     "not",
     "no",
     "never",
@@ -264,16 +456,13 @@ const ABOUT: &[&str] = &[
     "around",
     "almost",
     "nearly",
-    "over",
     "roughly",
     "some",
-    "under",
     "approximately",
     "rund",
     "etwa",
     "fast",
     "knapp",
-    "über",
     "ca",
     "circa",
     "gut",
@@ -283,10 +472,6 @@ const ABOUT: &[&str] = &[
     "près",
     "casi",
     "unos",
-    "más",
-    "more",
-    "mehr",
-    "plus",
 ];
 const MONTHS: &[&str] = &[
     "jan", "feb", "mar", "mär", "apr", "may", "mai", "jun", "jul", "aug", "sep", "oct", "okt",
@@ -330,6 +515,38 @@ fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Whether the title says that something moves this way: verbs only, as far
+/// as that can be told.
+fn moves(words: &[String], list: &[&str]) -> bool {
+    words.iter().enumerate().any(|(i, w)| {
+        let w = w.as_str();
+        let noun = || {
+            let before = i.checked_sub(1).map(|k| words[k].as_str());
+            before.is_none_or(|b| ARTICLES.contains(&b))
+                || words
+                    .get(i + 1)
+                    .is_some_and(|n| matches!(n.as_str(), "of" | "von"))
+        };
+        list.contains(&w) && !(EITHER.contains(&w) && noun())
+    })
+}
+
+/// Whether the title calls something the largest or the smallest.
+fn tops(words: &[String], list: &[&str]) -> bool {
+    words.iter().enumerate().any(|(i, w)| {
+        let before = i.checked_sub(1).map(|k| words[k].as_str());
+        let next = words.get(i + 1).map(String::as_str);
+        // "At least", and "leads to".
+        list.contains(&w.as_str())
+            && before != Some("at")
+            && !(matches!(w.as_str(), "leads" | "führt")
+                && matches!(
+                    next,
+                    Some("to" | "into" | "zu" | "dazu" | "zur" | "zum" | "ein")
+                ))
+    })
+}
+
 fn has(words: &[String], list: &[&str]) -> bool {
     words.iter().any(|w| list.contains(&w.as_str()))
 }
@@ -361,7 +578,7 @@ fn readings(text: &str) -> Vec<(f64, f64)> {
 }
 
 /// A percentage as written, what it may mean as value and leeway, and
-/// whether it is meant to the point.
+/// whether it is meant to the point. Bounds are left out.
 type Percentage = (String, Vec<(f64, f64)>, bool);
 
 /// The percentages of a title: as written, what they may mean, and whether
@@ -385,7 +602,11 @@ fn percentages(title: &str) -> Vec<Percentage> {
         };
         let read = readings(&digits);
         if digits.starts_with(|c: char| c.is_ascii_digit()) && !read.is_empty() {
-            let near = &list[at.saturating_sub(2)..at];
+            let near = &list[at.saturating_sub(3)..at];
+            let behind = list.get(i + 1).map(String::as_str);
+            if has(near, BOUNDS) || matches!(behind, Some("mark" | "marke" | "target" | "ziel")) {
+                continue;
+            }
             out.push((digits, read, has(near, ABOUT)));
         }
     }
@@ -417,9 +638,13 @@ fn given(rows: &[Row]) -> Vec<f64> {
     for r in rows.iter().chain([&total]) {
         let v: Vec<f64> = r.values.iter().flatten().copied().collect();
         for (i, a) in v.iter().enumerate() {
-            for b in &v[i + 1..] {
+            for (k, b) in v[i + 1..].iter().enumerate() {
                 change(&mut out, *a, *b);
                 change(&mut out, *b, *a);
+                // So much in each step, on average.
+                if k > 0 && *a > 0.0 && *b > 0.0 {
+                    out.push(((b / a).powf(1.0 / (k + 1) as f64) - 1.0) * 100.0);
+                }
             }
         }
     }
@@ -518,7 +743,11 @@ pub(crate) fn look(
     } else {
         about.clone()
     };
-    let (up, down) = (has(&list, UP), has(&list, DOWN));
+    let (up, down) = (moves(&list, UP), moves(&list, DOWN));
+    // Losses that grow go down.
+    let below = rows
+        .iter()
+        .any(|r| r.values.iter().flatten().any(|v| *v < 0.0));
     let doubt = has(&list, DOUBT) || title.contains('?');
     let place = categories.iter().any(|c| named(&list, c));
     let wrong = |message: String| {
@@ -528,7 +757,7 @@ pub(crate) fn look(
     };
 
     // Which way it goes.
-    if up != down && !doubt && !place && in_time(chart, categories) {
+    if up != down && !doubt && !below && !place && in_time(chart, categories) {
         let against = |r: &&Row| {
             r.ends().is_some_and(|(first, before, last)| {
                 if up {
@@ -553,8 +782,15 @@ pub(crate) fn look(
     // How many times as much.
     let times = list
         .iter()
-        .find_map(|w| TIMES.iter().find(|(t, _)| t == w).map(|(_, n)| *n));
-    if let Some(n) = times.filter(|_| !doubt && !place && in_time(chart, categories)) {
+        .enumerate()
+        .filter(|(i, _)| {
+            !matches!(
+                list.get(i + 1).map(String::as_str),
+                Some("digit" | "digits")
+            )
+        })
+        .find_map(|(_, w)| TIMES.iter().find(|(t, _)| t == w).map(|(_, n)| *n));
+    if let Some(n) = times.filter(|_| !doubt && !below && !place && in_time(chart, categories)) {
         // Generous, as nobody says "1.9 times".
         let near = |a: f64, b: f64| a != 0.0 && (b / a / n - 1.0).abs() <= 0.15;
         let sums: Vec<f64> = (0..columns).map(|c| sum_at(&rows, c)).collect();
@@ -577,7 +813,7 @@ pub(crate) fn look(
 
     // Percentages.
     let all = given(&rows);
-    for (text, read, rough) in percentages(title) {
+    for (text, read, rough) in percentages(title).into_iter().filter(|_| !doubt) {
         let fits = read.iter().any(|(n, exact)| {
             let room = if rough {
                 n.abs() * 0.1 + exact
@@ -594,8 +830,9 @@ pub(crate) fn look(
     }
 
     // What is the largest or the smallest.
-    let (most, least) = (has(&list, MOST), has(&list, LEAST));
-    if most != least && !doubt && !up && !down {
+    let (most, least) = (tops(&list, MOST), tops(&list, LEAST));
+    let moving = up || down || has(&list, CHANGES);
+    if most != least && !doubt && !moving {
         let better = |a: f64, b: f64| if most { a >= b } else { a <= b };
         let cats: Vec<usize> = (0..categories.len().min(columns))
             .filter(|c| named(&list, &categories[*c]))
@@ -690,6 +927,58 @@ mod tests {
         assert!(said("Costs fall", ChartKind::Line, Q, rows).is_some());
         assert_eq!(said("Sales fall", ChartKind::Line, Q, rows), None);
         assert_eq!(said("Everything falls", ChartKind::Line, Q, rows), None);
+    }
+
+    #[test]
+    fn what_is_in_doubt_counts_as_right() {
+        const Y: &[&str] = &["2021", "2022", "2023", "2024"];
+        const PLACES: &[&str] = &["North", "South", "West", "East"];
+        let rising: &[f64] = &[100.0, 130.0, 160.0, 190.0];
+        let falling: &[f64] = &[12.0, 10.0, 8.0, 5.0];
+        let sales: &[f64] = &[5.0, 9.0, 7.0, 6.0];
+        for (title, names, v) in [
+            ("Growth slows to 5 %", Y, falling),
+            ("Revenue growth is cooling", Y, falling),
+            ("Das Wachstum verlangsamt sich", Y, falling),
+            ("Losses grow every year", Y, &[-2.0, -4.0, -7.0, -9.0]),
+            ("Rückgang gestoppt", Y, &[100.0, 90.0, 85.0, 101.0]),
+            ("Sales fall short of plan", Y, rising),
+            ("Fall brings record sales", Y, rising),
+            ("The rise of mobile: desktop loses", Y, falling),
+            ("South sells at least 8 million", PLACES, sales),
+            (
+                "Every region sells at least 5 million, West included",
+                PLACES,
+                sales,
+            ),
+            ("2023 saw the biggest drop", Y, &[90.0, 95.0, 50.0, 48.0]),
+            (
+                "2023 brought the biggest jump",
+                Y,
+                &[10.0, 11.0, 18.0, 19.0],
+            ),
+            ("Our price cut leads to more orders in 2022", Y, rising),
+            ("Revenue grew by more than 10 % in 2024", Y, rising),
+            ("Umsatz wächst um mehr als 10 %", Y, rising),
+            ("Revenue grew by over 50 % since 2021", Y, rising),
+            ("Churn stays below 3 %", Y, &[2.1, 2.4, 2.2, 2.0]),
+            ("Revenue rises while 80 % of sales stay online", Y, rising),
+            ("Revenue grows 24 % a year", Y, rising),
+            ("Double digit growth since 2021", Y, rising),
+        ] {
+            let found = said(title, ChartKind::Column, names, &[("Row", v)]);
+            assert_eq!(found, None, "{title}");
+        }
+        // What is plain is still told.
+        for (title, v) in [
+            ("Sales fall every year", rising),
+            ("Sales grow every year", falling),
+            ("2021 was the biggest year", rising),
+            ("Sales grew by 12 % a year", rising),
+        ] {
+            let found = said(title, ChartKind::Column, Y, &[("Row", v)]);
+            assert!(found.is_some(), "{title}");
+        }
     }
 
     #[test]

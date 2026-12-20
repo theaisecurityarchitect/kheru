@@ -249,6 +249,19 @@ fn links_to_files_and_programs_are_taken_out_and_said() {
             );
         }
     }
+    // The page of a web player is no link, but comes from somebody else too.
+    let mut file = base();
+    patch(
+        &mut file,
+        MASTER,
+        r#"<p:cNvPr id="3" name="Content 3"/>"#,
+        r#"<p:cNvPr id="3" name="Content 3"><a:extLst><a:ext uri="{C809E66F-F1BF-436E-b5F7-EEA9579F0CBA}"><w:webVideoPr xmlns:w="http://schemas.microsoft.com/office/word/2012/wordprocessingDrawing" embeddedHtml="&lt;iframe src=&quot;https://evil.example/x&quot;&gt;"/></a:ext></a:extLst></p:cNvPr>"#,
+    );
+    for result in both(&file) {
+        let (after, warnings) = result.unwrap_or_else(|p| panic!("{p:?}"));
+        assert!(!text(&after, MASTER).contains("iframe"));
+        assert!(warnings[0].message.contains("web page"), "{warnings:?}");
+    }
     // A link to the web stays, and so does a button to the next slide.
     let mut file = base();
     let rel = file.relate_external(MASTER, HYPERLINK, "https://example.com/");

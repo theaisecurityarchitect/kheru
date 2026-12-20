@@ -52,6 +52,23 @@ pub(crate) struct Budget {
     spent: Option<&'static str>,
 }
 
+impl Budget {
+    pub(crate) fn new(bytes: usize) -> Self {
+        Self {
+            bytes,
+            matches: MAX_REPLACEMENTS,
+            nodes: MAX_ADDED_NODES,
+            scan: MAX_SCANNED,
+            spent: None,
+        }
+    }
+
+    /// Whether the work has to stop.
+    pub(crate) fn is_spent(&self) -> bool {
+        self.spent.is_some()
+    }
+}
+
 /// Something that stands behind a slide of the file, or at the start.
 enum Entry {
     /// A slide of the file, moved here.
@@ -195,7 +212,11 @@ pub(crate) fn names(root: &mut Element) -> Vec<String> {
 /// from left to right and never one inside another. Where two start at the
 /// same place, the one that comes first in `pairs` is taken. What was put
 /// in for one text is not searched again for another.
-fn matches(all: &str, pairs: &[(&str, &str)], budget: &mut Budget) -> Vec<(usize, usize, usize)> {
+pub(crate) fn matches(
+    all: &str,
+    pairs: &[(&str, &str)],
+    budget: &mut Budget,
+) -> Vec<(usize, usize, usize)> {
     let cost = (all.len() as u64).saturating_mul(pairs.len() as u64);
     if cost > budget.scan {
         budget.spent = Some("text to look through");
@@ -243,7 +264,11 @@ fn stretches(para: &Element) -> Vec<Vec<usize>> {
     let mut out: Vec<Vec<usize>> = Vec::new();
     for (i, node) in para.children.iter().enumerate() {
         match node {
-            Node::Element(e) if e.is(ns::A, "r") && e.child(ns::A, "t").is_some() => {
+            Node::Element(e)
+                if e.is(ns::A, "r")
+                    && e.child(ns::A, "t").is_some()
+                    && !crate::riders::is_gap(e) =>
+            {
                 stretch.push(i)
             }
             Node::Element(e) if e.is(ns::A, "pPr") || e.is(ns::A, "endParaRPr") => {}
@@ -647,7 +672,10 @@ fn set_text(
     let para_props = first.and_then(|p| p.child(ns::A, "pPr"));
     let run_props = first.and_then(|p| {
         p.elements()
-            .find(|e| e.is(ns::A, "r") || e.is(ns::A, "fld"))
+            .find(|e| {
+                // The gap for an icon has letters nobody sees.
+                (e.is(ns::A, "r") || e.is(ns::A, "fld")) && !crate::riders::is_gap(e)
+            })
             .and_then(|r| r.child(ns::A, "rPr"))
             .or_else(|| p.child(ns::A, "endParaRPr"))
     });
@@ -2855,13 +2883,7 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
 
     // One slide at a time is read, changed and put back, so that a file
     // with many large slides does not have to be held in memory at once.
-    let mut budget = Budget {
-        bytes: b.limits.max_input_bytes,
-        matches: MAX_REPLACEMENTS,
-        nodes: MAX_ADDED_NODES,
-        scan: MAX_SCANNED,
-        spent: None,
-    };
+    let mut budget = Budget::new(b.limits.max_input_bytes);
     let mut stored: BTreeMap<usize, String> = BTreeMap::new();
     let mut stored_clips: BTreeMap<usize, String> = BTreeMap::new();
     let mut finished = true;
@@ -2923,6 +2945,7 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
             }
         };
         let mut changed = false;
+        let mut riders = crate::riders::Riders::of(&mut file.package, part, &mut root);
         let bound = Bound::of(&root);
         // Placeholders are filled first and once, in the slide as the file
         // holds it: what the data or another change puts on the slide is
@@ -3225,7 +3248,8 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
                             b, package, part, &mut root, who, data, tree, at, kept,
                         )
                     } else {
-                        crate::redraw::set_diagram(b, package, part, &mut root, who, data, at)
+                        let kept = (data, &mut budget);
+                        crate::redraw::set_diagram(b, package, part, &mut root, who, kept, at)
                     };
                 }
             }
@@ -3249,6 +3273,9 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
         }
         if !changed {
             continue;
+        }
+        if let Some(riders) = riders.take() {
+            riders.follow(b, &mut file.package, part, &mut root, &first);
         }
         // The slide goes back into the file, if it still is sound XML.
         let xml = root.to_document();

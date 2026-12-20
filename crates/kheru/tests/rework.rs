@@ -1215,3 +1215,64 @@ fn a_box_that_an_effect_moves_is_not_taken_away() {
         "{said:?}"
     );
 }
+
+#[test]
+fn exchanging_in_a_source_has_an_end() {
+    let file = render(
+        br#"{"kheru": 1, "slides": [{"title": "T", "content": {"type": "diagram", "name": "D", "source": "flowchart LR\n A-->B"}}]}"#,
+        &Assets::new(),
+        &Limits::default(),
+    )
+    .unwrap()
+    .pptx;
+    // A gigabyte, and a source that is too long without any exchange; both
+    // also as JSON.
+    let long = |n: usize| "a".repeat(n);
+    for (source, new) in [
+        (long(5_000), "b".repeat(200_000)),
+        (
+            format!(r#"{{"x": ["{}"]}}"#, long(5_000)),
+            "b".repeat(200_000),
+        ),
+        (long((1 << 20) + 1), "b".to_owned()),
+    ] {
+        let started = std::time::Instant::now();
+        let change =
+            json!([{"slide": 1, "diagrams": {"D": {"source": source, "replace": {"a": new}}}}]);
+        let problems = run(file.clone(), &doc(change)).unwrap_err();
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.message.contains("limited to 1048576")),
+            "{problems:?}"
+        );
+        assert!(started.elapsed().as_secs() < 5);
+    }
+}
+
+#[test]
+fn a_diagram_in_place_of_a_shape_keeps_only_effects_on_the_whole() {
+    let file = |animate: Value| {
+        render(
+            json!({"kheru": 1, "slides": [{"layout": "title_only", "title": "T", "elements": [
+                {"type": "text", "name": "L", "x": 60, "y": 130, "width": 400, "height": 200,
+                 "fill": "#EEEEEE", "content": [{"type": "list", "items": ["One", "Two"]}], "animate": animate}]}]})
+            .to_string()
+            .as_bytes(),
+            &Assets::new(),
+            &Limits::default(),
+        )
+        .unwrap_or_else(|f| panic!("{f}"))
+        .pptx
+    };
+    let change = doc(json!([{"slide": 1, "diagrams": {"L": "flowchart LR\n A-->B"}}]));
+    // Paragraph by paragraph: there are none any more.
+    let problems = run(file(json!({"effect": "fade", "by": "paragraph"})), &change).unwrap_err();
+    assert!(problems[0].message.contains("single parts"), "{problems:?}");
+    assert!(problems[0].hint.is_some());
+    // As a whole it goes on, without a word about its text.
+    let (pkg, _) = run(file(json!("fade")), &change).unwrap();
+    let xml = text(&pkg, "/ppt/slides/slide1.xml");
+    assert!(xml.contains("<p:spTgt"), "{xml}");
+    assert!(!xml.contains("bldP"), "{xml}");
+}

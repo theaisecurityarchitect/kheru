@@ -14,6 +14,7 @@ use kheru_ooxml::xml::{Element, Node, XmlWriter};
 use serde_json::{Value, json};
 
 use crate::diagram::DiagramSource;
+use crate::edit::Budget;
 use crate::layout::Builder;
 use crate::model::{BoxNode, DiagramData, DiagramEl};
 use crate::scene::{Rect, Shape, ShapeKind};
@@ -248,13 +249,29 @@ fn ids(e: &Element) -> BTreeSet<String> {
 }
 
 /// Takes lines off shapes that are gone.
-fn let_go(e: &mut Element, gone: &BTreeSet<String>, depth: usize) {
+pub(crate) fn let_go(e: &mut Element, gone: &BTreeSet<String>, depth: usize) {
     e.children.retain(|n| {
         !matches!(n, Node::Element(c) if matches!(c.local(), "stCxn" | "endCxn")
             && c.attr("id").is_some_and(|id| gone.contains(id)))
     });
     if depth < DEPTH {
         e.elements_mut().for_each(|c| let_go(c, gone, depth + 1));
+    }
+}
+
+/// Takes away what is said about building up a shape.
+pub(crate) fn unbuild(e: &mut Element, id: &str, depth: usize) {
+    if e.is(ns::P, "timing") {
+        if let Some(list) = e.child_mut(ns::P, "bldLst") {
+            list.children
+                .retain(|n| !matches!(n, Node::Element(c) if c.attr("spid") == Some(id)));
+            if list.elements().next().is_none() {
+                e.children
+                    .retain(|n| !matches!(n, Node::Element(c) if c.is(ns::P, "bldLst")));
+            }
+        }
+    } else if depth < 3 {
+        e.elements_mut().for_each(|c| unbuild(c, id, depth + 1));
     }
 }
 
@@ -297,52 +314,108 @@ fn words_in(group: &Element) -> Vec<String> {
     out
 }
 
-/// Exchanges texts side by side, the longest first where two start at the
-/// same place. Counts how often each was found.
-fn exchanged(text: &str, pairs: &[(&str, &str)], found: &mut [usize]) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(c) = rest.chars().next() {
-        let best = pairs
-            .iter()
-            .enumerate()
-            .filter(|(_, (old, _))| !old.is_empty() && rest.starts_with(old))
-            .max_by_key(|(_, (old, _))| old.len());
-        if let Some((i, (old, new))) = best {
-            found[i] += 1;
-            out.push_str(new);
-            rest = &rest[old.len()..];
-        } else {
-            out.push(c);
-            rest = &rest[c.len_utf8()..];
-        }
-    }
-    out
+/// The most bytes the source of a diagram may have.
+pub(crate) const MAX_SOURCE: usize = 1 << 20;
+
+/// Texts of a source that are exchanged, side by side: the longest first
+/// where two start at the same place.
+struct Exchange<'a> {
+    /// What is looked for, what comes there, and which of the request it is.
+    pairs: Vec<(&'a str, &'a str)>,
+    numbers: Vec<usize>,
+    /// How many bytes the source may still grow by.
+    room: usize,
+    budget: &'a mut Budget,
 }
 
-/// The same in the texts of a source that is written as JSON.
-fn exchanged_in(value: &mut Value, pairs: &[(&str, &str)], found: &mut [usize]) {
-    match value {
-        Value::String(s) => *s = exchanged(s, pairs, found),
-        Value::Array(a) => a.iter_mut().for_each(|v| exchanged_in(v, pairs, found)),
-        Value::Object(o) => o.values_mut().for_each(|v| exchanged_in(v, pairs, found)),
-        _ => {}
+/// The source would be longer than one may be, or the work is up.
+struct TooLong;
+
+impl<'a> Exchange<'a> {
+    fn new(replace: &'a BTreeMap<String, String>, len: usize, budget: &'a mut Budget) -> Self {
+        let mut all: Vec<(usize, (&str, &str))> = replace
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .enumerate()
+            .collect();
+        all.sort_by_key(|(_, (old, _))| std::cmp::Reverse(old.len()));
+        let (numbers, pairs) = all.into_iter().unzip();
+        Self {
+            pairs,
+            numbers,
+            room: MAX_SOURCE.saturating_sub(len),
+            budget,
+        }
+    }
+
+    /// Counts how often each text was found.
+    fn text(&mut self, text: &str, found: &mut [usize]) -> Result<String, TooLong> {
+        let places = crate::edit::matches(text, &self.pairs, self.budget);
+        if self.budget.is_spent() {
+            return Err(TooLong);
+        }
+        // Looked at before anything is put together.
+        let mut len = text.len();
+        for (start, end, i) in &places {
+            len = len - (end - start) + self.pairs[*i].1.len();
+            if len > text.len() + self.room {
+                return Err(TooLong);
+            }
+        }
+        self.room = text.len() + self.room - len;
+        let mut out = String::with_capacity(len);
+        let mut at = 0;
+        for (start, end, i) in places {
+            found[self.numbers[i]] += 1;
+            out.push_str(&text[at..start]);
+            out.push_str(self.pairs[i].1);
+            at = end;
+        }
+        out.push_str(&text[at..]);
+        Ok(out)
+    }
+
+    /// The same in the texts of a source that is written as JSON.
+    fn value(&mut self, value: &mut Value, found: &mut [usize]) -> Result<(), TooLong> {
+        match value {
+            Value::String(s) => *s = self.text(s, found)?,
+            Value::Array(a) => {
+                for v in a {
+                    self.value(v, found)?;
+                }
+            }
+            Value::Object(o) => {
+                for v in o.values_mut() {
+                    self.value(v, found)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
     }
 }
 
 /// The source with the texts exchanged.
-fn rewritten(source: &str, replace: &BTreeMap<String, String>, found: &mut [usize]) -> String {
-    let pairs: Vec<(&str, &str)> = replace
-        .iter()
-        .map(|(a, b)| (a.as_str(), b.as_str()))
-        .collect();
+fn rewritten(
+    source: &str,
+    replace: &BTreeMap<String, String>,
+    found: &mut [usize],
+    budget: &mut Budget,
+) -> Result<String, TooLong> {
+    if source.len() > MAX_SOURCE {
+        return Err(TooLong);
+    }
+    if replace.is_empty() {
+        return Ok(source.to_owned());
+    }
+    let mut exchange = Exchange::new(replace, source.len(), budget);
     if source.trim_start().starts_with('{')
         && let Ok(mut value) = serde_json::from_str::<Value>(source)
     {
-        exchanged_in(&mut value, &pairs, found);
-        return value.to_string();
+        exchange.value(&mut value, found)?;
+        return Ok(value.to_string());
     }
-    exchanged(source, &pairs, found)
+    exchange.text(source, found)
 }
 
 /// Draws the diagrams of a name anew. Says whether the slide has changed.
@@ -352,7 +425,7 @@ pub(crate) fn set_diagram(
     slide: &str,
     root: &mut Element,
     (name, n): (&str, usize),
-    data: &DiagramData,
+    (data, budget): (&DiagramData, &mut Budget),
     path: &str,
 ) -> bool {
     if data.source.is_none() && data.replace.is_empty() && data.alt.is_none() {
@@ -395,7 +468,8 @@ pub(crate) fn set_diagram(
         if b.spent() {
             return changed;
         }
-        match redrawn(b, package, slide, root, place, name, data, &mut found, path) {
+        let kept = (&mut found[..], &mut *budget);
+        match redrawn(b, package, slide, root, place, name, data, kept, path) {
             Ok(()) => changed = true,
             Err(message) => {
                 // What is wrong with the notation is told already.
@@ -477,7 +551,7 @@ fn redrawn(
     place: &Place,
     name: &str,
     data: &DiagramData,
-    found: &mut [usize],
+    (found, budget): (&mut [usize], &mut Budget),
     path: &str,
 ) -> Result<(), Wrong> {
     let origin = place
@@ -498,7 +572,17 @@ fn redrawn(
             ));
         }
     };
-    let source = rewritten(&source, &data.replace, found);
+    let source = rewritten(&source, &data.replace, found, budget).map_err(|TooLong| {
+        Wrong(
+            if budget.is_spent() {
+                // Told for the whole request.
+                String::new()
+            } else {
+                format!("the source of a diagram is limited to {MAX_SOURCE} bytes")
+            },
+            None,
+        )
+    })?;
     let room = origin
         .as_ref()
         .map_or(place.frame, |o| o.room_at(place.frame));
@@ -622,16 +706,26 @@ fn redrawn(
     root.walk(&mut |e| {
         held |= matches!(e.local(), "spTgt" | "bldP" | "bldGraphic" | "bldDgm")
             && e.attr("spid").is_some_and(|id| gone.contains(id));
+        // Paragraphs, letters and the bars of a chart are no more, either.
+        held |= e.is(ns::P, "spTgt")
+            && e.attr("spid") == Some(&place.id)
+            && e.elements()
+                .any(|c| matches!(c.local(), "txEl" | "graphicEl" | "subSp" | "oleChartEl"));
     });
     if held {
         return Err(Wrong(
-            "effects of the slide move single parts of the diagram, which are drawn anew".into(),
+            "effects of the slide move single parts of the shape, which is drawn anew".into(),
             Some(
                 "take the effects off with \"still\" in a change before, and give new ones with \"animate\"",
             ),
         ));
     }
     let_go(root, &gone, 0);
+    if !place.group {
+        // Effects on the whole stay. How a text or chart is built up is
+        // nothing a group of shapes can have.
+        unbuild(root, &place.id, 0);
+    }
     // What only the old one needed goes with it.
     let mut rels = Vec::new();
     crate::edit::rels_of(&old, &mut rels, 0);
@@ -769,9 +863,12 @@ mod tests {
 
     #[test]
     fn texts_are_exchanged_side_by_side() {
-        let pairs = [("A", "B"), ("B", "A"), ("AB", "x")];
+        let replace = [("A", "B"), ("B", "A"), ("AB", "x")]
+            .map(|(a, b)| (a.to_owned(), b.to_owned()))
+            .into();
         let mut found = [0; 3];
-        assert_eq!(exchanged("A B AB ä", &pairs, &mut found), "B A x ä");
+        let out = rewritten("A B AB ä", &replace, &mut found, &mut Budget::new(1 << 20));
+        assert_eq!(out.ok().as_deref(), Some("B A x ä"));
         assert_eq!(found, [1, 1, 1]);
     }
 
@@ -779,7 +876,14 @@ mod tests {
     fn a_source_in_json_stays_json() {
         let replace = BTreeMap::from([("Pack".to_owned(), "\"Ship\"\n".to_owned())]);
         let mut found = [0];
-        let out = rewritten(r#"{"a": [{"Pack": "Pack it"}]}"#, &replace, &mut found);
+        let out = rewritten(
+            r#"{"a": [{"Pack": "Pack it"}]}"#,
+            &replace,
+            &mut found,
+            &mut Budget::new(1 << 20),
+        )
+        .ok()
+        .unwrap();
         let v: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(v, json!({"a": [{"Pack": "\"Ship\"\n it"}]}));
     }

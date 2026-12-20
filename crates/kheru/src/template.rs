@@ -787,7 +787,7 @@ fn loads_from_outside<'e>(
 }
 
 /// Takes out the links that lead to an address that is not allowed or that
-/// start something. Returns how many.
+/// start something, and web pages that lie in the file. Returns how many.
 fn strip_unsafe_links(
     el: &mut Element,
     bad: &std::collections::HashSet<&str>,
@@ -800,6 +800,12 @@ fn strip_unsafe_links(
             let starts = !safe_action(c.attr("action").unwrap_or(""));
             count += usize::from(leads_out || starts);
             !(leads_out || starts)
+        }
+        // The page of a player, as Word keeps it with the picture of a
+        // film: HTML that somebody else wrote.
+        Node::Element(c) if c.local() == "webVideoPr" => {
+            count += 1;
+            false
         }
         _ => true,
     });
@@ -1780,7 +1786,7 @@ pub fn read(
     if links_out > 0 {
         warnings.push(
             problem(format!(
-                "{links_out} link(s) of the template were taken out: they led to a file or started a program"
+                "{links_out} link(s) of the template were taken out: they led to a file, started a program or held a web page"
             ))
             .hint("links to https, http, mailto and tel addresses and to slides stay"),
         );

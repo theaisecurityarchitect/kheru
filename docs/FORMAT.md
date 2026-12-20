@@ -462,8 +462,10 @@ cells. An icon alone in a cell, such as a tick, is a line of its own. In the
 `content` of a slide, where an icon may be an element as well, it belongs to
 the line if the text beside it goes on with a space. PowerPoint has no
 drawings that stand in a line, so the line keeps a gap and the icon is laid
-over it. It moves and comes with its text in effects, but not when the text
-is rewritten in PowerPoint: put it where it belongs then, or change the JSON.
+over it. It moves and comes with its text in effects, and goes along when
+Kheru [changes the text](#changing-a-file) of the file, or goes away
+with the text it stood in. It does not when the text is rewritten in
+PowerPoint: put it where it belongs then, or change the JSON.
 For Arial the place is exact. How wide other fonts run is partly estimated;
 where that may show, Kheru says so. In speaker notes and in new text for a
 shape of an existing file an icon is left out, with a warning.

@@ -189,3 +189,119 @@ fn what_cannot_be_is_said() {
     assert_eq!(out.warnings.len(), 1, "{:?}", out.warnings);
     assert!(out.warnings[0].path.starts_with("/slides/0/notes"));
 }
+
+#[test]
+fn icons_go_along_when_the_text_of_a_file_changes() {
+    let star = star();
+    let doc = json!({"kheru": 1, "slides": [{"layout": "title_only", "title": [star, " Title"], "elements": [
+        {"type": "text", "name": "t", "x": 60, "y": 130, "width": 400, "height": 80, "size": 20, "font": "Arial",
+         "content": ["Costs ", star, " fell ", star], "animate": "fade"},
+        {"type": "text", "name": "turned", "x": 560, "y": 130, "width": 300, "height": 80, "size": 20,
+         "font": "Arial", "rotate": 90, "content": ["Up ", star]},
+        {"type": "table", "name": "Tab", "x": 60, "y": 250, "width": 600,
+         "header": [["A", "B"]], "rows": [["a", ["x ", star]], ["b", "y"]]}]}]});
+    let file = render(
+        doc.to_string().as_bytes(),
+        &Assets::new(),
+        &Limits::default(),
+    )
+    .unwrap_or_else(|f| panic!("{f}"))
+    .pptx;
+    let change = |change: Value| {
+        let mut assets = Assets::new();
+        assets.insert("f.pptx".into(), file.clone());
+        let doc = json!({"kheru": 1, "edit": "f.pptx", "changes": [change]});
+        let out = render(doc.to_string().as_bytes(), &assets, &Limits::default())
+            .unwrap_or_else(|f| panic!("{f}"));
+        let xml = text(&sound(&out.pptx), "/ppt/slides/slide1.xml");
+        assert!(!xml.contains("kheruGap"));
+        (xml, out.warnings)
+    };
+    let was = places(&text(&sound(&file), "/ppt/slides/slide1.xml"));
+    assert_eq!(was.len(), 5);
+
+    // Letters of Arial: "ww" is 1.444 of the size wide. Only what stands
+    // behind it on the line moves; turned text runs down.
+    let (xml, warnings) = change(json!({"slide": 1, "replace": {"fell": "wwfell", "Up": "wwUp"}}));
+    assert_eq!(warnings, Vec::new());
+    let now = places(&xml);
+    let ways: Vec<(f64, f64)> = was
+        .iter()
+        .zip(&now)
+        .map(|(a, b)| (b.0 - a.0, b.1 - a.1))
+        .collect();
+    let wide = 20.0 * 1.444;
+    for (way, meant) in
+        ways.iter()
+            .zip([(0.0, 0.0), (0.0, 0.0), (wide, 0.0), (0.0, wide), (0.0, 0.0)])
+    {
+        assert!(near(way.0, meant.0) && near(way.1, meant.1), "{ways:?}");
+    }
+
+    // A higher row pushes the line in the middle of it down.
+    let (xml, _) =
+        change(json!({"slide": 1, "tables": {"Tab": {"rows": [["a\nb\nc", null], ["b", "y"]]}}}));
+    let now = places(&xml);
+    assert!(
+        now[4].1 > was[4].1 + 5.0 && near(now[4].0, was[4].0),
+        "{now:?}"
+    );
+
+    // New words have no icons, and nothing moves what is gone. The words are
+    // seen also where an icon stood first.
+    let (xml, warnings) = change(json!({"slide": 1, "title": "New", "texts": {"t": "Words"}}));
+    assert!(warnings[0].message.contains("gone with it"), "{warnings:?}");
+    assert_eq!(places(&xml).len(), 2);
+    let title = &xml[..xml.find(">New<").unwrap()];
+    let run = &title[title.rfind("<a:r>").unwrap()..];
+    assert!(!run.contains("noFill") && !run.contains("spc="), "{run}");
+    assert!(xml.contains("<p:spTgt"), "{xml}");
+
+    // The dot in the gap is nothing anybody wrote.
+    let (_, warnings) = change(json!({"slide": 1, "replace": {"·": "!"}}));
+    assert!(
+        warnings.iter().any(|w| w.message.contains("not")),
+        "{warnings:?}"
+    );
+}
+
+#[test]
+fn icons_in_a_turned_and_scaled_group_go_along() {
+    let doc = json!({"kheru": 1, "slides": [{"layout": "blank", "title": "T", "elements": [
+        {"type": "text", "name": "t", "x": 100, "y": 100, "width": 400, "height": 80, "size": 20, "font": "Arial",
+         "content": ["a ", star()]}]}]});
+    let out = render(
+        doc.to_string().as_bytes(),
+        &Assets::new(),
+        &Limits::default(),
+    )
+    .unwrap();
+    let mut pkg = sound(&out.pptx);
+    // As somebody may have put it into a group in PowerPoint: half as large,
+    // and turned to the right.
+    let name = "/ppt/slides/slide1.xml";
+    let xml = text(&pkg, name);
+    let from = xml.find("</p:grpSpPr>").unwrap() + "</p:grpSpPr>".len();
+    let to = xml.find("</p:spTree>").unwrap();
+    let new = format!(
+        "{}<p:grpSp><p:nvGrpSpPr><p:cNvPr id=\"90\" name=\"G\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr>\
+         <a:xfrm rot=\"5400000\"><a:off x=\"2540000\" y=\"2540000\"/><a:ext cx=\"2540000\" cy=\"508000\"/>\
+         <a:chOff x=\"1270000\" y=\"1270000\"/><a:chExt cx=\"5080000\" cy=\"1016000\"/></a:xfrm></p:grpSpPr>{}</p:grpSp>{}",
+        &xml[..from],
+        &xml[from..to],
+        &xml[to..]
+    );
+    pkg.get_mut(name).unwrap().data = new.clone().into_bytes();
+    let mut assets = Assets::new();
+    assets.insert("f.pptx".into(), pkg.write().unwrap());
+    let doc =
+        json!({"kheru": 1, "edit": "f.pptx", "changes": [{"slide": 1, "replace": {"a": "aww"}}]});
+    let out = render(doc.to_string().as_bytes(), &assets, &Limits::default()).unwrap();
+    let (was, now) = (places(&new), places(&text(&sound(&out.pptx), name)));
+    // The text itself is not scaled, so within the group it is twice as far.
+    let far = 2.0 * 20.0 * 1.444;
+    assert!(
+        near(now[0].0 - was[0].0, far) && near(now[0].1, was[0].1),
+        "{was:?} {now:?}"
+    );
+}

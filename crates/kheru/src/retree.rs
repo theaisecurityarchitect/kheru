@@ -28,6 +28,23 @@ pub struct Old {
     pub ink: Option<Color>,
     /// Whether each part has a colour of its own.
     each: bool,
+    /// The format of the numbers in the data, and that of the labels.
+    format: Option<String>,
+    labels: Option<String>,
+}
+
+/// A format of numbers that says something.
+fn usable(format: Option<&str>) -> Option<String> {
+    let f = format.filter(|f| !f.is_empty() && *f != "General" && f.len() <= 200)?;
+    (!f.contains(char::is_control)).then(|| f.to_owned())
+}
+
+/// The format of the numbers of a set of data.
+fn format_of(data: &Element) -> Option<String> {
+    usable(
+        data.path(NS_CX, &["numDim", "lvl"])
+            .and_then(|l| l.attr("formatCode")),
+    )
 }
 
 fn cx<'a>(e: &'a Element, name: &str) -> Option<&'a Element> {
@@ -150,6 +167,11 @@ pub fn read(root: &Element, most: usize) -> Option<Old> {
         colors,
         separator,
         ink,
+        format: root.path(NS_CX, &["chartData", "data"]).and_then(format_of),
+        labels: one
+            .path(NS_CX, &["dataLabels", "numFmt"])
+            .filter(|f| !matches!(f.attr("sourceLinked"), Some("1" | "true")))
+            .and_then(|f| usable(f.attr("formatCode"))),
     })
 }
 
@@ -165,7 +187,10 @@ impl Old {
             title: title.map(str::to_owned).or_else(|| self.title.clone()),
             tree: tree.to_vec(),
             labels: Labels(
-                values.then(LabelSpec::default),
+                values.then(|| LabelSpec {
+                    format: self.labels.clone().or_else(|| self.format.clone()),
+                    ..LabelSpec::default()
+                }),
                 // Nothing is shown.
                 !names && !values,
             ),
@@ -228,6 +253,14 @@ pub fn put(root: &mut Element, old: &Old, new: &Element, rel: &str) -> Result<()
         for a in book.attrs.iter_mut().filter(|a| a.name == "r:id") {
             rel.clone_into(&mut a.value);
         }
+    }
+    if let Some(format) = &old.format
+        && let Some(level) = data
+            .child_mut(NS_CX, "data")
+            .and_then(|d| d.child_mut(NS_CX, "numDim"))
+            .and_then(|d| d.child_mut(NS_CX, "lvl"))
+    {
+        level.set_attr("formatCode", format.clone());
     }
     let made = series(new).ok_or_else(fail)?;
     let place = root
@@ -294,6 +327,8 @@ pub struct Rows {
     /// The series that are seen: each with its name, its values and the
     /// number of its data.
     series: Vec<(String, Vec<Option<f64>>, String)>,
+    /// The format of the numbers of each.
+    formats: Vec<Option<String>>,
     /// The rows of a waterfall that are totals.
     totals: Vec<usize>,
     color: Option<Color>,
@@ -347,7 +382,7 @@ pub fn rows(root: &Element, most: usize) -> Result<Rows, Wrong> {
             .find(|d| d.attr("id") == Some(id))
     };
     let mut categories = Vec::new();
-    let mut series = Vec::new();
+    let (mut series, mut formats) = (Vec::new(), Vec::new());
     for one in seen.iter().filter(|s| cx(s, "dataId").is_some()) {
         let id = cx(one, "dataId").and_then(|d| d.attr("val")).unwrap_or("0");
         let Some(held) = data(id) else {
@@ -375,6 +410,7 @@ pub fn rows(root: &Element, most: usize) -> Result<Rows, Wrong> {
         let name = one.path(NS_CX, &["tx", "txData", "v"]);
         let name = name.map(Element::text).unwrap_or_default();
         series.push((name, values, id.to_owned()));
+        formats.push(format_of(held));
     }
     let totals = layout("subtotals")
         .into_iter()
@@ -389,6 +425,7 @@ pub fn rows(root: &Element, most: usize) -> Result<Rows, Wrong> {
         kind,
         categories,
         series,
+        formats,
         totals,
         color,
     })
@@ -527,9 +564,10 @@ impl Rows {
             let column = column_name(at + shift);
             w.start("cx:numDim").attr("type", "val");
             w.text_elem("cx:f", &format!("Sheet1!${column}$2:${column}${}", n + 1));
-            w.start("cx:lvl")
-                .attr("ptCount", n)
-                .attr("formatCode", "General");
+            w.start("cx:lvl").attr("ptCount", n).attr(
+                "formatCode",
+                self.formats[at].as_deref().unwrap_or("General"),
+            );
             for (i, value) in values.iter().enumerate() {
                 if let Some(v) = value.filter(|v| v.is_finite()) {
                     w.start("cx:pt").attr("idx", i).text(&number(v)).end();
@@ -574,8 +612,11 @@ impl Rows {
             }
             forget(one, n, 0);
         }
+        let mut formats = vec![String::new(); shift];
+        formats.extend(self.formats.iter().map(|f| f.clone().unwrap_or_default()));
         write_book(&Book {
             rows: book,
+            formats,
             ..Book::default()
         })
         .map_err(|e| e.to_string())
@@ -599,6 +640,15 @@ impl Rows {
         let Some((name, values, _)) = self.series.first() else {
             return e;
         };
+        if let Some(format) = &self.formats[0]
+            && matches!(self.kind, ChartKind::Waterfall | ChartKind::Funnel)
+        {
+            let spec = LabelSpec {
+                format: Some(format.clone()),
+                ..LabelSpec::default()
+            };
+            e.labels = Labels(Some(spec), false);
+        }
         match self.kind {
             ChartKind::Waterfall => {
                 let name = |i: &usize| self.categories.get(*i).cloned();

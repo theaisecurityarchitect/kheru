@@ -45,6 +45,7 @@ mod redraw;
 mod refs;
 mod retree;
 mod rework;
+mod riders;
 mod scale;
 pub mod scene;
 mod sites;

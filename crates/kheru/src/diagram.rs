@@ -1616,7 +1616,7 @@ impl Builder<'_> {
         }
         let named = named_colors(&e.source.0);
         let mut limits = iteru::Limits {
-            max_input_bytes: self.limits.max_input_bytes.min(1 << 20),
+            max_input_bytes: self.limits.max_input_bytes.min(crate::redraw::MAX_SOURCE),
             // A node alone takes two things of a scene, and a slide holds
             // only so many shapes.
             max_scene_items: self.limits.max_shapes_per_slide.saturating_mul(4),

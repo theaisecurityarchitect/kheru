@@ -438,7 +438,7 @@ impl Builder<'_> {
             let Some(mut shape) = self.icon(icon.icon, square, color, None, &icon.path) else {
                 continue;
             };
-            shape.name = "Icon in text".to_owned();
+            shape.name = crate::riders::NAME.to_owned();
             shape.rides = Some(spot.para as u32);
             if let Some(alt) = self
                 .described(icon.alt.as_deref(), &icon.path)

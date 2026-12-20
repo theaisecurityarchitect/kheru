@@ -590,6 +590,13 @@ fn a_film_on_the_web_is_only_named() {
     );
     assert!(!xml.contains("p14:media"));
     assert_eq!(warnings.len(), 1, "{warnings:?}");
+    // It ends after it begins.
+    for (from, to) in [(10.0, 5.0), (5.0, 5.0), (5.0, 5.3), (0.0, 0.0)] {
+        let found = refused(&format!(
+            r#"{{"type": "video", "web": "https://youtu.be/aqz-KE-bpKQ", "from": {from}, "to": {to}, "alt": "A film"}}"#
+        ));
+        assert!(found[0].path.ends_with("/to"), "{found:?}");
+    }
 }
 
 #[test]
