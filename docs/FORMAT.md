@@ -1719,8 +1719,10 @@ it. Kheru writes what such a program needs, and says what is missing.
   cell. Of a chart the axes, the legend and the title are checked; labels on
   bars and slices get a colour that fits.
 
-Checked in the written file and after PowerPoint saved it again. It has not
-been listened to with a screen reader.
+Checked in the written file and after PowerPoint saved it again, and with
+VoiceOver on a slide open for editing in PowerPoint for Mac: title, picture,
+decoration, table, chart and text come in the order of the JSON, with their
+descriptions, and the columns of the table are named by its header.
 
 ## Problems
 

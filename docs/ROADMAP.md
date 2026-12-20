@@ -58,7 +58,7 @@ brackets say how far an open item is.
 - [x] Transitions; animations: appear, emphasis, leave, paths, order and timing
       (17 transitions with side, length and moving on by itself, also one for the whole presentation; 71 effects on any element, group, line, table or chart: start by click, with or after, delay, length, repeat, back and forth, order; text paragraph by paragraph, cards, figures and steps one after the other; charts by series, by category or point by point; text by word or letter; what is over hidden or dimmed; effects started by a click on an element; `build` for a whole slide. How each one is written was read from files PowerPoint wrote, not assumed. Checked with `examples/motion.json` and `tools/effects.sh`: PowerPoint names every transition and effect as meant and writes the timelines back unchanged. The 48 newer effects, the steps of charts, words and letters and what comes afterwards were also looked at in a film PowerPoint made of them, `tools/movie.sh`. Not tried by hand: the click on an element while presenting; PowerPoint keeps it as written and leaves the element hidden until then.)
 - [x] Links between slides, comments, hidden slides, slide sizes
-      (links, hidden slides; the sizes 16:9, 4:3, 16:10, A4, letter and free ones, tested and looked at in PowerPoint, with layouts made for landscape. Comments with authors, dates and answers, also added to a file: PowerPoint for Mac reads them and writes them back whole. Not looked at on screen: where the mark of a comment sits. Comments in the form PowerPoint writes since 2021 are added where a file has such, and where one is marked as settled; PowerPoint for Mac wrote them back whole)
+      (links, hidden slides; the sizes 16:9, 4:3, 16:10, A4, letter and free ones, tested and looked at in PowerPoint, with layouts made for landscape. Comments with authors, dates and answers, also added to a file: PowerPoint for Mac reads them and writes them back whole. Comments in the form PowerPoint writes since 2021 are added where a file has such, and where one is marked as settled; PowerPoint for Mac wrote them back whole)
 
 ## 5. Templates and existing files
 - [x] Start from a given PPTX or POTX and use its layouts, colours and fonts
@@ -72,7 +72,7 @@ brackets say how far an open item is.
 
 ## 6. Quality
 - [x] Accessibility: titles, reading order, alternative text, language
-      (a title on every slide, unseen where the layout shows none; warnings for a missing title, picture description or table header; text-less shapes marked as decoration; the language on every piece of text of slides and notes, and once in every chart. An independent review found thirteen things, which are fixed and tested. Checked in the file and after PowerPoint saved it again. Not yet: listening with a screen reader)
+      (a title on every slide, unseen where the layout shows none; warnings for a missing title, picture description or table header; text-less shapes marked as decoration; the language on every piece of text of slides and notes, and once in every chart. An independent review found thirteen things, which are fixed and tested. Checked in the file and after PowerPoint saved it again. VoiceOver was tried with it, see part 7)
 - [x] Slides as pictures, to check them without PowerPoint
       (crate `kheru-view`: draws the finished file, also of other programs: text, shapes, pictures, tables, charts, diagrams, formulas, shadows; single slides or all on one sheet. All twelve examples compared with PowerPoint slide by slide. What cannot be drawn is said. All preset shapes, with their handles and shades, were laid beside PowerPoint's, and the room for text in each was measured there. Backgrounds of the theme, pictures in changed colours or laid side by side, and shapes that show the background were compared with twelve designs of PowerPoint.)
 - [x] Encryption with a password
@@ -120,5 +120,6 @@ the reason.
       (17 transitions and 93 effects in films Keynote made; what is simpler or missing there is listed in FORMAT.md for [Keynote](FORMAT.md#in-keynote) and [LibreOffice](FORMAT.md#in-libreoffice))
 - [x] Looked at: the mark of a comment, subtitles while a film plays, a click on an element while presenting
       (in PowerPoint for Mac: both languages of the subtitles stand in the menu of the film and are shown in time; they are off until somebody picks one. A click on the element starts its effect, a click beside it goes on)
-- [ ] Looked at: a screen reader
+- [x] Looked at: a screen reader
+      (VoiceOver with PowerPoint for Mac, one slide, while editing. The title, a shape marked as decoration, the cells of a table and the text of a shape were read in the words VoiceOver shows. The picture, the chart and the header of the table were checked in what PowerPoint hands to the screen reader: each with its description, the columns named by their headers, all in the order of the JSON. Not tried: a running presentation, other screen readers)
 - [ ] Fuzzing that runs by itself
