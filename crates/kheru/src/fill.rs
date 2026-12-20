@@ -163,13 +163,19 @@ impl TexPlace {
 /// Whether the braces in a text have a meaning of their own, as in
 /// `A{{Prepare}}` of a diagram in the Mermaid notation.
 fn is_notation(at: &Place) -> bool {
+    // `/changes/0/diagrams/<name>`, and the `source` below it.
+    let in_diagrams = |below: usize| {
+        at.path.len() == 4 + below
+            && at.path[0] == "changes"
+            && at.path[at.path.len() - 2 - below] == "diagrams"
+    };
     match at.key {
         "diagram" => at.kind.is_none(),
         "source" => match at.kind {
             Some(kind) => kind == "diagram",
-            None => parent(at.path) == Some("diagram"),
+            None => parent(at.path) == Some("diagram") || in_diagrams(1),
         },
-        _ => false,
+        _ => in_diagrams(0),
     }
 }
 

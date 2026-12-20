@@ -2809,6 +2809,50 @@ object! {
 }
 
 object! {
+    /// What is new in a diagram of an existing slide.
+    pub struct DiagramParts {
+        /// The whole diagram, as for a new one. Left out, the source it was
+        /// drawn from stays, which diagrams made by Kheru keep in the file.
+        pub source: Option<DiagramSource>,
+        /// Texts to replace in the source, old to new.
+        pub replace: BTreeMap<String, String>,
+        /// A new description. Left out, what the diagram says about itself.
+        pub alt: Option<String>,
+    }
+}
+
+/// A diagram of an existing slide that is drawn anew: its source, or an
+/// object.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DiagramData {
+    /// The whole diagram, if it is new.
+    pub source: Option<DiagramSource>,
+    /// Texts to replace in the source.
+    pub replace: BTreeMap<String, String>,
+    /// A description for people who cannot see the diagram.
+    pub alt: Option<String>,
+}
+
+impl Decode for DiagramData {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        match v {
+            Value::String(_) => Some(Self {
+                source: Some(DiagramSource::decode(v, cx)?),
+                ..Self::default()
+            }),
+            other => DiagramParts::decode(other, cx).map(|p| Self {
+                source: p.source,
+                replace: p.replace,
+                alt: p.alt,
+            }),
+        }
+    }
+    fn schema(defs: &mut Defs) -> Value {
+        json!({ "anyOf": [{ "type": "string" }, DiagramParts::schema(defs)] })
+    }
+}
+
+object! {
     /// One change to a presentation that exists. Slides are always named by
     /// the number they have in the file as it was handed over, counted from
     /// 1, whatever other changes remove, move or add.
@@ -2840,6 +2884,9 @@ object! {
         pub charts: BTreeMap<String, ChartData>,
         /// New rows for tables, by the name of their shape.
         pub tables: BTreeMap<String, TableData>,
+        /// Diagrams drawn anew, by the name of their shape: the new source,
+        /// or an object with `source` or `replace`.
+        pub diagrams: BTreeMap<String, DiagramData>,
         /// Does the change on a new copy of the slide and leaves the slide
         /// itself as it is. The copy stands behind the slide, or where
         /// `after` says.

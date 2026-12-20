@@ -1238,7 +1238,14 @@ impl Writer<'_> {
             w.start("p:nvGrpSpPr");
             self.c_nv_pr(w, shape, id, part);
             w.start("p:cNvGrpSpPr").end();
-            w.start("p:nvPr").end();
+            w.start("p:nvPr");
+            if let Some(origin) = &shape.origin {
+                let rel = origin.add_to(&mut self.pkg, part)?;
+                w.start("p:custDataLst");
+                w.start("p:tags").attr("r:id", rel).end();
+                w.end();
+            }
+            w.end();
             w.end();
             // What the group holds keeps its place on the slide: the
             // group's own measure is the slide's.
@@ -1514,18 +1521,6 @@ impl Writer<'_> {
             write_background(&mut w, bg);
         }
         tree_start(&mut w);
-        // The numbers the shapes get, for the lines attached to them.
-        fn number(shapes: &[Shape], next: &mut u32, marks: &mut Vec<(u32, u32)>) {
-            for shape in shapes {
-                if let Some(mark) = shape.mark {
-                    marks.push((mark, *next));
-                }
-                *next += 1;
-                if let ShapeKind::Group(inner) = &shape.kind {
-                    number(inner, next, marks);
-                }
-            }
-        }
         self.marks.clear();
         let mut marks = Vec::new();
         number(&slide.shapes, &mut 2, &mut marks);
@@ -2241,12 +2236,27 @@ fn full_date(date: &str) -> Option<String> {
     kheru_ooxml::docprops::is_w3c_datetime(&full).then_some(full)
 }
 
+/// The numbers shapes get, for the lines attached to them.
+fn number(shapes: &[Shape], next: &mut u32, marks: &mut Vec<(u32, u32)>) {
+    for shape in shapes {
+        if let Some(mark) = shape.mark {
+            marks.push((mark, *next));
+        }
+        *next += 1;
+        if let ShapeKind::Group(inner) = &shape.kind {
+            number(inner, next, marks);
+        }
+    }
+}
+
 /// Shapes as a slide holds them, for a slide of a file that is changed:
 /// drawn ones and charts. They are numbered from `first` on.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn drawing(
     package: &mut Package,
     slide: &str,
     shapes: &[Shape],
+    media: &[Media],
     first: u32,
     design: &Design,
     lang: Option<&str>,
@@ -2256,7 +2266,7 @@ pub(crate) fn drawing(
         newer_comments: false,
         design,
         slides: &[],
-        media: &[],
+        media,
         clips: &[],
         info: &Info::default(),
         lang,
@@ -2268,7 +2278,7 @@ pub(crate) fn drawing(
     let mut wr = Writer {
         scene: &scene,
         pkg: std::mem::take(package),
-        media_parts: Vec::new(),
+        media_parts: vec![None; media.len()],
         clip_parts: Vec::new(),
         track_parts: std::collections::HashMap::new(),
         layout_parts: Vec::new(),
@@ -2288,6 +2298,7 @@ pub(crate) fn drawing(
         .attr("xmlns:a", ns::A)
         .attr("xmlns:r", ns::R)
         .attr("xmlns:p", ns::P);
+    number(shapes, &mut first.clone(), &mut wr.marks);
     let mut next = first;
     let done = wr.shapes(&mut w, shapes, &mut next, slide);
     *package = wr.pkg;

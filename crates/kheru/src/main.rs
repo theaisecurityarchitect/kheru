@@ -16,6 +16,7 @@ Usage:
   kheru render <in.json> -o <out.pptx> [--data <data.json>] [--assets <dir>] [--password-file <file>] [--strict]
   kheru render <in.json> -o <out.png> [--slides 1,3-5] [--width <pixels>] [--sheet <columns>] [and the options above]
   kheru view   <in.pptx> -o <out.png> [--slides 1,3-5] [--width <pixels>] [--sheet <columns>] [--password-file <file>]
+  kheru diagrams <in.pptx> [--password-file <file>]
   kheru check  <in.json> [--data <data.json>] [--assets <dir>] [--password-file <file>] [--strict]
   kheru expand <in.json> [--data <data.json>]
   kheru schema [<part>]
@@ -32,6 +33,9 @@ render encrypts the presentation with it, and a template or a file to change
 that is encrypted is opened with it. A problem found while filling names its place in the document
 as written, any other its place in the filled document. --strict
 treats warnings as errors. An output never replaces a file that was read.
+
+diagrams prints the diagrams Kheru drew in a presentation as JSON: the
+slide, the name of the shape and the source, so that they can be changed.
 
 schema prints the JSON Schema of the format; that of one part, such as
 slide, chart or table, is much shorter. example prints a small document
@@ -452,6 +456,42 @@ fn print(kind: &str, problems: &[Problem]) {
     }
 }
 
+/// JSON that holds no signs that steer a terminal: they are written as
+/// numbers, which means the same.
+fn harmless(json: &str) -> String {
+    let mut out = String::with_capacity(json.len());
+    for c in json.chars() {
+        if c != '\n' && kheru::steers(c) {
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                out.push_str(&format!("\\u{unit:04x}"));
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Reads a presentation, and opens it with its password.
+fn read_presentation(
+    input: &str,
+    password: Option<&Path>,
+    limits: &Limits,
+) -> Result<Vec<u8>, String> {
+    let file = fs::File::open(input).map_err(|e| format!("{input}: {e}"))?;
+    let data = read_bounded(file, limits.package.max_archive_bytes, input)?;
+    let password = password.map(read_password).transpose()?;
+    match &password {
+        Some(p) if office_lock::is_locked(&data) => {
+            office_lock::unlock(&data, p).map_err(|e| format!("{input}: {e}"))
+        }
+        None if office_lock::is_locked(&data) => Err(format!(
+            "{input} is encrypted; name a file with its password with --password-file"
+        )),
+        _ => Ok(data),
+    }
+}
+
 fn run() -> Result<bool, String> {
     let args = args()?;
     let limits = Limits::default();
@@ -477,6 +517,7 @@ fn run() -> Result<bool, String> {
     ];
     let taken: &[&str] = match args.command.as_str() {
         "view" => &["-o", "--password-file"],
+        "diagrams" => &["--password-file"],
         "check" => &["--assets", "--data", "--password-file", "--strict"],
         "expand" => &["--data"],
         "schema" | "example" => &[],
@@ -516,26 +557,33 @@ fn run() -> Result<bool, String> {
             let _ = writeln!(std::io::stdout().lock(), "{text}");
             Ok(true)
         }
+        "diagrams" => {
+            let input = args.input.ok_or("no presentation given")?;
+            let data = read_presentation(&input, args.password.as_deref(), &limits)?;
+            match kheru::diagrams(&data, &limits) {
+                Ok(found) => {
+                    let list: Vec<serde_json::Value> = found
+                        .into_iter()
+                        .map(|d| serde_json::json!({"slide": d.slide, "name": d.name, "source": d.source}))
+                        .collect();
+                    let text = serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?;
+                    let text = harmless(&text);
+                    let _ = writeln!(std::io::stdout().lock(), "{text}");
+                    Ok(true)
+                }
+                Err(f) => {
+                    print("error", &f.problems);
+                    Ok(false)
+                }
+            }
+        }
         "view" => {
             let input = args.input.ok_or("no presentation given")?;
             let output = args
                 .output
                 .filter(|o| is_picture(o))
                 .ok_or("view needs -o <out.png>")?;
-            let file = fs::File::open(&input).map_err(|e| format!("{input}: {e}"))?;
-            let data = read_bounded(file, limits.package.max_archive_bytes, &input)?;
-            let password = args.password.as_deref().map(read_password).transpose()?;
-            let data = match &password {
-                Some(p) if office_lock::is_locked(&data) => {
-                    office_lock::unlock(&data, p).map_err(|e| format!("{input}: {e}"))?
-                }
-                None if office_lock::is_locked(&data) => {
-                    return Err(format!(
-                        "{input} is encrypted; name a file with its password with --password-file"
-                    ));
-                }
-                _ => data,
-            };
+            let data = read_presentation(&input, args.password.as_deref(), &limits)?;
             let used: Vec<PathBuf> = [Some(input.into()), args.password]
                 .into_iter()
                 .flatten()

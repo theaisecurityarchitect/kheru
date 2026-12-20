@@ -43,7 +43,7 @@ brackets say how far an open item is.
 - [x] Charts that can be edited, with their data embedded: all common kinds
       (waterfalls and funnels are made of stacked bars, so every program shows them; looked at in PowerPoint, and Excel recalculated their workbooks to the same values, also after a number was changed. Histograms and box plots are made in the same way, of columns and of bars with error bars; looked at in PowerPoint and LibreOffice.)
 - [x] Diagrams from Iteru as editable shapes
-      (every kind of diagram Iteru draws, in the colours and the font of the theme; text inside its shape, lines attached to both nodes where a connector takes nearly the same way. Looked at in PowerPoint with Iteru's own examples of all kinds. Not yet: attached lines for class and entity relationship diagrams, whose ends PowerPoint does not have; changing a diagram in a file by its source, which the file does not keep)
+      (every kind of diagram Iteru draws, in the colours and the font of the theme; text inside its shape, lines attached to both nodes where a connector takes nearly the same way. Looked at in PowerPoint with Iteru's own examples of all kinds.)
 - [x] Code with highlighting, line numbers and marked lines
       (19 families of languages, with the reader of Medu; numbers are counted by PowerPoint, so a copy does not hold them. Looked at in PowerPoint in light and dark themes)
 - [x] Formulas that can be edited in PowerPoint
@@ -98,7 +98,8 @@ the reason.
       (PowerPoint has nothing for that: it aligns a picture that fills a letter to the line, not to the letter. So the line keeps a gap and the icon is laid over it; it comes and goes with its paragraph. Looked at in PowerPoint, Keynote and LibreOffice: in titles, lists, cells, columns, turned shapes, beside larger letters and in justified lines. Other fonts than Arial are measured less exactly, which is told)
 - [x] A group scaled as a whole; lines that stay at a point a handle moves; the inside of an outline that crosses itself
       (groups take `x`, `y`, `width`, `height`, and text and lines grow with them. Where each preset has its points was measured in PowerPoint with eight sizes and places of the handles, `tools/connection-points.sh`; 24 of the points of round arrows, arcs, a gear and a few more follow no rule that was found, and lines to them are drawn without being attached, with a warning. `fill_rule` as in SVG, though PowerPoint only knows one of the two rules. All looked at in PowerPoint)
-- [ ] Attached lines for class and entity relationship diagrams; a diagram in a file changed by its source
+- [x] Attached lines for class and entity relationship diagrams; a diagram in a file changed by its source
+      (the ends PowerPoint does not have lie with the box and move with it, and boxes have a point where each line ends. Boxes were moved in PowerPoint by script, and lines and ends went along. The source is kept as a tag of the group, which PowerPoint wrote back unchanged; `kheru diagrams` prints it. Looked at in PowerPoint before and after)
 - [ ] Boxes of diagrams (SmartArt) added and taken away
 - [ ] The variants of a design saved as .thmx
 - [ ] Whether a chart proves its title

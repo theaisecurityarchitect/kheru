@@ -90,7 +90,7 @@ pub(crate) struct Routed {
 const DETOUR: f64 = 24.0;
 
 /// The direction a side looks in.
-fn outward(side: Side) -> (f64, f64) {
+pub(crate) fn outward(side: Side) -> (f64, f64) {
     match side {
         Side::Top => (0.0, -1.0),
         Side::Bottom => (0.0, 1.0),

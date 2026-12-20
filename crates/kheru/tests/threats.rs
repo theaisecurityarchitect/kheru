@@ -64,6 +64,25 @@ fn the_program_prints_no_signs_that_steer_or_hide() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+fn printed_sources_hold_no_signs_that_steer_or_hide() {
+    let dir = dir("sources");
+    let source = "flowchart LR\n A[\"x\u{202e}y\u{200b}\u{e0041}\"] --> B";
+    let doc = serde_json::json!({"kheru": 1, "slides": [{"title": "T", "diagram": source}]});
+    fs::write(dir.join("a.json"), doc.to_string()).unwrap();
+    let made = kheru(&dir, &["render", "a.json", "-o", "a.pptx"]);
+    assert!(made.status.success(), "{made:?}");
+    let out = kheru(&dir, &["diagrams", "a.pptx"]);
+    let said = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        !said.lines().any(|l| l.chars().any(kheru::steers)),
+        "{said:?}"
+    );
+    let list: serde_json::Value = serde_json::from_str(&said).unwrap();
+    assert_eq!(list[0]["source"], source);
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn links_do_not_lead_out_of_the_directory() {

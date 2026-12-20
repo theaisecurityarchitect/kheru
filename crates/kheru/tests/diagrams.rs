@@ -413,3 +413,201 @@ fn encoded(data: &[u8]) -> String {
     }
     out
 }
+
+/// Every mark of an end lies in the group of its node, and every line is
+/// attached twice, at points the shapes have.
+#[test]
+fn lines_of_class_and_entity_diagrams_hold_on_to_their_boxes() {
+    let class = "classDiagram
+        A <|-- B
+        A <|-- C
+        C *-- D : part
+        D --> E
+        E ..|> F";
+    let entity = "erDiagram
+        A ||--o{ B : has
+        B }|..|| C : is";
+    for (source, lines, marks) in [(class, 5, 4), (entity, 2, 5)] {
+        let (_, slides) = make(&slide(source));
+        let xml = &slides[0];
+        assert_eq!(xml.matches("<p:cxnSp>").count() - inner_lines(xml), lines);
+        assert_eq!(xml.matches("<a:stCxn").count(), lines, "{xml}");
+        assert_eq!(xml.matches("<a:endCxn").count(), lines);
+        // Outlines of their own: the marks; boxes with more points have one
+        // as well, with those points.
+        let own: Vec<&str> = xml.split("<a:custGeom>").skip(1).collect();
+        let boxes = own
+            .iter()
+            .filter(|s| s[..s.find("</a:custGeom>").unwrap()].contains("name=\"sx4\""))
+            .count();
+        let round =
+            xml.matches(r#"prst="ellipse""#).count() + xml.matches(r#"prst="diamond""#).count();
+        assert!(own.len() - boxes + round >= marks, "{}", own.len());
+        for end in xml.split("Cxn id=\"").skip(1) {
+            let (id, rest) = end.split_once("\" idx=\"").unwrap();
+            let number: usize = rest[..rest.find('"').unwrap()].parse().unwrap();
+            let shape = &xml[xml.find(&format!("<p:cNvPr id=\"{id}\"")).unwrap()..];
+            let shape = &shape[..shape.find("</p:sp>").unwrap()];
+            let points = shape.matches("<a:cxn ").count().max(4);
+            assert!(number < points, "{number} of {points}");
+        }
+    }
+}
+
+/// Lines within a box, such as those between its rows.
+fn inner_lines(xml: &str) -> usize {
+    xml.split("<p:cxnSp>")
+        .skip(1)
+        .filter(|s| !s[..s.find("</p:cxnSp>").unwrap()].contains("Cxn id="))
+        .count()
+}
+
+fn edit(file: &[u8], changes: Value) -> Result<Output, Vec<Problem>> {
+    let mut assets = Assets::new();
+    assets.insert("a.pptx".into(), file.to_vec());
+    let doc = json!({"kheru": 1, "edit": "a.pptx", "changes": changes});
+    render(doc.to_string().as_bytes(), &assets, &Limits::default()).map_err(|f| f.problems)
+}
+
+fn named(source: &str) -> Value {
+    json!({"kheru": 1, "slides": [{"title": "T", "elements": [
+        {"type": "diagram", "name": "Flow", "source": source,
+         "x": 100, "y": 130, "width": 700, "height": 300}]}]})
+}
+
+#[test]
+fn a_diagram_in_a_file_is_changed_by_its_source() {
+    let (file, _) = make(&named(ORDER));
+    let kept = kheru::diagrams(&file.pptx, &Limits::default()).unwrap();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(
+        (
+            kept[0].slide,
+            kept[0].name.as_str(),
+            kept[0].source.as_str()
+        ),
+        (1, "Flow", ORDER)
+    );
+
+    let out = edit(
+        &file.pptx,
+        json!([{"slide": 1, "diagrams": {"Flow": {"replace": {"Pack": "Ship {{it}}", "nowhere": "x"}}}}]),
+    )
+    .unwrap();
+    let pkg = sound(&out.pptx);
+    let xml = text(&pkg, "/ppt/slides/slide1.xml");
+    assert!(xml.contains("Ship") && !xml.contains(">Pack<"));
+    // The lines are attached to the new shapes, and no number is there twice.
+    assert_eq!(xml.matches("<a:stCxn").count(), 3);
+    let mut ids: Vec<&str> = xml
+        .split("<p:cNvPr id=\"")
+        .skip(1)
+        .map(|s| &s[..s.find('"').unwrap()])
+        .collect();
+    let count = ids.len();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), count);
+    // The old source is gone from the file.
+    assert_eq!(pkg.names().filter(|n| n.contains("/tags/")).count(), 1);
+    assert!(
+        out.warnings
+            .iter()
+            .any(|w| w.path.ends_with("/replace/nowhere"))
+    );
+
+    // A new source, with braces of its own; and once more, what came out.
+    let out = edit(
+        &out.pptx,
+        json!([{"slide": 1, "diagrams": {"Flow": "flowchart TB\n A{{Prepare}} --> B[Go]"}}]),
+    )
+    .unwrap();
+    assert_eq!(
+        kheru::diagrams(&out.pptx, &Limits::default()).unwrap()[0].source,
+        "flowchart TB\n A{{Prepare}} --> B[Go]"
+    );
+}
+
+#[test]
+fn what_was_typed_into_a_diagram_is_not_lost_in_silence() {
+    let (file, _) = make(&named(ORDER));
+    let typed = edit(
+        &file.pptx,
+        json!([{"slide": 1, "replace": {"Pack": "Wrap"}}]),
+    )
+    .unwrap();
+    let out = edit(
+        &typed.pptx,
+        json!([{"slide": 1, "diagrams": {"Flow": {"replace": {"yes": "ja"}}}}]),
+    )
+    .unwrap();
+    assert!(
+        out.warnings
+            .iter()
+            .any(|w| w.message.contains("were changed in the file")),
+        "{:?}",
+        out.warnings
+    );
+}
+
+#[test]
+fn other_shapes_take_a_diagram_only_with_a_whole_source() {
+    let doc = json!({"kheru": 1, "slides": [{"title": "T", "elements": [
+        {"type": "group", "name": "Old", "elements": [
+            {"type": "shape", "x": 100, "y": 150, "width": 300, "height": 200},
+            {"type": "shape", "x": 500, "y": 150, "width": 100, "height": 200}]}]}]});
+    let (file, _) = make(&doc);
+    assert!(
+        kheru::diagrams(&file.pptx, &Limits::default())
+            .unwrap()
+            .is_empty()
+    );
+    let failed = edit(
+        &file.pptx,
+        json!([{"slide": 1, "diagrams": {"Old": {"replace": {"a": "b"}}}}]),
+    )
+    .unwrap_err();
+    assert!(failed[0].message.contains("does not hold the source"));
+    let failed = edit(
+        &file.pptx,
+        json!([{"slide": 1, "diagrams": {"New": ORDER}}]),
+    )
+    .unwrap_err();
+    assert!(failed[0].message.contains("New"), "{failed:?}");
+    let out = edit(
+        &file.pptx,
+        json!([{"slide": 1, "diagrams": {"Old": ORDER}}]),
+    )
+    .unwrap();
+    let xml = text(&sound(&out.pptx), "/ppt/slides/slide1.xml");
+    assert!(xml.contains("In stock?"));
+    // What is wrong with the notation is told with its place.
+    let failed = edit(
+        &file.pptx,
+        json!([{"slide": 1, "diagrams": {"Old": "flowchart LR\n A -->"}}]),
+    )
+    .unwrap_err();
+    assert!(
+        failed[0].path.starts_with("/changes/0/diagrams/Old"),
+        "{failed:?}"
+    );
+}
+
+#[test]
+fn a_moved_effect_still_means_the_diagram() {
+    let mut doc = named(ORDER);
+    doc["slides"][0]["elements"][0]["animate"] = json!("fade");
+    let (file, slides) = make(&doc);
+    let target = |xml: &str| {
+        let at = xml.find("<p:spTgt spid=\"").unwrap() + 15;
+        xml[at..at + xml[at..].find('"').unwrap()].to_owned()
+    };
+    let out = edit(
+        &file.pptx,
+        json!([{"slide": 1, "diagrams": {"Flow": {"replace": {"Pack": "Ship"}}}}]),
+    )
+    .unwrap();
+    let xml = text(&sound(&out.pptx), "/ppt/slides/slide1.xml");
+    assert_eq!(target(&xml), target(&slides[0]));
+    assert!(xml.contains(&format!("<p:cNvPr id=\"{}\" name=\"Flow\"", target(&xml))));
+}

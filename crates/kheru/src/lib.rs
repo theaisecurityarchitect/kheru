@@ -40,6 +40,7 @@ pub mod motion;
 mod parts;
 pub mod pptx;
 mod rare;
+mod redraw;
 mod refs;
 mod retree;
 mod rework;
@@ -61,6 +62,7 @@ pub use decode::Problem;
 use decode::{Cx, Decode};
 use design::Design;
 use model::Document;
+pub use redraw::{KeptDiagram, diagrams};
 use scene::{Media, SceneSlide};
 
 /// The version of the JSON format this library reads.

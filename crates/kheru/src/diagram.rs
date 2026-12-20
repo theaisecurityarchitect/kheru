@@ -6,19 +6,20 @@
 //! nearly the same way, and an outline of its own where it does not. The
 //! colours are those of the theme, unless the diagram names its own.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use iteru::geom::Color as Dot;
 use iteru::scene::{Anchor as TextAnchor, Geom, Item, Role, Scene, Seg, Stroke, TextLine};
 use kheru_ooxml::color::{Color, Rgb, SchemeColor, contrast};
-use kheru_ooxml::drawing::{Fill, Geometry, Line, LineEnd};
+use kheru_ooxml::drawing::{Fill, Geometry, Line, LineEnd, MID_SITES};
 use kheru_ooxml::units::Emu;
 use serde_json::{Map, Value, json};
 
 use crate::curve::{PathItem, Point};
 use crate::decode::{Cx, Decode, Defs};
-use crate::draw::{Anchor, Routed, geometry_of, point_on, route, set_part, sites_of};
+use crate::draw::{Anchor, Routed, geometry_of, outward, point_on, route, set_part, sites_of};
 use crate::layout::{Builder, rounded};
 use crate::model::{Align, DiagramEl, Fit, Route, Side, VAlign};
 use crate::scene::{PictureShape, Rect, Shape, ShapeKind, TextShape, Work};
@@ -131,7 +132,24 @@ struct Node {
     frame: Rect,
     sites: [Option<u32>; 4],
     points: [(f64, f64); 4],
+    /// Whether points can be added to its sides.
+    plain: bool,
+    /// The points that were added, as shares of its size.
+    more: Vec<(u32, u32)>,
+    /// The marks at the ends of lines that lie at this node and move with
+    /// it: PowerPoint has no such ends of lines.
+    ends: Vec<Shape>,
 }
+
+/// An end of a connection: where its tip is, and the way into the node.
+#[derive(Clone, Copy)]
+struct Tip {
+    at: Point,
+    into: (f64, f64),
+}
+
+/// The length of the longest mark at the end of a line, in units of Iteru.
+const MARK: f64 = 32.0;
 
 /// Turns the things of a scene into shapes.
 struct Drawing<'b> {
@@ -204,9 +222,7 @@ fn along(items: &[PathItem]) -> Vec<Point> {
 
 /// The way a routed connector takes, as points on the slide.
 fn way_of(r: &Routed) -> Option<Vec<Point>> {
-    if r.bend.is_some() {
-        return None;
-    }
+    let turn = r.bend.map_or(0.5, |b| b as f64 / 1.0e5);
     let at = |x: f64, y: f64| {
         let x = if r.flip_h { 1.0 - x } else { x };
         let y = if r.flip_v { 1.0 - y } else { y };
@@ -218,8 +234,8 @@ fn way_of(r: &Routed) -> Option<Vec<Point>> {
         }
         "bentConnector3" => vec![
             PathItem::Move(at(0.0, 0.0)),
-            PathItem::Line(at(0.5, 0.0)),
-            PathItem::Line(at(0.5, 1.0)),
+            PathItem::Line(at(turn, 0.0)),
+            PathItem::Line(at(turn, 1.0)),
             PathItem::Line(at(1.0, 1.0)),
         ],
         "bentConnector2" => vec![
@@ -229,8 +245,8 @@ fn way_of(r: &Routed) -> Option<Vec<Point>> {
         ],
         "curvedConnector3" => vec![
             PathItem::Move(at(0.0, 0.0)),
-            PathItem::Cubic(at(0.25, 0.0), at(0.5, 0.25), at(0.5, 0.5)),
-            PathItem::Cubic(at(0.5, 0.75), at(0.75, 1.0), at(1.0, 1.0)),
+            PathItem::Cubic(at(turn / 2.0, 0.0), at(turn, 0.25), at(turn, 0.5)),
+            PathItem::Cubic(at(turn, 0.75), at((turn + 1.0) / 2.0, 1.0), at(1.0, 1.0)),
         ],
         "curvedConnector2" => vec![
             PathItem::Move(at(0.0, 0.0)),
@@ -288,6 +304,39 @@ fn is_closed(items: &[PathItem]) -> bool {
         (Some(a), Some(b)) => points.len() > 2 && (a.x - b.x).hypot(a.y - b.y) < 0.5,
         _ => false,
     }
+}
+
+/// An arrowhead of two strokes.
+const OPEN: LineEnd = LineEnd {
+    kind: "arrow",
+    size: "med",
+};
+
+/// Moves an outline point by point. None if that cannot be done.
+fn moved(geom: &mut Geom, to: &dyn Fn(iteru::geom::Point) -> iteru::geom::Point) -> Option<()> {
+    match geom {
+        Geom::Line { from, to: end } => {
+            *from = to(*from);
+            *end = to(*end);
+        }
+        Geom::Polyline { points } | Geom::Polygon { points } => {
+            points.iter_mut().for_each(|p| *p = to(*p));
+        }
+        Geom::Path { segments } => {
+            for s in segments {
+                *s = match *s {
+                    Seg::Move(p) => Seg::Move(to(p)),
+                    Seg::Line(p) => Seg::Line(to(p)),
+                    Seg::Quad(a, p) => Seg::Quad(to(a), to(p)),
+                    Seg::Cubic(a, b, p) => Seg::Cubic(to(a), to(b), to(p)),
+                    Seg::Close => Seg::Close,
+                };
+            }
+        }
+        Geom::Ellipse { center, rx, ry } if (*rx - *ry).abs() < 0.01 => *center = to(*center),
+        Geom::Ellipse { .. } | Geom::Rect { .. } => return None,
+    }
+    Some(())
 }
 
 /// Whether the corners are those of a diamond standing in its box.
@@ -794,6 +843,8 @@ impl Drawing<'_> {
             _ => sites_of(&Geometry::rect(), host.frame),
         };
         crate::draw::mirrored(host.flip, &mut sites, &mut points);
+        let plain = host.flip == (false, false)
+            && matches!(&host.kind, ShapeKind::Text(t) if t.geometry == Geometry::rect());
         let mark = self.next_mark;
         self.next_mark += 1;
         host.mark = Some(mark);
@@ -804,13 +855,336 @@ impl Drawing<'_> {
                 frame: host.frame,
                 sites,
                 points,
+                plain,
+                more: Vec::new(),
+                ends: Vec::new(),
             },
         );
+    }
+
+    /// Where a way that stops short of a node, to leave room for a mark,
+    /// would reach it.
+    fn tip(&self, items: &[PathItem], end: usize, node: &Node) -> Option<Tip> {
+        // The points that pull at a curve tell the direction at its ends.
+        let way = named_points(items);
+        let n = way.len();
+        let get = |i: usize| {
+            way.get(if end == 0 { i } else { n.checked_sub(i + 1)? })
+                .copied()
+        };
+        let last = get(0)?;
+        let far = |p: Point| (last.x - p.x).hypot(last.y - p.y);
+        let before = (1..n).filter_map(get).find(|p| far(*p) > 0.01)?;
+        let long = far(before);
+        let into = ((last.x - before.x) / long, (last.y - before.y) / long);
+        let f = node.frame;
+        // The way to each side of the frame, and the first that is met.
+        let ahead = [
+            (f.x, into.0, last.x),
+            (f.right(), into.0, last.x),
+            (f.y, into.1, last.y),
+            (f.bottom(), into.1, last.y),
+        ]
+        .into_iter()
+        .enumerate()
+        .filter(|(_, (_, d, _))| d.abs() > 1.0e-6)
+        .map(|(i, (side, d, from))| (i, (side - from) / d))
+        .filter(|(i, t)| {
+            let (x, y) = (last.x + into.0 * t, last.y + into.1 * t);
+            let on = if *i < 2 {
+                y >= f.y - 0.5 && y <= f.bottom() + 0.5
+            } else {
+                x >= f.x - 0.5 && x <= f.right() + 0.5
+            };
+            on && *t > -2.0 * self.zoom && *t < MARK * self.zoom
+        })
+        .map(|(_, t)| t)
+        .min_by(f64::total_cmp)?;
+        Some(Tip {
+            at: Point::new(last.x + into.0 * ahead, last.y + into.1 * ahead),
+            into,
+        })
+    }
+
+    /// The point of a node for a line that ends there: on a rectangle where
+    /// it is, or the middle of the side if that is `near`; else one that is
+    /// near. With its number and side.
+    fn hold(node: &Node, tip: Tip, zoom: f64, near: f64) -> Option<(Point, u32, Side)> {
+        let f = node.frame;
+        let away = [
+            (Side::Top, tip.at.y - f.y),
+            (Side::Right, f.right() - tip.at.x),
+            (Side::Bottom, f.bottom() - tip.at.y),
+            (Side::Left, tip.at.x - f.x),
+        ];
+        if !node.plain || f.w <= 0.0 || f.h <= 0.0 {
+            return (0..4)
+                .filter_map(|k| Some((point_on(f, 0.0, node.points[k]), node.sites[k]?, away[k].0)))
+                .map(|found| (found, (found.0.x - tip.at.x).hypot(found.0.y - tip.at.y)))
+                .filter(|(_, far)| *far < STRAY * zoom)
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(found, _)| found);
+        }
+        // The side it lies on; at a corner the one the line runs against.
+        let against = |s: Side| match s {
+            Side::Top => tip.into.1,
+            Side::Bottom => -tip.into.1,
+            Side::Left => tip.into.0,
+            _ => -tip.into.0,
+        };
+        let (side, _) = away
+            .into_iter()
+            .filter(|(_, d)| d.abs() < 1.0)
+            .max_by(|a, b| against(a.0).total_cmp(&against(b.0)))?;
+        let share = |v: f64| (v.clamp(0.0, 1.0) * 1.0e5).round() as u32;
+        let (x, y) = (share((tip.at.x - f.x) / f.w), share((tip.at.y - f.y) / f.h));
+        let middle = |v: u32, long: f64| {
+            let off = (f64::from(v) / 1.0e5 - 0.5) * long;
+            if off.abs() < near { 50_000 } else { v }
+        };
+        let (x, y) = (middle(x, f.w), middle(y, f.h));
+        let spot = match side {
+            Side::Top => (x, 0),
+            Side::Bottom => (x, 100_000),
+            Side::Left => (0, y),
+            _ => (100_000, y),
+        };
+        let at = point_on(
+            f,
+            0.0,
+            (f64::from(spot.0) / 1.0e5, f64::from(spot.1) / 1.0e5),
+        );
+        let number = match MID_SITES.iter().position(|s| *s == spot) {
+            Some(i) => i,
+            None => {
+                MID_SITES.len()
+                    + node
+                        .more
+                        .iter()
+                        .position(|s| *s == spot)
+                        .unwrap_or(node.more.len())
+            }
+        };
+        Some((at, u32::try_from(number).ok()?, side))
+    }
+
+    /// A connector that ends exactly where Iteru ends it, with the marks at
+    /// its ends put to the nodes.
+    fn held(
+        &mut self,
+        g: &iteru::scene::Group,
+        items: &[PathItem],
+        line: &Line,
+        marks: &[&iteru::scene::Shape],
+    ) -> Option<Shape> {
+        let names = [g.from.as_ref()?, g.to.as_ref()?];
+        if names[0] == names[1] {
+            return None;
+        }
+        let nodes = [self.nodes.get(names[0])?, self.nodes.get(names[1])?];
+        let tips = [self.tip(items, 0, nodes[0])?, self.tip(items, 1, nodes[1])?];
+        // Triangles near the middle of a side share it, as is usual where
+        // several classes inherit from one.
+        let triangle = |end: usize| {
+            marks.iter().any(|m| {
+                matches!(&m.geom, Geom::Polygon { points } if points.len() == 3)
+                    && m.geom.bounds().is_some_and(|b| {
+                        let p = self.at(b.center());
+                        let far = |t: &Tip| (t.at.x - p.x).hypot(t.at.y - p.y);
+                        far(&tips[end]) <= far(&tips[1 - end])
+                    })
+            })
+        };
+        let near = [0, 1].map(|end| if triangle(end) { 20.0 * self.zoom } else { 0.0 });
+        let holds = [
+            Self::hold(nodes[0], tips[0], self.zoom, near[0])?,
+            Self::hold(nodes[1], tips[1], self.zoom, near[1])?,
+        ];
+        let anchors = holds.map(|(at, _, side)| Anchor {
+            at,
+            side: Some(side),
+        });
+        let mut whole = vec![tips[0].at];
+        whole.extend(along(items));
+        whole.push(tips[1].at);
+        // Marks look wrong on a line that comes in at a slant, and more so
+        // on one that bends away below them.
+        let (dx, dy) = (holds[1].0.x - holds[0].0.x, holds[1].0.y - holds[0].0.y);
+        let long = marks
+            .iter()
+            .filter_map(|m| Some(self.frame(m.geom.bounds()?)))
+            .map(|b| {
+                let reach = |t: &Tip| {
+                    let x = (b.x - t.at.x).abs().max((b.right() - t.at.x).abs());
+                    let y = (b.y - t.at.y).abs().max((b.bottom() - t.at.y).abs());
+                    x.max(y)
+                };
+                reach(&tips[0]).min(reach(&tips[1]))
+            })
+            .fold(0.0, f64::max);
+        let wrong = |r: &Routed| {
+            if marks.is_empty() {
+                return 0;
+            }
+            if r.preset == "straightConnector1" {
+                return u8::from(holds.iter().any(|(_, _, side)| {
+                    let (x, y) = outward(*side);
+                    (x * dx + y * dy).abs() < 0.9 * dx.hypot(dy)
+                }));
+            }
+            // How far such a curve is beside its start after the longest mark.
+            let share = long / (0.75 * r.frame.w).max(1.0e-9);
+            let beside = 0.75 * r.frame.h * share * share;
+            if r.preset.starts_with("curved") && beside > 4.0 * self.zoom {
+                1
+            } else {
+                0
+            }
+        };
+        let usual =
+            [Route::Elbow, Route::Curved].map(|k| route(anchors[0], anchors[1], k, true).bend);
+        let uneven = |r: &Routed| r.bend.is_some() && !usual.contains(&r.bend);
+        let r = [Route::Straight, Route::Elbow, Route::Curved]
+            .into_iter()
+            .flat_map(|kind| {
+                let r = route(anchors[0], anchors[1], kind, true);
+                // One that turns twice may do so elsewhere than in the middle.
+                let turns: &[i64] = if r.preset.ends_with("Connector3") && r.bend.is_none() {
+                    &[50, 10, 15, 20, 25, 30, 35, 40, 60, 65, 70, 75, 80, 85, 90]
+                } else {
+                    &[50]
+                };
+                turns.iter().map(move |t| Routed {
+                    bend: if *t == 50 { r.bend } else { Some(t * 1000) },
+                    ..r.clone()
+                })
+            })
+            .filter_map(|r| {
+                let drawn = way_of(&r).filter(|_| r.clear)?;
+                let most = |from: &[Point], to: &[Point]| {
+                    from.iter().map(|p| distance(*p, to)).fold(0.0, f64::max)
+                };
+                let off = most(&whole, &drawn).max(most(&drawn, &whole));
+                Some((off, r))
+            })
+            .filter(|(off, _)| *off < STRAY * self.zoom)
+            .min_by(|a, b| {
+                (uneven(&a.1), wrong(&a.1), a.0)
+                    .partial_cmp(&(uneven(&b.1), wrong(&b.1), b.0))
+                    .unwrap_or(Ordering::Equal)
+            })
+            .map(|(_, r)| r)?;
+        // The marks go to where the connector ends, the way it comes in.
+        let mut put: [Vec<Shape>; 2] = [Vec::new(), Vec::new()];
+        let straight = |(dx, dy): (f64, f64)| {
+            let long = dx.hypot(dy).max(1.0e-9);
+            (dx / long, dy / long)
+        };
+        let comes = if r.preset == "straightConnector1" {
+            [straight((-dx, -dy)), straight((dx, dy))]
+        } else {
+            holds.map(|(_, _, side)| {
+                let (x, y) = outward(side);
+                (-x, -y)
+            })
+        };
+        for mark in marks {
+            let middle = mark.geom.bounds()?.center();
+            let middle = self.at(middle);
+            let far = |t: &Tip| (t.at.x - middle.x).hypot(t.at.y - middle.y);
+            let end = usize::from(far(&tips[1]) < far(&tips[0]));
+            if far(&tips[end]) > MARK * self.zoom {
+                return None;
+            }
+            let (tip, now) = (tips[end], comes[end]);
+            // Turned from the old direction to the new one.
+            let cos = tip.into.0 * now.0 + tip.into.1 * now.1;
+            let sin = tip.into.0 * now.1 - tip.into.1 * now.0;
+            let to = (
+                (holds[end].0.x - self.x) / self.zoom,
+                (holds[end].0.y - self.y) / self.zoom,
+            );
+            let from = (
+                (tip.at.x - self.x) / self.zoom,
+                (tip.at.y - self.y) / self.zoom,
+            );
+            let mut mark = (*mark).clone();
+            moved(&mut mark.geom, &|p| {
+                let (x, y) = (p.x - from.0, p.y - from.1);
+                iteru::geom::Point::new(to.0 + x * cos - y * sin, to.1 + x * sin + y * cos)
+            })?;
+            put[end].extend(self.shape(&mark));
+        }
+        let mut ends = [None; 2];
+        for (i, shapes) in put.into_iter().enumerate() {
+            let node = self.nodes.get_mut(names[i])?;
+            let (at, number, _) = holds[i];
+            if node.plain && number as usize == MID_SITES.len() + node.more.len() {
+                let share = |v: f64| (v.clamp(0.0, 1.0) * 1.0e5).round() as u32;
+                let f = node.frame;
+                node.more
+                    .push((share((at.x - f.x) / f.w), share((at.y - f.y) / f.h)));
+            }
+            for shape in shapes {
+                let same = |s: &Shape| s.frame == shape.frame && s.kind == shape.kind;
+                if !node.ends.iter().any(same) {
+                    node.ends.push(shape);
+                }
+            }
+            ends[i] = Some((node.mark, number));
+        }
+        Some(self.connector(&r, line.clone(), ends))
+    }
+
+    /// Gives the nodes the points and the marks of the lines that end at
+    /// them.
+    fn finish(&mut self, shapes: &mut Vec<Shape>) {
+        for shape in shapes {
+            if let ShapeKind::Group(inner) = &mut shape.kind {
+                let ends: Vec<Shape> = inner.iter_mut().flat_map(|s| self.hold_on(s)).collect();
+                if ends.is_empty() {
+                    self.finish(inner);
+                } else {
+                    inner.extend(ends);
+                    shape.frame = crate::draw::around(inner).unwrap_or(shape.frame);
+                }
+                continue;
+            }
+            let ends = self.hold_on(shape);
+            if ends.is_empty() {
+                continue;
+            }
+            // The node and its marks move together.
+            let mut inner = vec![shape.clone()];
+            inner.extend(ends);
+            let frame = crate::draw::around(&inner).unwrap_or(shape.frame);
+            let mut group = Shape::new(&shape.name, frame, ShapeKind::Group(inner));
+            group.path.clone_from(&shape.path);
+            group.part_of = shape.part_of;
+            *shape = group;
+        }
+    }
+
+    /// If a shape is a node: its points are added, and its marks come back.
+    fn hold_on(&mut self, shape: &mut Shape) -> Vec<Shape> {
+        let Some(node) = shape
+            .mark
+            .and_then(|m| self.nodes.values_mut().find(|n| n.mark == m))
+        else {
+            return Vec::new();
+        };
+        if let (ShapeKind::Text(t), false) = (&mut shape.kind, node.more.is_empty()) {
+            t.geometry = Geometry::Held(std::mem::take(&mut node.more));
+        }
+        std::mem::take(&mut node.ends)
     }
 
     /// A connection: a connector that holds on to both nodes if one takes
     /// nearly the same way, else the outline Iteru drew.
     fn edge(&mut self, g: &iteru::scene::Group, out: &mut Vec<Shape>) {
+        if self.marked(g, out) {
+            return;
+        }
         let mut ways = Vec::new();
         let mut heads = Vec::new();
         for item in &g.items {
@@ -857,7 +1231,10 @@ impl Drawing<'_> {
                     points.push(tip);
                     items.push(PathItem::Line(tip));
                 }
-                if let Some(shape) = self.attached(g, &points, &line) {
+                let held = self
+                    .attached(g, &points, &line)
+                    .or_else(|| self.held(g, &items, &line, &[]));
+                if let Some(shape) = held {
                     out.push(shape);
                     return;
                 }
@@ -873,6 +1250,65 @@ impl Drawing<'_> {
             }
         }
         self.members(&g.items, None, out);
+    }
+
+    /// A connection with marks at its ends that are no plain arrowheads, as
+    /// in class and entity relationship diagrams. False if it was not drawn.
+    fn marked(&mut self, g: &iteru::scene::Group, out: &mut Vec<Shape>) -> bool {
+        let Some((Item::Shape(first), rest)) = g.items.split_first() else {
+            return false;
+        };
+        let items = self.items(&first.geom);
+        if first.fill.is_some_and(|c| c.a > 0) || items.is_empty() || is_closed(&items) {
+            return false;
+        }
+        let way = along(&items);
+        let mut line = self.line(first.stroke.as_ref());
+        let mut marks = Vec::new();
+        for item in rest {
+            let Item::Shape(s) = item else {
+                return false;
+            };
+            if s.fill.is_some() && self.arrow(s, &way).is_some() {
+                // These are known to PowerPoint.
+                return false;
+            }
+            match self.open_arrow(s, first, &way) {
+                Some(0) if line.head.is_none() => line.head = Some(OPEN),
+                Some(1) if line.tail.is_none() => line.tail = Some(OPEN),
+                _ => marks.push(s),
+            }
+        }
+        if rest.is_empty() {
+            return false;
+        }
+        let shape = self.held(g, &items, &line, &marks);
+        let done = shape.is_some();
+        out.extend(shape);
+        done
+    }
+
+    /// If a shape is an arrowhead of two strokes: at which end of a line.
+    fn open_arrow(
+        &self,
+        s: &iteru::scene::Shape,
+        line: &iteru::scene::Shape,
+        way: &[Point],
+    ) -> Option<usize> {
+        let (Geom::Polyline { points }, Some(own), Some(all)) = (&s.geom, &s.stroke, &line.stroke)
+        else {
+            return None;
+        };
+        let [a, tip, b] = points[..] else {
+            return None;
+        };
+        let long = |p: iteru::geom::Point| p.dist(tip);
+        if own.paint != all.paint || (long(a) - long(b)).abs() > 0.5 || long(a) > MARK {
+            return None;
+        }
+        let tip = self.at(tip);
+        let at = |p: &Point| (p.x - tip.x).hypot(p.y - tip.y) < 1.0 * self.zoom;
+        [way.first()?, way.last()?].into_iter().position(at)
     }
 
     /// If a shape is a plain arrowhead at an end of a line: which end, and
@@ -958,7 +1394,7 @@ impl Drawing<'_> {
         };
         for kind in kinds {
             let r = route(anchors[0], anchors[1], *kind, true);
-            let Some(drawn) = way_of(&r).filter(|_| r.clear) else {
+            let Some(drawn) = way_of(&r).filter(|_| r.clear && r.bend.is_none()) else {
                 continue;
             };
             let near = |from: &[Point], to: &[Point]| {
@@ -997,6 +1433,13 @@ impl Builder<'_> {
             }
         };
         let quiet = Color::scheme(SchemeColor::Tx1).with_alpha(0.35);
+        // Opaque, so that nothing shines through where lines meet.
+        let lines = Color::scheme(SchemeColor::Tx1);
+        let lines = if design.dark {
+            lines.darker(0.25)
+        } else {
+            lines.lighter(0.2)
+        };
         let paper = Color::scheme(SchemeColor::Bg1);
         let surface = Color::scheme(SchemeColor::Bg2);
         let bad = Color::rgb(0xB9, 0x1C, 0x1C);
@@ -1047,7 +1490,7 @@ impl Builder<'_> {
                 "actorLineColor",
                 "vertLineColor",
             ],
-            Color::scheme(SchemeColor::Tx1).with_alpha(0.65),
+            lines,
         );
         set(
             &[
@@ -1329,6 +1772,9 @@ impl Builder<'_> {
                 }
             }
         }
+        for part in &mut parts {
+            drawing.finish(part);
+        }
         let pieces = drawing.pieces;
         // Marks tell shapes apart on a whole slide, not only in a diagram.
         self.diagram_nodes = drawing.next_mark - FIRST_MARK;
@@ -1429,6 +1875,13 @@ impl Builder<'_> {
             ShapeKind::Group(shapes),
         );
         group.path = path.to_owned();
+        let turned = self.design.rgb(&ink) == self.design.slot(SchemeColor::Bg1);
+        group.origin = Some(Box::new(crate::redraw::Origin::new(
+            &e.source.0,
+            frame,
+            group.frame,
+            turned,
+        )));
         // Without a description it is named by its kind and its words.
         let said: Vec<&str> = [&scene.title, &scene.description]
             .into_iter()

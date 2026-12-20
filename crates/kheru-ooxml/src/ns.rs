@@ -89,6 +89,8 @@ pub mod rel {
         COMMENT_AUTHORS = "commentAuthors";
         /// An embedded OLE object.
         OLE_OBJECT = "oleObject";
+        /// What add-ins keep about a slide or a shape.
+        TAGS = "tags";
     }
     /// A VBA project: macros.
     pub const VBA_PROJECT: &str =

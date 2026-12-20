@@ -300,6 +300,9 @@ pub enum Geometry {
     Preset(&'static str, Vec<(&'static str, i64)>),
     /// Own paths, and where lines can be attached.
     Custom(Vec<Path>, Sites),
+    /// A rectangle lines can be attached to at more points than the middles
+    /// of its sides: these come after the four, as shares like them.
+    Held(Vec<(u32, u32)>),
 }
 
 /// The four points of an own outline that lines can be attached to, at
@@ -314,6 +317,9 @@ pub const MID_SITES: Sites = [
     (50_000, 100_000),
     (100_000, 50_000),
 ];
+
+/// The directions of the points of [`Sites`].
+const ANGLES: [i32; 4] = [16_200_000, 10_800_000, 5_400_000, 0];
 
 impl Geometry {
     /// A rectangle.
@@ -336,104 +342,127 @@ impl Geometry {
                 w.end();
                 w.end();
             }
-            Self::Custom(paths, sites) => {
-                let c = |v: i64| v.clamp(-Emu::MAX, Emu::MAX);
-                let pt = |w: &mut XmlWriter, x: i64, y: i64| {
-                    w.start("a:pt").attr("x", c(x)).attr("y", c(y)).end();
+            Self::Held(more) => {
+                let full = 100_000;
+                let rectangle = Path {
+                    w: full,
+                    h: full,
+                    fill: true,
+                    stroke: true,
+                    commands: vec![
+                        PathCommand::MoveTo(0, 0),
+                        PathCommand::LineTo(full, 0),
+                        PathCommand::LineTo(full, full),
+                        PathCommand::LineTo(0, full),
+                        PathCommand::Close,
+                    ],
                 };
-                w.start("a:custGeom");
-                w.start("a:avLst").end();
-                // Lines can be attached at four points, in the order of a
-                // rectangle: top, left, bottom, right. Each is a share of
-                // the width and the height, so that it stays on the
-                // outline when the shape is resized.
-                w.start("a:gdLst");
-                for (i, (x, y)) in sites.iter().enumerate() {
-                    w.start("a:gd")
-                        .attr("name", format_args!("sx{i}"))
-                        .attr("fmla", format_args!("*/ w {} 100000", (*x).min(100_000)))
-                        .end();
-                    w.start("a:gd")
-                        .attr("name", format_args!("sy{i}"))
-                        .attr("fmla", format_args!("*/ h {} 100000", (*y).min(100_000)))
-                        .end();
-                }
-                w.end();
-                w.start("a:ahLst").end();
-                w.start("a:cxnLst");
-                for (i, ang) in [16_200_000, 10_800_000, 5_400_000, 0]
-                    .into_iter()
-                    .enumerate()
-                {
-                    w.start("a:cxn").attr("ang", ang);
-                    w.start("a:pos")
-                        .attr("x", format_args!("sx{i}"))
-                        .attr("y", format_args!("sy{i}"))
-                        .end();
-                    w.end();
-                }
-                w.end();
-                w.start("a:rect")
-                    .attr("l", 0)
-                    .attr("t", 0)
-                    .attr("r", "r")
-                    .attr("b", "b")
-                    .end();
-                w.start("a:pathLst");
-                for p in paths {
-                    w.start("a:path")
-                        .attr("w", c(p.w).max(0))
-                        .attr("h", c(p.h).max(0));
-                    if !p.fill {
-                        w.attr("fill", "none");
-                    }
-                    if !p.stroke {
-                        w.attr("stroke", 0);
-                    }
-                    for cmd in &p.commands {
-                        match *cmd {
-                            PathCommand::MoveTo(x, y) => {
-                                w.start("a:moveTo");
-                                pt(w, x, y);
-                                w.end();
-                            }
-                            PathCommand::LineTo(x, y) => {
-                                w.start("a:lnTo");
-                                pt(w, x, y);
-                                w.end();
-                            }
-                            PathCommand::QuadTo(x1, y1, x, y) => {
-                                w.start("a:quadBezTo");
-                                pt(w, x1, y1);
-                                pt(w, x, y);
-                                w.end();
-                            }
-                            PathCommand::CubicTo(x1, y1, x2, y2, x, y) => {
-                                w.start("a:cubicBezTo");
-                                pt(w, x1, y1);
-                                pt(w, x2, y2);
-                                pt(w, x, y);
-                                w.end();
-                            }
-                            PathCommand::ArcTo(wr, hr, start, swing) => {
-                                w.start("a:arcTo")
-                                    .attr("wR", c(wr).max(0))
-                                    .attr("hR", c(hr).max(0))
-                                    .attr("stAng", start)
-                                    .attr("swAng", swing)
-                                    .end();
-                            }
-                            PathCommand::Close => {
-                                w.start("a:close").end();
-                            }
-                        }
-                    }
-                    w.end();
-                }
-                w.end();
-                w.end();
+                Self::custom(w, &[rectangle], &MID_SITES, more);
             }
+            Self::Custom(paths, sites) => Self::custom(w, paths, sites, &[]),
         }
+    }
+
+    /// Writes an own outline.
+    fn custom(w: &mut XmlWriter, paths: &[Path], sites: &Sites, more: &[(u32, u32)]) {
+        let c = |v: i64| v.clamp(-Emu::MAX, Emu::MAX);
+        let pt = |w: &mut XmlWriter, x: i64, y: i64| {
+            w.start("a:pt").attr("x", c(x)).attr("y", c(y)).end();
+        };
+        w.start("a:custGeom");
+        w.start("a:avLst").end();
+        // Lines can be attached at four points, in the order of a
+        // rectangle: top, left, bottom, right. Each is a share of
+        // the width and the height, so that it stays on the
+        // outline when the shape is resized.
+        w.start("a:gdLst");
+        for (i, (x, y)) in sites.iter().chain(more).enumerate() {
+            w.start("a:gd")
+                .attr("name", format_args!("sx{i}"))
+                .attr("fmla", format_args!("*/ w {} 100000", (*x).min(100_000)))
+                .end();
+            w.start("a:gd")
+                .attr("name", format_args!("sy{i}"))
+                .attr("fmla", format_args!("*/ h {} 100000", (*y).min(100_000)))
+                .end();
+        }
+        w.end();
+        w.start("a:ahLst").end();
+        w.start("a:cxnLst");
+        // The direction a line leaves in: away from the nearest side.
+        let away = |&(x, y): &(u32, u32)| {
+            let far = [y, x, 100_000 - y.min(100_000), 100_000 - x.min(100_000)];
+            let side = (0..4).min_by_key(|i| far[*i]).unwrap_or(0);
+            ANGLES[side]
+        };
+        for (i, ang) in ANGLES.into_iter().chain(more.iter().map(away)).enumerate() {
+            w.start("a:cxn").attr("ang", ang);
+            w.start("a:pos")
+                .attr("x", format_args!("sx{i}"))
+                .attr("y", format_args!("sy{i}"))
+                .end();
+            w.end();
+        }
+        w.end();
+        w.start("a:rect")
+            .attr("l", 0)
+            .attr("t", 0)
+            .attr("r", "r")
+            .attr("b", "b")
+            .end();
+        w.start("a:pathLst");
+        for p in paths {
+            w.start("a:path")
+                .attr("w", c(p.w).max(0))
+                .attr("h", c(p.h).max(0));
+            if !p.fill {
+                w.attr("fill", "none");
+            }
+            if !p.stroke {
+                w.attr("stroke", 0);
+            }
+            for cmd in &p.commands {
+                match *cmd {
+                    PathCommand::MoveTo(x, y) => {
+                        w.start("a:moveTo");
+                        pt(w, x, y);
+                        w.end();
+                    }
+                    PathCommand::LineTo(x, y) => {
+                        w.start("a:lnTo");
+                        pt(w, x, y);
+                        w.end();
+                    }
+                    PathCommand::QuadTo(x1, y1, x, y) => {
+                        w.start("a:quadBezTo");
+                        pt(w, x1, y1);
+                        pt(w, x, y);
+                        w.end();
+                    }
+                    PathCommand::CubicTo(x1, y1, x2, y2, x, y) => {
+                        w.start("a:cubicBezTo");
+                        pt(w, x1, y1);
+                        pt(w, x2, y2);
+                        pt(w, x, y);
+                        w.end();
+                    }
+                    PathCommand::ArcTo(wr, hr, start, swing) => {
+                        w.start("a:arcTo")
+                            .attr("wR", c(wr).max(0))
+                            .attr("hR", c(hr).max(0))
+                            .attr("stAng", start)
+                            .attr("swAng", swing)
+                            .end();
+                    }
+                    PathCommand::Close => {
+                        w.start("a:close").end();
+                    }
+                }
+            }
+            w.end();
+        }
+        w.end();
+        w.end();
     }
 }
 

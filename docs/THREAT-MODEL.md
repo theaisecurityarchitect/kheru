@@ -82,6 +82,7 @@ its command line, and from one directory what the JSON names.
 | T10 | What was on a slide that was removed is still in the file | Parts nothing refers to are not written; titles in the properties and the preview go | `the_titles_of_old_slides_do_not_stay_in_the_properties`, `slides_are_removed_moved_and_added`, `nothing_leads_to_a_slide_that_is_gone` | ✅ |
 | T11 | **The JSON names a file that is none of its business** | Only names below one directory, without `..`; links are followed first and must end there | `links_do_not_lead_out_of_the_directory` | ◐ everything below that directory can be taken; a link changed at the very moment of reading is not noticed |
 | T12 | Data handed over reaches for more: placeholders in values, objects as elements | What a value holds is never read again, objects of the data are no elements | `data_gives_values_and_never_parts_of_a_presentation`, `data_is_not_read_as_a_template`, `what_the_data_holds_is_not_read_as_a_placeholder_in_a_file` | ✅ |
+| T23 | The source of a diagram, with its comments, can be read by whoever has the file | Told in FORMAT.md; only what the JSON gave as `source` is kept | `a_diagram_in_a_file_is_changed_by_its_source`, `printed_sources_hold_no_signs_that_steer_or_hide` | ◐ on purpose: without it the diagram could not be changed |
 
 ### The machine
 

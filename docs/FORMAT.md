@@ -1031,8 +1031,12 @@ element goes. `source` may also be an object in the JSON of Iteru.
 - A connection holds on to both of its nodes, and follows when one is moved,
   where a connector of PowerPoint takes nearly the way Iteru found. Where it
   would not, such as around other nodes, the line is an outline that stays
-  where it is. So are lines with ends PowerPoint does not have, as in entity
-  relationship and class diagrams.
+  where it is. PowerPoint does not have the ends of lines in class and entity
+  relationship diagrams: these lie with the box, in one group, and move with
+  it, while the line holds on to the box.
+- The source stays in the file with the shapes, comments included, so that
+  the diagram can be [changed](#new-diagrams) later. Whoever has the file can
+  read it.
 - Colours and font are those of the theme. Colours the diagram names itself
   (`style`, `classDef`, `themeVariables`) win, and so does a `theme` it
   names. User journeys, C4 diagrams, mind maps, treemaps and sankey diagrams
@@ -1356,6 +1360,7 @@ changes use.
 | `texts` | New text for any shape, by the name PowerPoint shows in its selection pane. A line end in a text starts a new line in the same paragraph. If several shapes have the name, all get the text, and that is reported. |
 | `pictures` | Another picture for a picture shape, by the name of the shape: a file name, or `{"src": ..., "alt": ...}` with a description for people who cannot see it. The description of the old picture does not stay. Place, size and frame of the shape stay; the picture is cut at the sides rather than distorted. |
 | `charts` | New data for charts, by the name of the shape, see [New data for charts and tables](#new-data-for-charts-and-tables). |
+| `diagrams` | Diagrams drawn anew, by the name of the shape, see [New diagrams](#new-diagrams). |
 | `tables` | New rows, columns and texts for tables, by the name of the shape, see the same place. |
 | `copy` | `true` leaves the slide as it is and makes a copy; everything else the change says is done to the copy. See [Copies of a slide](#copies-of-a-slide). |
 | `with` | Values by name that `fill` finds in this slide besides the data, see the same place. |
@@ -1449,6 +1454,31 @@ Row" in PowerPoint). For a table with a total that is not marked, or with
 several header rows, give `footer` or `header` as well. If any cells are
 merged the number of columns has to stay, and if some between header and
 footer are, the number of rows has to as well.
+
+### New diagrams
+
+```json
+{"slide": 5,
+ "diagrams": {"Order": {"replace": {"Pack": "Pack and weigh"}},
+              "Roles": "classDiagram\n  Person <|-- Buyer\n  Person <|-- Seller"}}
+```
+
+A diagram Kheru drew keeps its source in the file, also when PowerPoint saves
+it. `kheru diagrams file.pptx` prints the sources with the number of the slide
+and the name of the shape.
+
+- `replace` exchanges texts in the source, old to new and side by side; the
+  diagram is then drawn anew. `source`, or just a text, is a whole new one.
+- The new diagram takes the place of the old one, and its effects and its
+  place among the other shapes. If the old one had its full size and the new
+  one would come out smaller, it reaches as far as nothing else stands.
+- What was changed on the shapes in PowerPoint, such as places and colours, is
+  gone afterwards. If texts were changed, a warning says so.
+- With a whole `source`, any group, picture or shape with a place of its own
+  can give way to a diagram, also one Kheru did not make.
+- `alt` describes it, as for a new diagram.
+- Effects that move single parts of the old diagram have to be taken off
+  first, with `still` in a change before.
 
 ### Copies of a slide
 

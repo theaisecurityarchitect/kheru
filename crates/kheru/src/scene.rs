@@ -453,6 +453,8 @@ pub struct Shape {
     /// For a group: the chart it is a drawing of. Programs that know the
     /// kind of the chart show the chart, others the drawing.
     pub chart: Option<Box<TreeChart>>,
+    /// For the group of a diagram: what it was drawn from.
+    pub(crate) origin: Option<Box<crate::redraw::Origin>>,
 }
 
 impl Shape {
@@ -483,7 +485,7 @@ impl Shape {
         match &t.geometry {
             Geometry::Preset("ellipse", _) => ax * ax + ay * ay <= 1.0,
             Geometry::Preset("diamond", _) => ax + ay <= 1.0,
-            Geometry::Preset(..) => true,
+            Geometry::Preset(..) | Geometry::Held(_) => true,
             Geometry::Custom(paths, _) => paths
                 .iter()
                 .any(|p| p.fill && inside(p, f, cx + dx, cy + dy, work)),
@@ -513,6 +515,7 @@ impl Shape {
             finish: None,
             clip: None,
             chart: None,
+            origin: None,
         }
     }
 

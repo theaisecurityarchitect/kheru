@@ -54,6 +54,7 @@ pub(crate) fn of_outline(geometry: &Geometry, size: (f64, f64)) -> [Option<Hold>
             Some((i as u32, (f64::from(x) / 1.0e5, f64::from(y) / 1.0e5)))
         }),
         Geometry::Preset(name, handles) => of(name, handles, size),
+        Geometry::Held(_) => of("rect", &[], size),
     }
 }
 

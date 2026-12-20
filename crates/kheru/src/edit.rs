@@ -171,12 +171,12 @@ fn each_shape(
     false
 }
 
-fn tree(root: &mut Element) -> Option<&mut Element> {
+pub(crate) fn tree(root: &mut Element) -> Option<&mut Element> {
     root.child_mut(ns::P, "cSld")?.child_mut(ns::P, "spTree")
 }
 
 /// The names of the shapes of a slide, for hints: some of them, cut short.
-fn names(root: &mut Element) -> Vec<String> {
+pub(crate) fn names(root: &mut Element) -> Vec<String> {
     let mut out = Vec::new();
     if let Some(tree) = tree(root) {
         each_shape(tree, false, &mut |s, older| {
@@ -746,7 +746,7 @@ fn set_text(
 }
 
 /// Whether anything below an element still uses a relationship.
-fn uses_rel(e: &Element, rel: &str, depth: usize) -> bool {
+pub(crate) fn uses_rel(e: &Element, rel: &str, depth: usize) -> bool {
     e.attrs
         .iter()
         .any(|a| a.ns.as_deref() == Some(ns::R) && a.value == rel)
@@ -754,7 +754,7 @@ fn uses_rel(e: &Element, rel: &str, depth: usize) -> bool {
 }
 
 /// The relationships an element and everything below it use.
-fn rels_of(e: &Element, out: &mut Vec<String>, depth: usize) {
+pub(crate) fn rels_of(e: &Element, out: &mut Vec<String>, depth: usize) {
     out.extend(
         e.attrs
             .iter()
@@ -785,7 +785,7 @@ pub(crate) fn no_shape(b: &mut Builder, path: &str, name: &str, slide: usize, kn
 }
 
 /// Says that several shapes have the name that was asked for.
-fn several(b: &mut Builder, path: &str, name: &str, slide: usize, count: usize) {
+pub(crate) fn several(b: &mut Builder, path: &str, name: &str, slide: usize, count: usize) {
     if count > 1 {
         let short: String = name.chars().take(60).collect();
         b.warn(
@@ -1792,6 +1792,7 @@ fn set_one_tree(
             package,
             slide,
             &[shape],
+            &b.media,
             most.min(1 << 30) + 1,
             b.design,
             b.lang.as_deref(),
@@ -2449,6 +2450,7 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
             || !change.pictures.is_empty()
             || !change.charts.is_empty()
             || !change.tables.is_empty()
+            || !change.diagrams.is_empty()
             || change.notes.is_some()
             || !change.comments.is_empty()
             || change.hidden.is_some()
@@ -2461,6 +2463,7 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
             + change.pictures.len()
             + change.charts.len()
             + change.tables.len()
+            + change.diagrams.len()
             + change.animate.len();
         if !change.with.is_empty() && !(change.fill && change.slide.is_some()) {
             b.error(
@@ -2474,7 +2477,7 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
             b.error(
                 &path,
                 format!(
-                    "one change names up to {MAX_PER_CHANGE} texts, pictures, charts, tables and effects"
+                    "one change names up to {MAX_PER_CHANGE} texts, pictures, charts, tables, diagrams and effects"
                 ),
                 None,
             );
@@ -2523,6 +2526,7 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
                 && change.pictures.is_empty()
                 && change.charts.is_empty()
                 && change.tables.is_empty()
+                && change.diagrams.is_empty()
                 && change.animate.is_empty()
                 && change.build.is_none()
                 && !change.copy
@@ -2799,6 +2803,7 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
                     || !change.pictures.is_empty()
                     || !change.charts.is_empty()
                     || !change.tables.is_empty()
+                    || !change.diagrams.is_empty()
                     || change.hidden.is_some()
                     || change.transition.is_some()
                     || change.still
@@ -3178,6 +3183,21 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
                 let at = format!("{path}/tables/{}", step(name));
                 let language = lang.as_deref();
                 changed |= set_table(b, &mut root, (name, n), data, language, &mut budget, &at);
+            }
+            for (name, data) in &change.diagrams {
+                let at = format!("{path}/diagrams/{}", step(name));
+                if alt_fits(b, data.alt.as_ref(), &at) {
+                    let package = &mut file.package;
+                    changed |= crate::redraw::set_diagram(
+                        b,
+                        package,
+                        part,
+                        &mut root,
+                        (name, n),
+                        data,
+                        &at,
+                    );
+                }
             }
             changed |= crate::enliven::enliven(
                 b,
