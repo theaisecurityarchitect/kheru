@@ -469,7 +469,9 @@ fn attribute_is_safe(
         ));
     }
     let lower = local.to_ascii_lowercase();
-    if drawing && !note && lower.starts_with("on") && lower.len() > 2 {
+    // A bare "on" runs nothing either, but whatever begins so is refused,
+    // without asking which names a program takes for events.
+    if drawing && !note && lower.starts_with("on") {
         return Err(format!(
             "the SVG has the event handler \"{}\"; pictures that can run something are refused",
             short(&a.name)
@@ -863,6 +865,7 @@ mod tests {
         for bad in [
             format!("<svg {NS}><script>alert(1)</script></svg>"),
             format!(r#"<svg {NS} onload="x()"/>"#),
+            format!(r#"<svg {NS}><circle on="20"/></svg>"#),
             format!(r#"<svg {NS}><image href="https://example.org/a.png"/></svg>"#),
             format!(
                 r#"<svg {NS}><image xlink:href="file:///etc/passwd" xmlns:xlink="http://www.w3.org/1999/xlink"/></svg>"#
