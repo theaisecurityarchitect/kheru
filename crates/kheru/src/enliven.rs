@@ -38,12 +38,12 @@ const NAMES: [(&str, &str); 5] = [
 /// the slide was changed.
 pub(crate) fn enliven(
     b: &mut Builder,
-    file: &Template,
+    file: &mut Template,
     part: &str,
     root: &mut Element,
-    n: usize,
+    (n, path): (usize, &str),
     change: &Change,
-    path: &str,
+    stored: &mut BTreeMap<usize, String>,
 ) -> bool {
     if change.animate.is_empty() && change.build.is_none() {
         return false;
@@ -145,13 +145,18 @@ pub(crate) fn enliven(
             None,
         );
     }
+    let clips = crate::motion::heard(None, &shapes);
+    let package = &mut file.package;
+    let Some(sounds) = crate::edit::store_sounds(b, package, part, clips, stored, path) else {
+        return false;
+    };
     let all: Vec<(u32, &Shape)> = ids.iter().copied().zip(&shapes).collect();
     let mut w = XmlWriter::document();
     w.start("p:sld");
     for (name, uri) in NAMES {
         w.attr(name, uri);
     }
-    crate::timeline::write_timing(&mut w, &all);
+    crate::timeline::write_timing(&mut w, &all, &sounds);
     w.end();
     let made = kheru_ooxml::xml::parse(w.finish().as_bytes(), &b.limits.package);
     let timing = made.ok().and_then(|mut m| {

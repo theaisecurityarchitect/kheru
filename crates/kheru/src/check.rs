@@ -218,7 +218,19 @@ fn color_of(design: &Design, shape: &Shape, fill: &Fill, x: f64, y: f64) -> Opti
     if shape.flip.1 {
         y = f.y + f.bottom() - y;
     }
-    color_at(design, fill, f, x, y)
+    let color = color_at(design, fill, f, x, y)?;
+    let space = match &shape.kind {
+        ShapeKind::Text(t) => t.effects.as_ref().and_then(|e| e.space),
+        _ => None,
+    };
+    let Some(space) = space else {
+        return Some(color);
+    };
+    // Light and material change what is seen.
+    let (seen, hides) = space.face(design.rgb(&color).map(f64::from));
+    let [r, g, b] = seen.map(|c| c.round() as u8);
+    let alpha = f64::from(color.alpha.unwrap_or(100_000)) / 100_000.0;
+    Some(Color::rgb(r, g, b).with_alpha(alpha * hides))
 }
 
 /// The colours of a picture behind a slide, coarsely.

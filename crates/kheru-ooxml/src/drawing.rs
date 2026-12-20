@@ -5,6 +5,7 @@
 //! caller names it.
 
 use crate::color::Color;
+use crate::space::Space;
 use crate::units::Emu;
 use crate::xml::XmlWriter;
 
@@ -721,10 +722,12 @@ pub struct Effects {
     pub reflection: Option<Reflection>,
     /// Edges that fade out over this distance.
     pub soft_edge: Option<Emu>,
+    /// How it stands in space.
+    pub space: Option<Space>,
 }
 
 impl Effects {
-    /// Writes `a:effectLst`.
+    /// Writes `a:effectLst`, and how the shape stands in space.
     pub fn write(&self, w: &mut XmlWriter) {
         w.start("a:effectLst");
         if let Some((radius, color)) = &self.glow {
@@ -766,6 +769,9 @@ impl Effects {
                 .end();
         }
         w.end();
+        if let Some(space) = &self.space {
+            space.write(w);
+        }
     }
 }
 

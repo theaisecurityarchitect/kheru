@@ -1250,3 +1250,118 @@ fn words_that_take_too_long_are_told_once_where_the_time_is_given() {
     let paths: Vec<_> = found.iter().map(|p| p.path.as_str()).collect();
     assert_eq!(paths, ["/slides/0/elements/0/animate/1/gap"]);
 }
+
+/// A short WAV file.
+fn wav(level: u8) -> Vec<u8> {
+    let data = [level; 80];
+    let mut out = b"RIFF".to_vec();
+    out.extend((36 + data.len() as u32).to_le_bytes());
+    out.extend(b"WAVEfmt ");
+    out.extend(16u32.to_le_bytes());
+    for half in [1u16, 1] {
+        out.extend(half.to_le_bytes());
+    }
+    out.extend(8000u32.to_le_bytes());
+    out.extend(8000u32.to_le_bytes());
+    for half in [1u16, 8] {
+        out.extend(half.to_le_bytes());
+    }
+    out.extend(b"data");
+    out.extend((data.len() as u32).to_le_bytes());
+    out.extend(data);
+    out
+}
+
+fn sounds() -> Assets {
+    Assets::from([
+        ("a/ding.wav".to_owned(), wav(100)),
+        ("rain.wav".to_owned(), wav(200)),
+        (
+            "chime.mp3".to_owned(),
+            include_bytes!("../../../examples/chime.mp3").to_vec(),
+        ),
+    ])
+}
+
+const HEARD: &str = r#"{"kheru": 1, "slides": [
+    {"layout": "title_only", "title": "A", "transition": {"kind": "push", "sound": "a/ding.wav"}, "elements": [
+        {"type": "shape", "name": "Box", "x": 100, "y": 200, "width": 100, "height": 100,
+         "animate": {"effect": "fade", "sound": "rain.wav", "afterwards": "hide"}}]},
+    {"title": "B", "transition": {"kind": "cube", "sound": {"src": "rain.wav", "repeat": true}}},
+    {"title": "C", "transition": {"kind": "none", "sound": {"stop": true}}}]}"#;
+
+#[test]
+fn transitions_and_effects_are_heard() {
+    let out = render(HEARD.as_bytes(), &sounds(), &Limits::default()).unwrap();
+    let pkg = sound(&out.pptx);
+    let slide = |n: usize| text(&pkg, &format!("/ppt/slides/slide{n}.xml"));
+    let one = slide(1);
+    assert!(one.contains("<p:sndAc><p:stSnd><p:snd r:embed=\""), "{one}");
+    assert!(one.contains("name=\"ding.wav\"/></p:stSnd></p:sndAc></p:transition>"));
+    assert_eq!(one.matches("<p:subTnLst>").count(), 1);
+    assert_eq!(one.matches("<p:sndTgt r:embed=").count(), 1);
+    // In both forms, for programs that do not know the newer one.
+    assert_eq!(slide(2).matches("<p:stSnd loop=\"1\">").count(), 2);
+    assert!(slide(3).contains("<p:sndAc><p:endSnd/></p:sndAc>"));
+    // Each sound is stored once.
+    assert_eq!(pkg.names().filter(|n| n.ends_with(".wav")).count(), 2);
+}
+
+#[test]
+fn shapes_that_come_together_are_heard_once() {
+    let doc = r#"{"kheru": 1, "slides": [{"layout": "title_only", "title": "A", "elements": [
+        {"type": "cards", "x": 60, "y": 150, "width": 800, "height": 200, "items": [{"title": "A"}, {"title": "B"}],
+         "animate": {"effect": "fade", "sound": "rain.wav"BY}}]}]}"#;
+    for (by, n) in [("", 1), (r#", "by": "item""#, 2)] {
+        let out = render(
+            doc.replace("BY", by).as_bytes(),
+            &sounds(),
+            &Limits::default(),
+        );
+        let out = out.unwrap_or_else(|f| panic!("{f}"));
+        let xml = text(&sound(&out.pptx), "/ppt/slides/slide1.xml");
+        assert_eq!(xml.matches("<p:sndTgt").count(), n, "{by}");
+    }
+}
+
+#[test]
+fn sounds_that_cannot_be_are_refused() {
+    for (what, at) in [
+        (r#""chime.mp3""#, "/slides/0/transition/sound"),
+        (r#""gone.wav""#, "/slides/0/transition/sound"),
+        (r#"{"repeat": true}"#, "/slides/0/transition/sound"),
+        (
+            r#"{"src": "rain.wav", "stop": true}"#,
+            "/slides/0/transition/sound",
+        ),
+    ] {
+        let doc = format!(
+            r#"{{"kheru": 1, "slides": [{{"title": "A", "transition": {{"kind": "fade", "sound": {what}}}}}]}}"#
+        );
+        let f = check(doc.as_bytes(), &sounds(), &Limits::default()).unwrap_err();
+        assert_eq!(f.problems[0].path, at, "{what}: {f}");
+    }
+}
+
+#[test]
+fn sounds_change_in_a_file() {
+    let mut files = sounds();
+    let before = render(HEARD.as_bytes(), &files, &Limits::default()).unwrap();
+    files.insert("a.pptx".into(), before.pptx);
+    let edit = |changes: &str| {
+        let doc = format!(r#"{{"kheru": 1, "edit": "a.pptx", "changes": [{changes}]}}"#);
+        render(doc.as_bytes(), &files, &Limits::default()).unwrap_or_else(|f| panic!("{f}"))
+    };
+    let out = edit(
+        r#"{"slide": 1, "still": true, "transition": {"kind": "fade", "sound": "rain.wav"},
+            "animate": {"Box": {"effect": "zoom", "sound": "rain.wav"}}}"#,
+    );
+    let pkg = sound(&out.pptx);
+    let xml = text(&pkg, "/ppt/slides/slide1.xml");
+    assert!(!xml.contains("ding.wav"));
+    assert_eq!(xml.matches("name=\"rain.wav\"").count(), 2);
+    // Nothing is heard any more, and nothing of it stays.
+    let out = edit(r#"{"still": true, "transition": "none"}"#);
+    let pkg = sound(&out.pptx);
+    assert_eq!(pkg.names().filter(|n| n.ends_with(".wav")).count(), 0);
+}

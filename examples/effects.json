@@ -29,6 +29,18 @@
       {"type": "line", "from": [660, 330], "to": [900, 330], "stroke": {"paint": "accent1", "thickness": 6}, "alt": "", "glow": {"paint": "accent4", "radius": 8}},
       {"type": "table", "x": 60, "y": 400, "width": 840, "look": "striped", "shadow": true, "alt": "Two regions",
        "header": [["Region", "2025", "2026"]], "rows": [["North", "18.2", "19.6"]]}
+    ]},
+    {"layout": "title_only", "title": "Solid things can stand in space", "elements": [
+      {"type": "group", "alt": "Three layers lying over each other", "elements": [
+        {"type": "shape", "x": 70, "y": 290, "width": 260, "height": 170, "fill": "accent1", "alt": "", "three_d": {"view": "isometric_top", "depth": 16}},
+        {"type": "shape", "x": 70, "y": 220, "width": 260, "height": 170, "fill": "accent2", "alt": "", "three_d": {"view": "isometric_top", "depth": 16}},
+        {"type": "shape", "x": 70, "y": 150, "width": 260, "height": 170, "fill": "accent3", "alt": "", "three_d": {"view": "isometric_top", "depth": 16}}]},
+      {"type": "shape", "shape": "rounded", "x": 440, "y": 140, "width": 200, "height": 90, "fill": "accent1", "content": "A rounded edge", "three_d": true},
+      {"type": "shape", "shape": "ellipse", "x": 700, "y": 130, "width": 130, "height": 130, "fill": "accent2", "alt": "A ball", "three_d": {"bevel": {"kind": "round", "width": 65, "height": 65}, "material": "plastic"}},
+      {"type": "picture", "src": "hills.png", "alt": "Hills in a frame", "x": 440, "y": 300, "width": 200, "height": 130, "fit": "cover", "three_d": {"bevel": {"kind": "relaxed_inset", "width": 9, "height": 5}}},
+      {"type": "group", "alt": "Two blocks, turned together", "three_d": {"turn": {"x": 35, "y": 15}, "perspective": 45}, "elements": [
+        {"type": "shape", "x": 700, "y": 320, "width": 80, "height": 110, "fill": "accent1", "content": "A", "three_d": {"depth": 30}},
+        {"type": "shape", "x": 800, "y": 360, "width": 80, "height": 70, "fill": "accent2", "alt": "", "three_d": {"depth": 30}}]}
     ]}
   ]
 }

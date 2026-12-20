@@ -19,6 +19,7 @@ mod pixels;
 mod preset;
 mod raster;
 mod slide;
+mod solid;
 mod style;
 mod svg;
 mod text;

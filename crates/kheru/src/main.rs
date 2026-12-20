@@ -302,6 +302,15 @@ fn wanted(value: &serde_json::Value, depth: usize, out: &mut Vec<String>, clips:
                             clips.push(s.clone());
                         }
                     }
+                    // The sound of a transition or an effect: a name, or
+                    // an object with "src".
+                    v if key == "sound" => {
+                        let src = v.as_str().or_else(|| v.get("src")?.as_str());
+                        if let Some(s) = src.filter(|s| !s.starts_with("data:")) {
+                            out.push(s.to_owned());
+                            clips.push(s.to_owned());
+                        }
+                    }
                     // New pictures for shapes of a file: shape name to file name.
                     serde_json::Value::Object(pictures) if key == "pictures" => {
                         for picture in pictures.values() {

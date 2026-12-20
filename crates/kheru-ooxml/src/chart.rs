@@ -2,7 +2,7 @@
 //! workbook with the data the chart refers to.
 
 use crate::color::{Color, SchemeColor};
-use crate::drawing::{Fill, Line};
+use crate::drawing::{Effects, Fill, Line};
 use crate::error::{Error, Result};
 use crate::ns;
 use crate::opc::Package;
@@ -148,6 +148,8 @@ pub struct Series {
     pub labels: Option<DataLabels>,
     /// A trend line: `linear`, `exp`, `log`, `power` or `movingAvg`.
     pub trendline: Option<&'static str>,
+    /// Shadow, glow, soft edges and bevels of what the series draws.
+    pub effects: Option<Effects>,
     /// Whether the series only holds others in place and is not seen itself.
     pub hidden: bool,
     /// The formulas the values come from in the workbook, one per value;
@@ -625,6 +627,12 @@ fn write_marker(w: &mut XmlWriter, on: bool, color: &Color, style: &ChartStyle) 
     w.end();
 }
 
+fn write_effects(w: &mut XmlWriter, s: &Series) {
+    if let Some(e) = &s.effects {
+        e.write(w);
+    }
+}
+
 fn line_props(w: &mut XmlWriter, s: &Series, color: &Color, style: &ChartStyle, visible: bool) {
     w.start("c:spPr");
     if visible {
@@ -640,13 +648,15 @@ fn line_props(w: &mut XmlWriter, s: &Series, color: &Color, style: &ChartStyle, 
     } else {
         Line::none().write(w, "a:ln");
     }
+    write_effects(w, s);
     w.end();
 }
 
-fn area_props(w: &mut XmlWriter, color: &Color, outline: Option<Line>) {
+fn area_props(w: &mut XmlWriter, s: &Series, color: &Color, outline: Option<Line>) {
     w.start("c:spPr");
     color.write_solid(w);
     outline.unwrap_or_else(Line::none).write(w, "a:ln");
+    write_effects(w, s);
     w.end();
 }
 
@@ -695,15 +705,20 @@ fn write_series(
             }
         }
         PlotKind::Bar { .. } => {
-            area_props(w, &color, None);
+            area_props(w, s, &color, None);
             w.val("c:invertIfNegative", 0);
         }
-        PlotKind::Area { .. } => area_props(w, &color, None),
+        PlotKind::Area { .. } => area_props(w, s, &color, None),
         PlotKind::Pie | PlotKind::Doughnut { .. } => {
-            area_props(w, &color, Some(Line::solid(style.separator, Emu(19_050))));
+            area_props(
+                w,
+                s,
+                &color,
+                Some(Line::solid(style.separator, Emu(19_050))),
+            );
         }
         PlotKind::Bubble => {
-            area_props(w, &color.with_alpha(0.75), None);
+            area_props(w, s, &color.with_alpha(0.75), None);
             w.val("c:invertIfNegative", 0);
         }
         PlotKind::Line { markers, .. } => {
@@ -723,6 +738,7 @@ fn write_series(
                     ..Line::solid(color, s.line_width.unwrap_or(style.line_width))
                 }
                 .write(w, "a:ln");
+                write_effects(w, s);
                 w.end();
             } else {
                 line_props(w, s, &color, style, true);
@@ -746,7 +762,7 @@ fn write_series(
             PlotKind::Bar { .. } | PlotKind::Bubble => {
                 w.val("c:invertIfNegative", 0);
                 w.val("c:bubble3D", 0);
-                area_props(w, &c, None);
+                area_props(w, s, &c, None);
             }
             PlotKind::Line { .. } | PlotKind::Scatter { .. } | PlotKind::Radar { .. } => {
                 write_marker(w, true, &c, style);
@@ -754,11 +770,11 @@ fn write_series(
             }
             PlotKind::Pie | PlotKind::Doughnut { .. } => {
                 w.val("c:bubble3D", 0);
-                area_props(w, &c, Some(Line::solid(style.separator, Emu(19_050))));
+                area_props(w, s, &c, Some(Line::solid(style.separator, Emu(19_050))));
             }
             PlotKind::Area { .. } => {
                 w.val("c:bubble3D", 0);
-                area_props(w, &c, None);
+                area_props(w, s, &c, None);
             }
         }
         w.end();

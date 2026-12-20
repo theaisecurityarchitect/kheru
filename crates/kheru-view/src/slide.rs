@@ -16,6 +16,7 @@ use crate::custom;
 use crate::math;
 use crate::pixels::Pixels;
 use crate::preset::{self, Part};
+use crate::solid::Solid;
 use crate::style::{Effects, EndKind, Fill, Line, Look, fill_of, length, number, share, yes};
 use crate::text::{self, Align, Anchor, Face, OBJECT, Para, Space, Span};
 
@@ -101,6 +102,20 @@ struct Watch {
     missing: bool,
 }
 
+/// What is drawn of a shape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Only {
+    Body,
+    Words,
+}
+
+/// How a shape and its words stand in space.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Stand {
+    body: Option<Solid>,
+    words: Option<Solid>,
+}
+
 /// Everything one slide is drawn with.
 pub struct Page<'d, 'a> {
     pub deck: &'d Deck<'a>,
@@ -124,6 +139,14 @@ pub struct Page<'d, 'a> {
     layered: bool,
     /// Whether text is left out, as in the shadow of a table.
     wordless: bool,
+    /// Whether only the words of a shape are drawn, or only what is not
+    /// words, because it stands in space.
+    only: Option<Only>,
+    /// The marks of a series of a chart that has effects, kept until it is
+    /// complete.
+    pub marks: Option<Vec<Drawn>>,
+    /// How the group around is turned in space, and its middle.
+    camera: Option<(Solid, (f64, f64))>,
     /// Whether the line at hand is drawn without its effects, which are
     /// made of all of it, with its ends.
     bare: bool,
@@ -482,6 +505,9 @@ impl<'d, 'a> Page<'d, 'a> {
             watch: only.is_some().then(Watch::default),
             layered: false,
             wordless: false,
+            only: None,
+            marks: None,
+            camera: None,
             bare: false,
             formulas: std::cell::Cell::new(MAX_FORMULAS),
         };
@@ -759,11 +785,27 @@ impl<'d, 'a> Page<'d, 'a> {
             None => None,
         };
         let effects = self.look.effects(props.child(ns::A, "effectLst"), None);
-        if self.layers(&effects, "a group") {
+        if self.layers(&effects, false, "a group") {
             let m = self.zoom.then_inner(space.m).then_inner(frame.matrix());
-            return self.layer(&effects, &m, (&frame, 0.0), |page| {
-                page.group(el, source, space, depth);
-            });
+            return self.layer(
+                &effects,
+                &m,
+                (&frame, 0.0),
+                &Stand::default(),
+                None,
+                |page| {
+                    page.group(el, source, space, depth);
+                },
+            );
+        }
+        // What is in a group that is turned in space turns about its middle.
+        let outer = self.camera.clone();
+        if outer.is_none()
+            && let Some(solid) = Solid::of(props.child(ns::A, "scene3d"), None, &self.look)
+        {
+            let m = self.zoom.then_inner(space.m).then_inner(frame.matrix());
+            let center = m.apply(frame.w / 2.0, frame.h / 2.0);
+            self.camera = Some((solid.plane(), center));
         }
         let source = Source {
             group_fill: fill.as_ref(),
@@ -772,6 +814,7 @@ impl<'d, 'a> Page<'d, 'a> {
         for e in el.elements() {
             self.shape(e, source, inner, depth + 1);
         }
+        self.camera = outer;
     }
 
     /// A shape, a line or a picture.
@@ -886,21 +929,43 @@ impl<'d, 'a> Page<'d, 'a> {
                 ..Effects::default()
             }
         };
-        if self.layers(&apart, "a shape") {
+        let own = |n| props.iter().find_map(|p| p.child(ns::A, n));
+        let themed = styled(&self.look, "effectRef").and_then(|(i, _)| self.look.effect_style(i));
+        let part = |n| own(n).or_else(|| themed?.child(ns::A, n));
+        let body = Solid::of(part("scene3d"), part("sp3d"), &self.look);
+        let of_text = chain
+            .iter()
+            .filter_map(|e| e.child(ns::P, "txBody")?.child(ns::A, "bodyPr"))
+            .find(|b| b.child(ns::A, "scene3d").is_some() || b.child(ns::A, "sp3d").is_some());
+        let words = of_text.and_then(|b| {
+            Solid::of(
+                b.child(ns::A, "scene3d"),
+                b.child(ns::A, "sp3d"),
+                &self.look,
+            )
+        });
+        let (body, words) = match &self.camera {
+            Some((group, _)) => (
+                Some(body.map_or_else(|| group.clone(), |b| b.seen_as(group))),
+                words.map(|w| w.seen_as(group)),
+            ),
+            None => (body, words),
+        };
+        let stand = Stand { body, words };
+        if self.layers(&apart, stand != Stand::default(), "a shape") {
             self.bare = ends;
             // The outline reaches out of the shape by half its width.
             let rim = line.as_ref().map_or(0.0, |l| l.pen.width / 2.0);
-            self.layer(&apart, &m, (&frame, rim), |page| {
+            let center = self.camera.as_ref().map(|c| c.1);
+            self.layer(&apart, &m, (&frame, rim), &stand, center, |page| {
                 page.single(el, source, space);
             });
             self.bare = false;
             return;
         }
-        if props.iter().any(|p| {
-            p.child(ns::A, "sp3d")
-                .is_some_and(|s| s.elements().next().is_some())
-        }) {
-            self.look.note("shapes in three dimensions are drawn flat");
+        if stand != Stand::default() && self.only.is_none() {
+            self.look
+                .note("a shape in space within something that is drawn as a whole is flat");
         }
         let ground = self
             .ground
@@ -924,12 +989,17 @@ impl<'d, 'a> Page<'d, 'a> {
                 ..source
             };
             let fill = Fill::Group;
-            self.parts(&parts, &m, &fill, line.as_ref(), &effects, frame, source);
-        } else {
+            if self.only != Some(Only::Words) {
+                self.parts(&parts, &m, &fill, line.as_ref(), &effects, frame, source);
+            }
+        } else if self.only != Some(Only::Words) {
             self.parts(&parts, &m, &fill, line.as_ref(), &effects, frame, source);
         }
 
         // The text.
+        if self.only == Some(Only::Body) {
+            return;
+        }
         let Some(body) = el.child(ns::P, "txBody") else {
             return;
         };
@@ -1000,8 +1070,8 @@ impl<'d, 'a> Page<'d, 'a> {
     }
 
     /// Whether something has to be drawn by itself because of its effects.
-    fn layers(&mut self, effects: &Effects, what: &str) -> bool {
-        if *effects == Effects::default() || self.layered {
+    fn layers(&mut self, effects: &Effects, stands: bool, what: &str) -> bool {
+        if (*effects == Effects::default() && !stands) || self.layered {
             return false;
         }
         if self.watch.is_some() {
@@ -1023,6 +1093,8 @@ impl<'d, 'a> Page<'d, 'a> {
         effects: &Effects,
         m: &Matrix,
         (frame, rim): (&Frame, f64),
+        stand: &Stand,
+        center: Option<(f64, f64)>,
         draw: impl Fn(&mut Self),
     ) {
         if self.canvas.late() {
@@ -1030,13 +1102,47 @@ impl<'d, 'a> Page<'d, 'a> {
         }
         self.layered = true;
         let below = std::mem::take(&mut self.canvas.data);
-        let layer = {
+        let alone = |page: &mut Self, only: Option<Only>| {
+            page.only = only;
             let [black, white] = [0u8, 255].map(|ground| {
-                self.canvas.data = vec![ground; below.len()];
-                draw(self);
-                std::mem::take(&mut self.canvas.data)
+                page.canvas.data = vec![ground; below.len()];
+                draw(page);
+                std::mem::take(&mut page.canvas.data)
             });
-            crate::canvas::Layer::between(&black, &white, self.canvas.width)
+            page.only = None;
+            crate::canvas::Layer::between(&black, &white, page.canvas.width)
+        };
+        let layer = if *stand == Stand::default() {
+            alone(self, None)
+        } else {
+            let center = center.unwrap_or_else(|| m.apply(frame.w / 2.0, frame.h / 2.0));
+            let (body, words) = (
+                alone(self, Some(Only::Body)),
+                alone(self, Some(Only::Words)),
+            );
+            let size = (self.canvas.width, self.canvas.height);
+            let put = |flat: Option<crate::canvas::Layer>, solid: Option<&Solid>| {
+                let (Some(flat), Some(solid)) = (flat.as_ref(), solid) else {
+                    return flat;
+                };
+                solid.stand(flat, center, self.zoom.size(), size, || self.canvas.late())
+            };
+            let body = put(body, stand.body.as_ref());
+            // Words on a shape go with it and keep their colour.
+            let with = stand.body.as_ref().map(Solid::plane);
+            let words = put(words, stand.words.as_ref().or(with.as_ref()));
+            match (body, words) {
+                (Some(b), Some(w)) => {
+                    let [black, white] = [0u8, 255].map(|ground| {
+                        self.canvas.data = vec![ground; below.len()];
+                        self.canvas.lay(&b);
+                        self.canvas.lay(&w);
+                        std::mem::take(&mut self.canvas.data)
+                    });
+                    crate::canvas::Layer::between(&black, &white, self.canvas.width)
+                }
+                (b, w) => b.or(w),
+            }
         };
         self.canvas.data = below;
         self.layered = false;
@@ -1914,12 +2020,19 @@ impl<'d, 'a> Page<'d, 'a> {
                 .child(ns::A, "tblPr")
                 .and_then(|p| p.child(ns::A, "effectLst"));
             let effects = self.look.effects(list, None);
-            if self.layers(&effects, "a table") {
+            if self.layers(&effects, false, "a table") {
                 // The words of a table have no shadow and no reflection.
                 self.wordless = true;
-                self.layer(&effects, &m, (&frame, 0.0), |page| {
-                    page.graphic(el, source, space);
-                });
+                self.layer(
+                    &effects,
+                    &m,
+                    (&frame, 0.0),
+                    &Stand::default(),
+                    None,
+                    |page| {
+                        page.graphic(el, source, space);
+                    },
+                );
                 self.wordless = false;
                 self.layered = true;
                 self.graphic(el, source, space);
@@ -2418,6 +2531,14 @@ impl<'d, 'a> Page<'d, 'a> {
 
     /// Draws a fill or a line of a chart.
     pub fn chart_fill(&mut self, o: &Outline, m: &Matrix, fill: &Fill, w: f64, h: f64, part: &str) {
+        if let Some(marks) = &mut self.marks {
+            marks.push(Drawn {
+                outline: o.clone(),
+                m: *m,
+                paint: MarkPaint::Fill(fill.clone(), w, h),
+            });
+            return;
+        }
         let frame = Frame {
             w,
             h,
@@ -2432,6 +2553,14 @@ impl<'d, 'a> Page<'d, 'a> {
     }
 
     pub fn chart_line(&mut self, o: &Outline, m: &Matrix, line: &Line) {
+        if let Some(marks) = &mut self.marks {
+            marks.push(Drawn {
+                outline: o.clone(),
+                m: *m,
+                paint: MarkPaint::Line(line.clone()),
+            });
+            return;
+        }
         let source = Source {
             part: "",
             group_fill: None,
@@ -2439,6 +2568,75 @@ impl<'d, 'a> Page<'d, 'a> {
         };
         if let Some(c) = self.canvas.cover(o, m, Some(&line.pen)) {
             self.cover(&c, m, &line.fill, Frame::default(), source);
+        }
+    }
+}
+
+/// How many marks of a series get their effects one by one; more are taken
+/// together.
+const MAX_APART: usize = 60;
+
+/// Something a chart draws.
+pub struct Drawn {
+    outline: Outline,
+    m: Matrix,
+    paint: MarkPaint,
+}
+
+enum MarkPaint {
+    Fill(Fill, f64, f64),
+    Line(Line),
+}
+
+impl Page<'_, '_> {
+    /// Keeps the marks of a series from now on if it has effects.
+    pub fn begin_marks(&mut self, props: Option<&Element>) {
+        self.marks = props
+            .is_some_and(|p| {
+                ["effectLst", "sp3d"].iter().any(|n| {
+                    p.child(ns::A, n)
+                        .is_some_and(|e| e.elements().next().is_some())
+                })
+            })
+            .then(Vec::new);
+    }
+
+    /// Draws what was kept, with these effects.
+    pub fn end_marks(&mut self, props: Option<&Element>, m: &Matrix) {
+        let (Some(marks), Some(props)) = (self.marks.take(), props) else {
+            return;
+        };
+        let effects = self.look.effects(props.child(ns::A, "effectLst"), None);
+        // Nothing in a chart is turned.
+        let body = Solid::of(None, props.child(ns::A, "sp3d"), &self.look);
+        let stand = Stand { body, words: None };
+        let draw = |page: &mut Self, marks: &[Drawn]| {
+            for mark in marks {
+                match &mark.paint {
+                    MarkPaint::Fill(fill, w, h) => {
+                        page.chart_fill(&mark.outline, &mark.m, fill, *w, *h, "");
+                    }
+                    MarkPaint::Line(line) => page.chart_line(&mark.outline, &mark.m, line),
+                }
+            }
+        };
+        if !self.layers(&effects, stand != Stand::default(), "a chart") {
+            return draw(self, &marks);
+        }
+        // A bar and the line around it belong together.
+        let fills = |m: &Drawn| matches!(m.paint, MarkPaint::Fill(..));
+        let alone = marks.iter().filter(|m| fills(m)).count() <= MAX_APART;
+        for one in marks.chunk_by(|_, next| !(alone && fills(next))) {
+            let frame = Frame::default();
+            // The lines between slices lie over their edges.
+            let solid = stand != Stand::default() && one.iter().any(fills);
+            let (body, lines) = one.split_at(if solid { 1 } else { one.len() });
+            self.layer(&effects, m, (&frame, 0.0), &stand, None, |page| {
+                if page.only != Some(Only::Words) {
+                    draw(page, body);
+                }
+            });
+            draw(self, lines);
         }
     }
 }

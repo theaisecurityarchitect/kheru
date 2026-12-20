@@ -508,7 +508,10 @@ it for itself; `"none"` on a slide switches it off there.
 
 All of them take `duration` (seconds), `after` (the slide moves on by
 itself after so many seconds) and `click` (`false`: a click does not move
-on). `reveal`, `pan`, `flip`, `gallery`, `cube` and `morph` are newer than
+on). `sound` is a WAV file that plays as the slide appears, or an object:
+`{"src": "rain.wav", "repeat": true}` goes on until the next sound, and
+`{"stop": true}` ends what is playing; with the kind `none` the slide has
+only the sound. `reveal`, `pan`, `flip`, `gallery`, `cube` and `morph` are newer than
 the file format's first version; a program that does not know them fades.
 
 **What an element does.** `animate` on an element is an effect: a word, an
@@ -565,6 +568,9 @@ Every effect takes:
   a colour it takes, such as `muted` for points that are dealt with. A
   see-through colour is worked out against the background of the theme,
   since PowerPoint shows it in full here.
+- `sound`: a WAV file that plays as the effect starts; PowerPoint takes no
+  other kind here. With `by` it is heard at every step, and once where
+  several shapes come together.
 - `on`: the `name` of an element. The effect starts with a click on that
   element instead of a click on the slide. What has the same `on` is a
   sequence of its own: `click` waits for the next click on the element,
@@ -596,8 +602,7 @@ with an `animate` of its own keeps it and plays it when its turn comes.
 
 Every effect is written the way PowerPoint writes it when it is chosen
 there, so the animation pane shows it under its own name and it can be
-changed afterwards. Not yet: sounds that belong to an effect, and
-changing the movement of a file that is edited.
+changed afterwards.
 
 ## Colours, fills and lines
 
@@ -626,7 +631,11 @@ Boxes of text, shapes, curves, polygons, pictures and groups take:
 | `reflection` | `true`, `false`, or an object: `size` (how much of the element is seen in it, 0 to 1), `opacity` (how strong it begins, 0 to 1), `distance` and `blur` (up to 100 points each). It lies below the element; nothing keeps that place free. |
 | `soft_edge` | Edges that fade out over this distance, up to 100 points. |
 
-A line takes `shadow`, `glow` and `reflection`, a table `shadow` and
+| `three_d` | The element in space, see [below](#elements-in-space). |
+
+A chart takes `shadow`, `glow`, `soft_edge` and `three_d` for its bars,
+slices, areas and lines, and so does each of its series, in place of those of
+the chart. A line takes `shadow`, `glow` and `reflection`, a table `shadow` and
 `reflection`; the words of a table cast none. A group has its effects as a
 whole, also where its elements lie over each other.
 
@@ -638,6 +647,46 @@ An element with the shadow of the theme refers to it, so it follows when the
 theme is changed in PowerPoint. With a template, whose effects are its own,
 `true` gives a soft shadow downwards instead. Lines, groups and
 tables hold the shadow themselves and do not follow.
+
+### Elements in space
+
+`three_d` gives boxes of text, shapes, curves, polygons and pictures edges,
+depth, a material and light, and turns them in space. It stays a shape in the
+file, with PowerPoint's own settings for 3-D, and can be changed there.
+
+```json
+{"type": "shape", "content": "Step 1", "fill": "accent1",
+ "three_d": {"bevel": "round", "depth": 20, "turn": {"x": 30, "y": 15}}}
+```
+
+`true` is a soft round edge, `false` or `"none"` nothing. An object takes:
+
+| Field | Meaning |
+|---|---|
+| `bevel` | The edge in front: `true`, a form, or `{"kind": "round", "width": 8, "height": 4}`, up to 100 points each, 6 if left out. Forms are `round`, `relaxed_inset`, `angle`, `soft_round`, `slope`, `cross`, `riblet`, `convex`, `hard_edge`, `art_deco`, `divot` and `cool_slant`. |
+| `bevel_back` | The same at the back. |
+| `depth` | How deep it is, up to 600 points. Seen only where it is turned. |
+| `depth_paint` | The colour of its sides; that of the element if left out. |
+| `contour` | A line along its edges: a colour, a width, or `{"paint": ..., "thickness": ...}`. |
+| `material` | `warm_matte` (as usual), `matte`, `plastic`, `metal`, `dark_edge`, `soft_edge`, `flat`, `powder`, `translucent_powder`, `clear`. |
+| `light` | `three_point` (as usual), `balanced`, `soft`, `harsh`, `flood`, `contrasting`, `morning`, `sunrise`, `sunset`, `chilly`, `freezing`, `flat`, `two_point`, `glow`, `bright_room`. |
+| `light_angle` | How far the light is turned, in degrees. |
+| `view` | From where it is seen: `front`, `isometric_left`, `isometric_right`, `isometric_top`, `left`, `right`, `above`, `below`, `relaxed`. |
+| `turn` | Instead of a view, how it is turned, in degrees: `x` from side to side (30 shows its right side), `y` up and down (30 shows its top), `z` about the line of sight, against the clock. |
+| `perspective` | With `turn`: how strongly what is far off becomes smaller, from 0 to 120 degrees. |
+
+- A box of text without a fill and a line has nothing but its letters, so
+  they stand in space.
+- A group takes `light`, `view`, `turn` and `perspective`, and turns as a
+  whole; bevels, depth and material belong to its elements.
+- The light and the material change the colours: `powder` and `clear` are
+  nearly white whatever the fill is. The contrast of a text is measured on
+  what PowerPoint shows.
+- A turned element reaches out of its frame. Nothing keeps that place free.
+- Use it for things that are solid, such as a block or a layer. An edge on
+  every box says nothing and makes a slide restless. What a chart draws takes
+  edges, material and light but no depth and no turn, because its values could
+  not be read off any more.
 
 ## Pictures
 

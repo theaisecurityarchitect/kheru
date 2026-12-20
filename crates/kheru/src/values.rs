@@ -6,6 +6,7 @@ use kheru_ooxml::units::Emu;
 use serde_json::{Value, json};
 
 use crate::decode::{Cx, Decode, Defs, decode_map, object, suggest, words};
+use crate::depth::ThreeDSpec;
 
 /// The largest length accepted, in points. No slide is larger.
 pub const MAX_PT: f64 = 4032.0;
@@ -500,7 +501,7 @@ impl Decode for StrokeSpec {
 /// The longest blur, glow or soft edge, in points.
 const MAX_SOFT: f64 = 100.0;
 
-fn within(v: Option<Length>, key: &str, max: f64, cx: &mut Cx) -> bool {
+pub(crate) fn within(v: Option<Length>, key: &str, max: f64, cx: &mut Cx) -> bool {
     let ok = v.is_none_or(|l| (0.0..=max).contains(&l.0));
     if !ok {
         cx.key(key, |cx| cx.error(format!("0 to {max} points"), None));
@@ -724,6 +725,26 @@ object! {
         pub reflection: Option<ReflectionSpec>,
         /// Edges that fade out over this distance, up to 100 points.
         pub soft_edge: Option<Length>,
+        /// The element in space: `true` for a round edge, or an object with
+        /// bevel, depth, material, light and how it is turned.
+        pub three_d: Option<ThreeDSpec>,
+    }
+}
+
+object! {
+    /// How what a chart draws stands out from what is behind it.
+    pub struct ChartFinish {
+        /// A shadow below bars, slices, areas and lines: `true` for the one
+        /// of the theme, or one of its own.
+        pub shadow: Option<ShadowSpec>,
+        /// A glow around them.
+        pub glow: Option<GlowSpec>,
+        /// Edges that fade out over this distance, up to 100 points.
+        pub soft_edge: Option<Length>,
+        /// Round or cut edges, a material and light: `true`, or an object
+        /// with bevel, material and light. What a chart draws is never
+        /// turned and has no depth.
+        pub three_d: Option<ThreeDSpec>,
     }
 }
 

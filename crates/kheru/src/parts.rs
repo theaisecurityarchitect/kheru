@@ -1535,6 +1535,7 @@ impl Builder<'_> {
                     Trend::Logarithmic => "log",
                     Trend::MovingAverage => "movingAvg",
                 }),
+                effects: self.chart_effects(&s.finish, frame, &sp),
                 ..c::Series::default()
             };
             let secondary = secondary && !(xy || round);
@@ -2092,15 +2093,49 @@ impl Builder<'_> {
     }
 
     /// Makes a shape of a chart.
+    /// The effects of what a chart draws. Nothing of it can be turned.
+    fn chart_effects(
+        &mut self,
+        finish: &crate::values::ChartFinish,
+        frame: Rect,
+        path: &str,
+    ) -> Option<kheru_ooxml::drawing::Effects> {
+        let effects = self.finish(
+            &crate::values::Finish {
+                shadow: finish.shadow.clone(),
+                glow: finish.glow.clone(),
+                soft_edge: finish.soft_edge,
+                three_d: finish.three_d.clone(),
+                reflection: None,
+            },
+            frame,
+            path,
+        )?;
+        if effects.space.is_some_and(|s| s.turned() || s.depth.0 > 0) {
+            self.error(
+                &format!("{path}/three_d"),
+                "what a chart draws cannot be turned and has no depth: its values could not be read off any more",
+                Some("use only \"bevel\", \"contour\", \"material\" and \"light\" here"),
+            );
+        }
+        Some(effects)
+    }
+
     pub(crate) fn finish_chart(
         &mut self,
         e: &ChartEl,
-        chart: Chart,
+        mut chart: Chart,
         frame: Rect,
         path: &str,
         ph: Option<Ph>,
         out: &mut Vec<Shape>,
     ) {
+        if let Some(effects) = self.chart_effects(&e.finish, frame, path) {
+            let all = chart.plots.iter_mut().flat_map(|p| &mut p.series);
+            for s in all.filter(|s| !s.hidden && s.effects.is_none()) {
+                s.effects = Some(effects.clone());
+            }
+        }
         if let Err(problem) = chart.check() {
             self.error(path, format!("the chart cannot be drawn: {problem}"), None);
             return;

@@ -636,6 +636,11 @@ impl Look {
             .nth(at as usize)
     }
 
+    /// The style of the theme for the effects of a shape.
+    pub fn effect_style(&self, at: u32) -> Option<&Element> {
+        self.style("effectStyleLst", at.checked_sub(1)?)
+    }
+
     /// The line of a shape: what its elements say, the first before the
     /// others, then the style of the theme.
     pub fn line(&self, own: &[&Element], style: Option<(u32, Option<Rgba>)>) -> Option<Line> {

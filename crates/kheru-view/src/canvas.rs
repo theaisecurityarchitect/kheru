@@ -1171,6 +1171,7 @@ impl Default for Pen {
 }
 
 /// How much of each pixel something covers, and where.
+#[derive(Clone)]
 pub struct Cover {
     pub alpha: Vec<u8>,
     pub left: i64,
@@ -1307,6 +1308,7 @@ fn blur(from: &[u8], to: &mut [u8], w: usize, h: usize, r: usize) {
 
 /// Something drawn by itself: the colour of each pixel, already weakened by
 /// how much it covers, and that. It is only as large as what it shows.
+#[derive(Clone)]
 pub struct Layer {
     color: Vec<[u8; 3]>,
     /// How much it covers, and where.
@@ -1359,6 +1361,51 @@ impl Layer {
                 height: high,
             },
         })
+    }
+
+    /// From colours that are already weakened by how much they cover.
+    pub fn new(color: Vec<[u8; 3]>, cover: Cover) -> Self {
+        Self { color, cover }
+    }
+
+    /// The colour at a place of the picture, at full strength, and how much
+    /// is covered there, from 0 to 1.
+    pub fn at(&self, x: f64, y: f64) -> ([f64; 3], f64) {
+        let c = &self.cover;
+        let (x, y) = (x.floor() as i64 - c.left, y.floor() as i64 - c.top);
+        if !(0..c.width as i64).contains(&x) || !(0..c.height as i64).contains(&y) {
+            return ([0.0; 3], 0.0);
+        }
+        let i = y as usize * c.width + x as usize;
+        let alpha = f64::from(c.alpha[i]) / 255.0;
+        if alpha == 0.0 {
+            return ([0.0; 3], 0.0);
+        }
+        let full = self.color[i].map(|v| (f64::from(v) / alpha).min(255.0));
+        (full, alpha)
+    }
+
+    /// The same between the middles of the pixels around.
+    pub fn between_pixels(&self, x: f64, y: f64) -> ([f64; 3], f64) {
+        let (x, y) = (x - 0.5, y - 0.5);
+        let (u, v) = (x - x.floor(), y - y.floor());
+        let (mut color, mut alpha) = ([0.0; 3], 0.0);
+        for (dx, dy, part) in [
+            (0.5, 0.5, (1.0 - u) * (1.0 - v)),
+            (1.5, 0.5, u * (1.0 - v)),
+            (0.5, 1.5, (1.0 - u) * v),
+            (1.5, 1.5, u * v),
+        ] {
+            let (c, a) = self.at(x.floor() + dx, y.floor() + dy);
+            for i in 0..3 {
+                color[i] += c[i] * a * part;
+            }
+            alpha += a * part;
+        }
+        if alpha < 1e-3 {
+            return ([0.0; 3], 0.0);
+        }
+        (color.map(|c| c / alpha), alpha)
     }
 
     /// What it covers.

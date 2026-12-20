@@ -16,8 +16,8 @@ use crate::equation::{EquationEl, EquationShort, MathEl, Read};
 use crate::motion::{Animate, EffectSpec, Transition};
 use crate::refs::RefEl;
 use crate::values::{
-    Dim, Factor, FillSpec, Finish, GlowSpec, Length, OneOrMany, Paint, ReflectionSpec, ShadowSpec,
-    StrokeSpec, Weight,
+    ChartFinish, Dim, Factor, FillSpec, Finish, GlowSpec, Length, OneOrMany, Paint, ReflectionSpec,
+    ShadowSpec, StrokeSpec, Weight,
 };
 
 words! {
@@ -1444,6 +1444,7 @@ object! {
         /// A trend line: "linear", "exponential", "logarithmic" or "moving_average".
         pub trendline: Option<Trend>,
     }
+    flatten(finish: ChartFinish)
 }
 
 words! {
@@ -1537,7 +1538,7 @@ object! {
         /// the title and the names of the series.
         pub alt: Option<String>,
     }
-    flatten(place: Place)
+    flatten(place: Place, finish: ChartFinish)
     required(series)
 }
 

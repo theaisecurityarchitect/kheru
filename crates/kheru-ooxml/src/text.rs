@@ -388,6 +388,8 @@ pub struct BodyProps {
     /// How far the text is turned inside its shape, clockwise in 60 000ths
     /// of a degree.
     pub turn: i32,
+    /// How the letters stand in space.
+    pub space: Option<crate::space::Space>,
 }
 
 impl BodyProps {
@@ -434,6 +436,9 @@ impl BodyProps {
             Some(Autofit::Grow) => {
                 w.start("a:spAutoFit").end();
             }
+        }
+        if let Some(space) = &self.space {
+            space.write(w);
         }
         w.end();
     }

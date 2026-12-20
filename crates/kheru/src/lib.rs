@@ -19,6 +19,7 @@ pub mod check;
 mod code;
 mod curve;
 pub mod decode;
+pub mod depth;
 pub mod design;
 mod diagram;
 mod draw;

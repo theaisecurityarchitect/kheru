@@ -338,10 +338,52 @@ fn take_out(root: &mut Element, name: &str) -> bool {
     root.children.len() < before
 }
 
+/// Puts sounds into the file, each once, and says how the slide names them.
+/// `None` if one cannot be stored, which is reported.
+pub(crate) fn store_sounds(
+    b: &mut Builder,
+    package: &mut Package,
+    part: &str,
+    clips: BTreeSet<usize>,
+    stored: &mut BTreeMap<usize, String>,
+    path: &str,
+) -> Option<crate::motion::Sounds> {
+    let mut sounds = crate::motion::Sounds::new();
+    for clip in clips {
+        let name = match stored.get(&clip) {
+            Some(name) => name.clone(),
+            None => {
+                let kind = b.clips[clip].info.kind;
+                let name = package.free_name("/ppt/media/media", &format!(".{}", kind.extension()));
+                let data = b.clips[clip].data.clone();
+                if let Err(e) = package.put(&name, kind.content_type(), data) {
+                    b.error(path, e.to_string(), None);
+                    return None;
+                }
+                stored.insert(clip, name.clone());
+                name
+            }
+        };
+        sounds.insert(clip, package.relate(part, ns::rel::AUDIO, &name));
+    }
+    Some(sounds)
+}
+
+/// The relationships of a slide to the sounds its transition and its
+/// effects start.
+fn sound_rels(e: &Element, out: &mut Vec<String>, depth: usize) {
+    if e.is(ns::P, "snd") || e.is(ns::P, "sndTgt") {
+        rels_of(e, out, depth);
+    } else if depth < 300 {
+        e.elements().for_each(|c| sound_rels(c, out, depth + 1));
+    }
+}
+
 /// Sets how a slide appears.
 fn set_transition(
     root: &mut Element,
     new: Option<&crate::motion::Shift>,
+    sounds: &crate::motion::Sounds,
     limits: &kheru_ooxml::Limits,
 ) {
     take_out(root, "transition");
@@ -358,7 +400,7 @@ fn set_transition(
     for (name, uri) in names {
         w.attr(name, uri);
     }
-    crate::motion::write_transition(&mut w, new);
+    crate::motion::write_transition(&mut w, new, sounds);
     w.end();
     let Ok(made) = kheru_ooxml::xml::parse(w.finish().as_bytes(), limits) else {
         return;
@@ -2368,6 +2410,7 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
         spent: None,
     };
     let mut stored: BTreeMap<usize, String> = BTreeMap::new();
+    let mut stored_clips: BTreeMap<usize, String> = BTreeMap::new();
     let mut finished = true;
     // How many placeholders each change filled.
     let mut filled = vec![0usize; changes.len()];
@@ -2506,12 +2549,30 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
                 changed |= replace_all(&mut root, &usable.pairs, &mut usable.found, &mut budget, 0);
             }
             let n = origin[index];
+            let mut heard = Vec::new();
+            if change.still || shifts[k].is_some() {
+                sound_rels(&root, &mut heard, 0);
+            }
             if change.still {
                 changed |= take_out(&mut root, "timing");
             }
             if let Some(shift) = &shifts[k] {
-                set_transition(&mut root, shift.as_ref(), &b.limits.package);
+                let clips = crate::motion::heard(shift.as_ref(), &[]);
+                let at = format!("{path}/transition/sound");
+                let package = &mut file.package;
+                let Some(sounds) = store_sounds(b, package, part, clips, &mut stored_clips, &at)
+                else {
+                    break;
+                };
+                set_transition(&mut root, shift.as_ref(), &sounds, &b.limits.package);
                 changed = true;
+            }
+            // What is heard no more goes from the file.
+            heard.retain(|id| !uses_rel(&root, id, 0));
+            if !heard.is_empty() {
+                file.package
+                    .rels_mut(part)
+                    .retain(|r| !heard.contains(&r.id));
             }
             if change.slide.is_none() {
                 continue;
@@ -2699,7 +2760,15 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
                 let language = lang.as_deref();
                 changed |= set_table(b, &mut root, (name, n), data, language, &mut budget, &at);
             }
-            changed |= crate::enliven::enliven(b, file, part, &mut root, n, change, &path);
+            changed |= crate::enliven::enliven(
+                b,
+                file,
+                part,
+                &mut root,
+                (n, &path),
+                change,
+                &mut stored_clips,
+            );
             if let Some(hidden) = change.hidden {
                 if hidden {
                     root.set_attr("show", "0");
@@ -2739,6 +2808,7 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
         );
     }
     plan.media = stored.into_iter().collect();
+    plan.clips = stored_clips.into_iter().collect();
 
     // What was looked for and is nowhere is worth a word.
     if finished {

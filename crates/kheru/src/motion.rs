@@ -93,6 +93,68 @@ words! {
 }
 
 object! {
+    /// A sound that belongs to a transition, in detail.
+    pub struct SoundParts {
+        /// A WAV file.
+        pub src: Option<String>,
+        /// Plays again until the next sound.
+        pub repeat: bool,
+        /// Ends what is playing, instead of "src".
+        pub stop: bool,
+    }
+}
+
+/// A sound that belongs to a transition: the name of a file, or an object.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SoundSpec(pub SoundParts);
+
+impl Decode for SoundSpec {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        match v {
+            Value::String(src) => Some(Self(SoundParts {
+                src: Some(src.clone()),
+                ..SoundParts::default()
+            })),
+            other => {
+                let p = SoundParts::decode(other, cx)?;
+                if p.stop == p.src.is_some() {
+                    cx.error("a sound has either a \"src\" or \"stop\": true", None);
+                    return None;
+                }
+                Some(Self(p))
+            }
+        }
+    }
+    fn schema(defs: &mut Defs) -> Value {
+        let parts = SoundParts::schema(defs);
+        json!({
+            "anyOf": [{ "type": "string" }, parts]
+        })
+    }
+}
+
+/// A sound that a transition or an effect starts, checked.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sound {
+    /// The file, as an index into the scene's clips.
+    pub clip: usize,
+    /// What PowerPoint calls it.
+    pub name: String,
+}
+
+/// What a transition does with sound.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Ring {
+    /// Starts one, which may play again and again.
+    Start(Sound, bool),
+    /// Stops what is playing.
+    Stop,
+}
+
+/// The relationships of a slide to the sounds it starts, by clip.
+pub type Sounds = std::collections::BTreeMap<usize, String>;
+
+object! {
     /// How a slide appears, in detail.
     pub struct TransitionParts {
         /// The kind: "fade", "cut", "push", "wipe", "cover", "uncover",
@@ -116,6 +178,8 @@ object! {
         pub after: Option<Seconds>,
         /// Whether a click moves on from this slide.
         pub click: bool = true,
+        /// A WAV file that is heard, or an object.
+        pub sound: Option<SoundSpec>,
     }
     required(kind)
 }
@@ -615,6 +679,8 @@ object! {
         /// What becomes of the element with the click after the effect:
         /// "hide", or the colour it takes.
         pub afterwards: Option<Afterwards>,
+        /// A WAV file that is heard with it.
+        pub sound: Option<String>,
         /// A number that sets the order on the slide: lower plays earlier.
         /// Effects with the same number play in the order of the elements.
         pub order: i32,
@@ -697,6 +763,8 @@ pub struct Shift {
     pub after: Option<u32>,
     /// Whether a click moves on.
     pub click: bool,
+    /// What is to be heard.
+    pub sound: Option<Ring>,
 }
 
 /// An effect on a shape, checked and ready to write.
@@ -740,6 +808,8 @@ pub struct Effect {
     pub gap: Option<u32>,
     /// What becomes of the shape with the next click.
     pub afterwards: Option<Afterwards>,
+    /// A sound that starts with it.
+    pub sound: Option<Sound>,
     /// The name of the element a click on which starts the effect, and the
     /// place it was written at.
     pub on: Option<Box<(String, String)>>,
@@ -775,6 +845,7 @@ impl Effect {
             unit: Unit::Whole,
             gap: None,
             afterwards: None,
+            sound: None,
             on: None,
             at: String::new(),
             trigger: None,
@@ -927,8 +998,20 @@ impl Builder<'_> {
         } else {
             Edge::Right
         };
+        let sound = match &t.sound {
+            None => None,
+            Some(SoundSpec(SoundParts { src: None, .. })) => Some(Ring::Stop),
+            Some(SoundSpec(SoundParts {
+                src: Some(src),
+                repeat,
+                ..
+            })) => {
+                let sound = self.short_sound(src, &format!("{path}/sound"))?;
+                Some(Ring::Start(sound, *repeat))
+            }
+        };
         // A slide that moves on by itself needs no effect for it.
-        if t.kind == K::None && after.is_none() && t.click {
+        if t.kind == K::None && after.is_none() && t.click && sound.is_none() {
             return None;
         }
         Some(Shift {
@@ -941,6 +1024,7 @@ impl Builder<'_> {
             duration: duration.filter(|_| t.kind != K::None),
             after,
             click: t.click,
+            sound,
         })
     }
 
@@ -1184,6 +1268,10 @@ impl Builder<'_> {
                     Afterwards::Color(c) => Afterwards::Color(self.full(c)),
                     Afterwards::Hide => Afterwards::Hide,
                 }),
+                sound: e
+                    .sound
+                    .as_ref()
+                    .and_then(|s| self.short_sound(s, &format!("{path}/sound"))),
                 on: e
                     .on
                     .as_ref()
@@ -1349,6 +1437,10 @@ impl Builder<'_> {
                     e.start = follow(effect.start, j == 0, n == 0);
                     e.paragraphs = by == By::Paragraph && has_paragraphs(&shapes[k]);
                     e.chart = stepwise(&shapes[k], by, axes);
+                    if n > 0 {
+                        // Several shapes at the same moment are heard once.
+                        e.sound = None;
+                    }
                     split |= e.paragraphs;
                     shapes[k].effects.push(e);
                 }
@@ -1981,8 +2073,20 @@ impl Edge {
     }
 }
 
+/// The sounds a slide starts, as indexes into the clips.
+pub(crate) fn heard(shift: Option<&Shift>, shapes: &[Shape]) -> std::collections::BTreeSet<usize> {
+    let own = shift.and_then(|s| match &s.sound {
+        Some(Ring::Start(sound, _)) => Some(sound.clip),
+        _ => None,
+    });
+    let effects = shapes.iter().flat_map(|s| &s.effects);
+    own.into_iter()
+        .chain(effects.filter_map(|e| Some(e.sound.as_ref()?.clip)))
+        .collect()
+}
+
 /// Writes how a slide appears.
-pub fn write_transition(w: &mut XmlWriter, t: &Shift) {
+pub fn write_transition(w: &mut XmlWriter, t: &Shift, sounds: &Sounds) {
     use TransitionKind as K;
     let newer = matches!(
         t.kind,
@@ -2013,6 +2117,26 @@ pub fn write_transition(w: &mut XmlWriter, t: &Shift) {
         if t.black {
             w.attr("thruBlk", "1");
         }
+    };
+    let ring = |w: &mut XmlWriter| match &t.sound {
+        Some(Ring::Start(sound, again)) => {
+            let Some(rel) = sounds.get(&sound.clip) else {
+                return;
+            };
+            w.start("p:sndAc").start("p:stSnd");
+            if *again {
+                w.attr("loop", 1);
+            }
+            w.start("p:snd")
+                .attr("r:embed", rel)
+                .attr("name", &sound.name)
+                .end();
+            w.end().end();
+        }
+        Some(Ring::Stop) => {
+            w.start("p:sndAc").start("p:endSnd").end().end();
+        }
+        None => {}
     };
     let classic = |w: &mut XmlWriter| {
         match t.kind {
@@ -2062,6 +2186,7 @@ pub fn write_transition(w: &mut XmlWriter, t: &Shift) {
     if !newer && t.duration.is_none() {
         head(w, false);
         classic(w);
+        ring(w);
         w.end();
         return;
     }
@@ -2105,11 +2230,13 @@ pub fn write_transition(w: &mut XmlWriter, t: &Shift) {
         }
         _ => classic(w),
     }
+    ring(w);
     w.end(); // p:transition
     w.end(); // mc:Choice
     w.start("mc:Fallback");
     head(w, false);
     classic(w);
+    ring(w);
     w.end();
     w.end();
     w.end();

@@ -270,6 +270,28 @@ impl Builder<'_> {
         Some(index)
     }
 
+    /// Finds the sound of a transition or an effect. PowerPoint takes only
+    /// WAV files for these.
+    pub(crate) fn short_sound(&mut self, src: &str, path: &str) -> Option<crate::motion::Sound> {
+        let clip = self.load_clip(src, path, false)?;
+        if self.clips[clip].info.kind != clip::Kind::Wav {
+            self.error(
+                path,
+                "the sound of a transition or an effect is a WAV file; PowerPoint plays no other here",
+                Some("convert it to WAV, or place it with {\"type\": \"audio\"}"),
+            );
+            return None;
+        }
+        // What PowerPoint shows in its list, without what leads to it.
+        let name = if src.starts_with("data:") {
+            "sound.wav"
+        } else {
+            src.rsplit(['/', '\\']).next().unwrap_or(src)
+        };
+        let name = name.chars().take(120).collect();
+        Some(crate::motion::Sound { clip, name })
+    }
+
     /// The proportions of a film, if it can be loaded. Problems are
     /// reported when it is placed.
     pub(crate) fn film_aspect(&mut self, src: &str) -> Option<f64> {

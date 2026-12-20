@@ -9,7 +9,7 @@ use crate::media::Play;
 use kheru_ooxml::color::Color;
 
 use crate::motion::{
-    Afterwards, By, Edge, Effect, EffectKind, Part, Start, Unit, follow, parts, share,
+    Afterwards, By, Edge, Effect, EffectKind, Part, Sounds, Start, Unit, follow, parts, share,
 };
 use crate::scene::{Shape, ShapeKind};
 
@@ -116,6 +116,8 @@ const TURN_AWAY: [(u32, &str); 21] = [
 struct Timeline<'w> {
     w: &'w mut XmlWriter,
     next: u32,
+    /// The relationships to the sounds that effects start.
+    sounds: &'w Sounds,
 }
 
 impl Timeline<'_> {
@@ -349,8 +351,16 @@ impl Timeline<'_> {
         self.w.start("p:childTnLst");
         self.behaviours(item.target, e);
         self.w.end();
-        if let Some(what) = &e.afterwards {
-            self.afterwards(item.target, what);
+        let rel = e.sound.as_ref().and_then(|s| self.sounds.get(&s.clip));
+        if e.afterwards.is_some() || rel.is_some() {
+            self.w.start("p:subTnLst");
+            if let Some(what) = &e.afterwards {
+                self.afterwards(item.target, what);
+            }
+            if let (Some(rel), Some(sound)) = (rel, &e.sound) {
+                self.heard(id, rel, &sound.name);
+            }
+            self.w.end();
         }
         self.w.end();
         self.w.end();
@@ -636,9 +646,37 @@ impl Timeline<'_> {
         self.w.end();
     }
 
+    /// A sound that starts with an effect and plays to its end.
+    fn heard(&mut self, effect: u32, rel: &str, name: &str) {
+        self.w.start("p:audio").start("p:cMediaNode");
+        self.w
+            .start("p:cTn")
+            .attr("display", 0)
+            .attr("masterRel", "sameClick");
+        self.w.start("p:stCondLst");
+        self.w.start("p:cond").attr("evt", "begin").attr("delay", 0);
+        self.w.start("p:tn").attr("val", effect).end();
+        self.w.end().end();
+        self.w.start("p:endCondLst");
+        self.w
+            .start("p:cond")
+            .attr("evt", "onStopAudio")
+            .attr("delay", 0);
+        self.w.start("p:tgtEl").start("p:sldTgt").end().end();
+        self.w.end().end();
+        self.w.end();
+        self.w.start("p:tgtEl");
+        self.w
+            .start("p:sndTgt")
+            .attr("r:embed", rel)
+            .attr("name", name)
+            .end();
+        self.w.end();
+        self.w.end().end();
+    }
+
     /// What becomes of the shape with the next click.
     fn afterwards(&mut self, t: Target, what: &Afterwards) {
-        self.w.start("p:subTnLst");
         let (tag, name) = match what {
             Afterwards::Hide => ("p:set", "style.visibility"),
             Afterwards::Color(_) => ("p:animClr", "ppt_c"),
@@ -666,7 +704,6 @@ impl Timeline<'_> {
             }
             Afterwards::Color(c) => c.write(self.w),
         }
-        self.w.end();
         self.w.end();
         self.w.end();
     }
@@ -1490,7 +1527,7 @@ enum Build {
 
 /// Writes the timeline of a slide. `shapes` are the shapes that lie
 /// directly on the slide, each with the number it has in the file.
-pub fn write_timing(w: &mut XmlWriter, shapes: &[(u32, &Shape)]) {
+pub fn write_timing(w: &mut XmlWriter, shapes: &[(u32, &Shape)], sounds: &Sounds) {
     // What plays, in the order it plays.
     let mut items: Vec<Item> = Vec::new();
     // The build list: shape, group and how it is built.
@@ -1561,7 +1598,7 @@ pub fn write_timing(w: &mut XmlWriter, shapes: &[(u32, &Shape)]) {
     let by_itself = main.first().is_some_and(|i| i.start != Start::Click);
     let main = clicks(&main);
 
-    let mut t = Timeline { w, next: 2 };
+    let mut t = Timeline { w, next: 2, sounds };
     t.w.start("p:timing");
     t.w.start("p:tnLst");
     t.w.start("p:par");

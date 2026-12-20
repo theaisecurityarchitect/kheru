@@ -1468,6 +1468,17 @@ impl Builder<'_> {
         }
         let frame = around(&inner).unwrap_or_default();
         let effects = self.finish(&e.finish, frame, path);
+        if effects
+            .as_ref()
+            .and_then(|e| e.space)
+            .is_some_and(|s| s.solid())
+        {
+            self.error(
+                &format!("{path}/three_d"),
+                "a group can be lit and turned in space, but has no edges and no depth of its own",
+                Some("give \"bevel\", \"depth\", \"contour\" and \"material\" to its elements"),
+            );
+        }
         let mut shape = Shape::new("Group", frame, ShapeKind::Group(inner));
         shape.finish = effects;
         shape.path = path.to_owned();
@@ -1552,6 +1563,7 @@ impl Builder<'_> {
                 glow: e.glow.clone(),
                 reflection: e.reflection.clone(),
                 soft_edge: None,
+                three_d: None,
             },
             routed.frame,
             path,

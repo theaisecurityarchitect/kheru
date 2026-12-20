@@ -1710,6 +1710,7 @@ impl<'a> Builder<'a> {
             glow,
             reflection: finish.reflection.as_ref().and_then(reflection_of),
             soft_edge,
+            space: finish.three_d.as_ref().and_then(crate::depth::space_of),
         };
         (effects != Effects::default()).then_some(effects)
     }

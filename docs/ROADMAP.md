@@ -20,7 +20,7 @@ brackets say how far an open item is.
 
 ## 2. Design
 - [x] Themes with colours, fonts and effects; masters and layouts as real PowerPoint layouts
-      (six themes, a master and thirteen layouts with placeholders; the shadow of the theme, which cards and elements refer to; shadows, also inner ones, glows and soft edges on elements, looked at in PowerPoint with `examples/effects.json`. The same and reflections on lines, groups and tables, as PowerPoint draws them. Not yet: bevels and other 3-D effects; effects on charts)
+      (six themes, a master and thirteen layouts with placeholders; the shadow of the theme, which cards and elements refer to; shadows, also inner ones, glows and soft edges on elements, looked at in PowerPoint with `examples/effects.json`. The same and reflections on lines, groups and tables, as PowerPoint draws them. Bevels, depth and turning in space, and effects on charts: see part 7)
 - [x] A layout for every common purpose: title, section, text, two columns, picture, comparison, quote, numbers, timeline, table, chart, team, statement, closing
 - [x] Placement by layout, by grid or exact
       (tested in `tests/placement.rs`, described in `docs/FORMAT.md`)
@@ -74,6 +74,32 @@ brackets say how far an open item is.
 - [x] Accessibility: titles, reading order, alternative text, language
       (a title on every slide, unseen where the layout shows none; warnings for a missing title, picture description or table header; text-less shapes marked as decoration; the language on every piece of text of slides and notes, and once in every chart. An independent review found thirteen things, which are fixed and tested. Checked in the file and after PowerPoint saved it again. Not yet: listening with a screen reader)
 - [x] Slides as pictures, to check them without PowerPoint
-      (crate `kheru-view`: draws the finished file, also of other programs: text, shapes, pictures, tables, charts, diagrams, formulas, shadows; single slides or all on one sheet. All twelve examples compared with PowerPoint slide by slide. What cannot be drawn is said. All preset shapes, with their handles and shades, were laid beside PowerPoint's, and the room for text in each was measured there. Backgrounds of the theme, pictures in changed colours or laid side by side, and shapes that show the background were compared with twelve designs of PowerPoint. Not yet: other fonts than Liberation Sans, joined Arabic, EMF and WMF, 3-D)
+      (crate `kheru-view`: draws the finished file, also of other programs: text, shapes, pictures, tables, charts, diagrams, formulas, shadows; single slides or all on one sheet. All twelve examples compared with PowerPoint slide by slide. What cannot be drawn is said. All preset shapes, with their handles and shades, were laid beside PowerPoint's, and the room for text in each was measured there. Backgrounds of the theme, pictures in changed colours or laid side by side, and shapes that show the background were compared with twelve designs of PowerPoint. Not yet: other fonts than Liberation Sans, joined Arabic, EMF and WMF)
 - [x] Encryption with a password
       (AES-256 as a current Office writes it, with the crate `office-lock` of Heseb; a template or a file to change that is encrypted is opened with it. PowerPoint for Mac asked for the password and opened the file)
+
+## 7. What was left for later
+Everything the notes above call "not yet", as a list to work off. Kheru is not
+finished before it is done; what turns out to be impossible is said here with
+the reason.
+- [x] Bevels, depth, materials, light and turning in space (`three_d`)
+      (twelve edges, ten materials, fifteen lights, nine views and free turns with perspective, on elements, groups and letters; looked at in PowerPoint. What light and material make of a colour was measured there, so that the contrast of a text is checked against what is seen)
+- [x] Shadows, glows, soft edges and bevels on charts
+      (for all of a chart or for a series; every kind looked at in PowerPoint)
+- [ ] Sunburst and treemap as charts of PowerPoint, and the other kinds of PowerPoint 2016; changing their data in a file
+- [x] Sounds with transitions and effects
+      (WAV, once or until the next sound, or an end to it; also in a file that is changed, where a sound nothing plays any more is taken out. PowerPoint opens it and writes every sound back)
+- [ ] The rarer effects of PowerPoint and its ready-made ways of a move
+- [ ] Bookmarks in films, effects started by them, and films on the web as a link
+- [ ] Icons in a line of text
+- [ ] A group scaled as a whole; lines that stay at a point a handle moves; the inside of an outline that crosses itself
+- [ ] Attached lines for class and entity relationship diagrams; a diagram in a file changed by its source
+- [ ] Boxes of diagrams (SmartArt) added and taken away
+- [ ] The variants of a design saved as .thmx
+- [ ] Whether a chart proves its title
+- [x] Slides as pictures: 3-D
+      (edges, depth, all 43 views, perspective, materials and lights, worked out from balls and blocks PowerPoint drew, and laid beside its slides)
+- [ ] Slides as pictures: other fonts, joined Arabic, EMF and WMF, ink
+- [ ] SVG: filters with noise, light and distortion, and the four ways of mixing whole colours
+- [ ] Looked at: animations in Keynote, formulas in other programs, the mark of a comment, subtitles while a film plays, a click on an element while presenting, a screen reader
+- [ ] Fuzzing that runs by itself

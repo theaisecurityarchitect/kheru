@@ -107,6 +107,8 @@ pub struct Plan {
     /// Pictures that are already in the file: their number among the
     /// pictures of the scene, and the name of their part.
     pub media: Vec<(usize, String)>,
+    /// Sounds that are already in the file, in the same way.
+    pub clips: Vec<(usize, String)>,
     /// Comments to add to slides that stay, by the name of the slide's part.
     pub comments: Vec<(String, Vec<Comment>)>,
 }
@@ -668,23 +670,26 @@ impl Writer<'_> {
         Ok(name)
     }
 
+    /// The part a sound or film is in, which is written once.
+    fn clip_part(&mut self, index: usize) -> Result<String, Error> {
+        if let Some(name) = &self.clip_parts[index] {
+            return Ok(name.clone());
+        }
+        let clip = &self.scene.clips[index];
+        let kind = clip.info.kind;
+        let name = self
+            .pkg
+            .free_name("/ppt/media/media", &format!(".{}", kind.extension()));
+        self.pkg
+            .put(&name, kind.content_type(), clip.data.clone())?;
+        self.clip_parts[index] = Some(name.clone());
+        Ok(name)
+    }
+
     /// The relationships of a part to a sound or film: the one every
     /// program follows, and the one PowerPoint plays from.
     fn clip_rels(&mut self, part: &str, play: &Play) -> Result<(String, String), Error> {
-        let name = match &self.clip_parts[play.clip] {
-            Some(name) => name.clone(),
-            None => {
-                let clip = &self.scene.clips[play.clip];
-                let kind = clip.info.kind;
-                let name = self
-                    .pkg
-                    .free_name("/ppt/media/media", &format!(".{}", kind.extension()));
-                self.pkg
-                    .put(&name, kind.content_type(), clip.data.clone())?;
-                self.clip_parts[play.clip] = Some(name.clone());
-                name
-            }
-        };
+        let name = self.clip_part(play.clip)?;
         let kind = if play.video {
             ns::rel::VIDEO
         } else {
@@ -915,7 +920,7 @@ impl Writer<'_> {
         w.end();
         let themed = self.themed(t.effects.as_ref());
         let upright = shape.rotate == 0.0 && shape.flip == (false, false);
-        let props = if t.ph.is_some() && t.inherit_frame && upright {
+        let mut props = if t.ph.is_some() && t.inherit_frame && upright {
             ShapeProps {
                 fill: t.fill.clone(),
                 line: t.line.clone(),
@@ -930,6 +935,13 @@ impl Writer<'_> {
                 effects: t.effects.clone().filter(|_| !themed),
             }
         };
+        // Where there are only words, it is they that stand in space.
+        let bare = |f: &Option<Fill>| matches!(f, None | Some(Fill::None));
+        let words = bare(&props.fill) && props.line.as_ref().is_none_or(|l| bare(&l.fill));
+        let space = props
+            .effects
+            .as_mut()
+            .and_then(|e| e.space.take_if(|_| words));
         props.write(w, "p:spPr");
         if themed {
             write_theme_effect(w);
@@ -940,6 +952,7 @@ impl Writer<'_> {
         if shape.flip.1 && !t.text.is_blank() {
             body.props.turn = angle(180.0);
         }
+        body.props.space = space;
         body.write(w, "p:txBody");
         w.end();
         Ok(())
@@ -1505,8 +1518,13 @@ impl Writer<'_> {
             w.start("a:masterClrMapping").end();
         }
         w.end();
+        let mut sounds = crate::motion::Sounds::new();
+        for clip in crate::motion::heard(slide.transition.as_ref(), &slide.shapes) {
+            let name = self.clip_part(clip)?;
+            sounds.insert(clip, self.pkg.relate(&part, ns::rel::AUDIO, &name));
+        }
         if let Some(t) = &slide.transition {
-            crate::motion::write_transition(&mut w, t);
+            crate::motion::write_transition(&mut w, t, &sounds);
         }
         // The shapes that lie on the slide itself, with their numbers: a
         // group counts as one, and takes a number for each shape in it.
@@ -1516,7 +1534,7 @@ impl Writer<'_> {
             targets.push((next, shape));
             number(std::slice::from_ref(shape), &mut next, &mut Vec::new());
         }
-        crate::timeline::write_timing(&mut w, &targets);
+        crate::timeline::write_timing(&mut w, &targets, &sounds);
         self.pkg.put_xml(&part, CT_SLIDE, w.finish())?;
 
         if let Some(notes) = slide.notes.as_ref().filter(|_| has_notes_master) {
@@ -2764,18 +2782,16 @@ fn write_into(
             .clone()
             .unwrap_or_else(|| pkg.free_name("/ppt/notesMasters/notesMaster", ".xml")),
         pkg,
-        media_parts: {
-            // Pictures the changes already put into the file are not
-            // stored a second time.
-            let mut parts = vec![None; scene.media.len()];
-            for (index, name) in scene.plan.map(|p| p.media.as_slice()).unwrap_or_default() {
-                if let Some(slot) = parts.get_mut(*index) {
-                    *slot = Some(name.clone());
-                }
-            }
-            parts
-        },
-        clip_parts: vec![None; scene.clips.len()],
+        // What a change put into the file already is not stored a second
+        // time.
+        media_parts: known_parts(
+            scene.media.len(),
+            scene.plan.map(|p| p.media.as_slice()).unwrap_or_default(),
+        ),
+        clip_parts: known_parts(
+            scene.clips.len(),
+            scene.plan.map(|p| p.clips.as_slice()).unwrap_or_default(),
+        ),
         track_parts: std::collections::HashMap::new(),
         layout_parts,
         design: scene.design,
@@ -2963,4 +2979,15 @@ fn write_into(
     }
     sweep(&mut wr.pkg);
     pack(scene, &wr.pkg)
+}
+
+/// The parts of `count` pictures or sounds, as far as they are in the file.
+fn known_parts(count: usize, known: &[(usize, String)]) -> Vec<Option<String>> {
+    let mut parts = vec![None; count];
+    for (index, name) in known {
+        if let Some(slot) = parts.get_mut(*index) {
+            *slot = Some(name.clone());
+        }
+    }
+    parts
 }

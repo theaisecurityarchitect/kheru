@@ -939,6 +939,7 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
             let outer = if ring { inner + thick } else { full };
             let mut at = start;
             let mut labels = Vec::new();
+            self.page.begin_marks(c(s.el, "spPr"));
             for (i, v) in s.values.iter().enumerate() {
                 let part = v.unwrap_or(0.0).abs() / total;
                 let swing = part * 360.0;
@@ -1024,6 +1025,7 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                 }
                 at += swing;
             }
+            self.page.end_marks(c(s.el, "spPr"), &self.m);
             for (text, p, side, look) in labels {
                 self.say_lines(&text, p.0, p.1, side, &look);
             }
@@ -1089,6 +1091,7 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                     })
                     .collect();
                 let o = Outline::polygon(&ring);
+                self.page.begin_marks(c(s.el, "spPr"));
                 if filled {
                     let fill = self.fill_for(s, usize::MAX, false);
                     self.page.chart_fill(&o, &self.m, &fill, w, h, "");
@@ -1097,6 +1100,7 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                 if let Some(l) = self.line_for(c(s.el, "spPr"), usual, 2.25) {
                     self.page.chart_line(&o, &self.m, &l);
                 }
+                self.page.end_marks(c(s.el, "spPr"), &self.m);
                 for (i, p) in ring.iter().enumerate() {
                     if self.page.canvas.late() {
                         return;
@@ -1527,6 +1531,7 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                 if self.page.canvas.late() {
                     return;
                 }
+                self.page.begin_marks(c(s.el, "spPr"));
                 // The points of the series on the slide, and what is below.
                 let mut tops: Vec<Option<(f64, f64)>> = Vec::new();
                 let mut feet: Vec<(f64, f64)> = Vec::new();
@@ -1664,6 +1669,7 @@ impl<'e> Drawing<'_, '_, '_, 'e> {
                     }
                     _ => {}
                 }
+                self.page.end_marks(c(s.el, "spPr"), &self.m);
                 if let Some(t) = c(s.el, "trendline") {
                     self.trend(t, s, &tops, plot_area);
                 }
