@@ -343,6 +343,80 @@ words! {
         Underline = "underline",
         /// A wave runs through it.
         Wave = "wave",
+        /// It is seen for a moment.
+        Flash = "flash",
+        /// It comes along a spiral.
+        Spiral = "spiral",
+        /// It comes back like a boomerang.
+        Boomerang = "boomerang",
+        /// Letter by letter, each in two other colours first.
+        ColorReveal = "color_reveal",
+        /// It rises through the slide like the names after a film.
+        Credits = "credits",
+        /// It moves a little to the right while it is uncovered.
+        Ease = "ease",
+        /// It drifts down like a leaf.
+        Drift = "drift",
+        /// It shoots in and leans as it stops.
+        LightSpeed = "light_speed",
+        /// It grows while it turns twice around.
+        Pinwheel = "pinwheel",
+        /// Its letters fall and swing into place.
+        Swish = "swish",
+        /// A thin line comes and opens.
+        ThinLine = "thin_line",
+        /// Its letters come one after the other from the left.
+        Unfold = "unfold",
+        /// Its letters crack like a whip.
+        Whip = "whip",
+        /// It comes in a half circle from below.
+        Revolve = "revolve",
+        /// It is slung through the slide and stands up.
+        Sling = "sling",
+        /// It grows from below the middle and flies to its place.
+        Zip = "zip",
+        /// It comes along an arc and becomes smaller.
+        Arc = "arc",
+        /// It glides in and opens to its width.
+        Glide = "glide",
+        /// Its letters fall in and turn over.
+        Flip = "flip",
+        /// Its letters shimmer one after the other.
+        Shimmer = "shimmer",
+        /// It rises as a wide line and opens.
+        Fold = "fold",
+        /// It turns about its standing axis, without a fade.
+        Twirl = "twirl",
+        /// Its text is bold for a moment.
+        BoldFlash = "bold_flash",
+        /// It takes another colour with a blow.
+        Blast = "blast",
+        /// Another colour is brushed on letter by letter.
+        BrushColor = "brush_color",
+        /// It blends into another colour.
+        ColorBlend = "color_blend",
+        /// A wave of another colour runs through its letters.
+        ColorWave = "color_wave",
+        /// Its colours move a third of the circle back.
+        HueBack = "hue_back",
+        /// Its letters grow and take another colour.
+        GrowWithColor = "grow_with_color",
+        /// Its text becomes bold, slanted, underlined and takes another colour.
+        StyleEmphasis = "style_emphasis",
+        /// It grows upwards and takes another colour, and goes back.
+        VerticalGrow = "vertical_grow",
+        /// It comes slowly from an edge of the slide.
+        CrawlIn = "crawl_in",
+        /// Its colours move a third of the circle on.
+        HueOn = "hue_on",
+        /// Its text takes another font.
+        Font = "font",
+        /// Its text becomes larger or smaller.
+        FontSize = "font_size",
+        /// Its text becomes slanted.
+        Italic = "italic",
+        /// Its text becomes bold letter by letter.
+        BoldReveal = "bold_reveal",
         /// It moves along a path.
         Move = "move",
         /// The film or sound plays.
@@ -405,6 +479,50 @@ words! {
         ExpandOut = "expand_out",
         /// It becomes wider while it fades out.
         CompressOut = "compress_out",
+        /// It flashes once and is gone.
+        FlashOut = "flash_out",
+        /// It leaves along a spiral.
+        SpiralOut = "spiral_out",
+        /// It is thrown like a boomerang.
+        BoomerangOut = "boomerang_out",
+        /// Letter by letter, each in two other colours last.
+        ColorRevealOut = "color_reveal_out",
+        /// It sinks through the slide.
+        CreditsOut = "credits_out",
+        /// It moves a little to the left while it fades out.
+        EaseOut = "ease_out",
+        /// It is blown up and away like a leaf.
+        DriftOut = "drift_out",
+        /// It leans and shoots away.
+        LightSpeedOut = "light_speed_out",
+        /// It shrinks while it turns twice around.
+        PinwheelOut = "pinwheel_out",
+        /// Its letters tip over and fall.
+        SwishOut = "swish_out",
+        /// It closes to a thin line and leaves.
+        ThinLineOut = "thin_line_out",
+        /// Its letters leave one after the other to the left.
+        UnfoldOut = "unfold_out",
+        /// Its letters leave like the crack of a whip.
+        WhipOut = "whip_out",
+        /// It leaves in a half circle to below.
+        RevolveOut = "revolve_out",
+        /// It lies down and is slung away.
+        SlingOut = "sling_out",
+        /// It flies below the middle and shrinks.
+        ZipOut = "zip_out",
+        /// It leaves along an arc and becomes larger.
+        ArcOut = "arc_out",
+        /// It closes and glides away.
+        GlideOut = "glide_out",
+        /// Its letters turn over and fall away.
+        FlipOut = "flip_out",
+        /// It closes to a wide line and sinks.
+        FoldOut = "fold_out",
+        /// It turns about its standing axis until it is gone.
+        TwirlOut = "twirl_out",
+        /// It leaves slowly to an edge of the slide.
+        CrawlOut = "crawl_out",
     }
 }
 
@@ -440,6 +558,28 @@ impl EffectKind {
             Self::SpinnerOut => Self::Spinner,
             Self::ExpandOut => Self::Expand,
             Self::CompressOut => Self::Compress,
+            Self::CrawlOut => Self::CrawlIn,
+            Self::FlashOut => Self::Flash,
+            Self::SpiralOut => Self::Spiral,
+            Self::BoomerangOut => Self::Boomerang,
+            Self::ColorRevealOut => Self::ColorReveal,
+            Self::CreditsOut => Self::Credits,
+            Self::EaseOut => Self::Ease,
+            Self::DriftOut => Self::Drift,
+            Self::LightSpeedOut => Self::LightSpeed,
+            Self::PinwheelOut => Self::Pinwheel,
+            Self::SwishOut => Self::Swish,
+            Self::ThinLineOut => Self::ThinLine,
+            Self::UnfoldOut => Self::Unfold,
+            Self::WhipOut => Self::Whip,
+            Self::RevolveOut => Self::Revolve,
+            Self::SlingOut => Self::Sling,
+            Self::ZipOut => Self::Zip,
+            Self::ArcOut => Self::Arc,
+            Self::GlideOut => Self::Glide,
+            Self::FlipOut => Self::Flip,
+            Self::FoldOut => Self::Fold,
+            Self::TwirlOut => Self::Twirl,
             other => other,
         }
     }
@@ -475,6 +615,28 @@ impl EffectKind {
                 | Self::Spinner
                 | Self::Expand
                 | Self::Compress
+                | Self::CrawlIn
+                | Self::Flash
+                | Self::Spiral
+                | Self::Boomerang
+                | Self::ColorReveal
+                | Self::Credits
+                | Self::Ease
+                | Self::Drift
+                | Self::LightSpeed
+                | Self::Pinwheel
+                | Self::Swish
+                | Self::ThinLine
+                | Self::Unfold
+                | Self::Whip
+                | Self::Revolve
+                | Self::Sling
+                | Self::Zip
+                | Self::Arc
+                | Self::Glide
+                | Self::Flip
+                | Self::Fold
+                | Self::Twirl
         )
     }
 
@@ -486,7 +648,13 @@ impl EffectKind {
     /// How long the effect takes when nothing is said, in thousandths of
     /// a second.
     fn usual(self) -> u32 {
+        if let Some(r) = crate::rare::recipe(self) {
+            return r.total;
+        }
         match self.coming() {
+            Self::CrawlIn => 5000,
+            Self::FontSize => 2000,
+            Self::Font | Self::Italic | Self::BoldReveal => 0,
             Self::Appear
             | Self::Transparency
             | Self::Bold
@@ -530,6 +698,15 @@ impl EffectKind {
                 Some(Color::scheme(SchemeColor::Accent(2)))
             }
             Self::ColorPulse => Some(Color::scheme(SchemeColor::Bg1)),
+            Self::ColorReveal
+            | Self::ColorRevealOut
+            | Self::Blast
+            | Self::BrushColor
+            | Self::ColorBlend
+            | Self::ColorWave
+            | Self::GrowWithColor
+            | Self::StyleEmphasis
+            | Self::VerticalGrow => Some(Color::scheme(SchemeColor::Accent(2))),
             _ => None,
         }
     }
@@ -540,7 +717,15 @@ impl EffectKind {
             .text()
             .is_some_and(|t| t.paras.iter().any(|p| !blank(p)));
         match self {
-            Self::TextColor | Self::Bold | Self::Underline => words,
+            Self::TextColor
+            | Self::Bold
+            | Self::Underline
+            | Self::Font
+            | Self::FontSize
+            | Self::Italic
+            | Self::BoldReveal
+            | Self::BoldFlash
+            | Self::StyleEmphasis => words,
             Self::Play | Self::Pause | Self::Stop => shape.clip.is_some(),
             Self::FillColor => has_back(shape),
             Self::LineColor => {
@@ -552,7 +737,9 @@ impl EffectKind {
             | Self::Darken
             | Self::Lighten
             | Self::Desaturate
-            | Self::Complementary => words || has_back(shape) || is_line(shape),
+            | Self::Complementary
+            | Self::HueOn
+            | Self::HueBack => words || has_back(shape) || is_line(shape),
             _ => true,
         }
     }
@@ -636,6 +823,42 @@ impl Decode for Afterwards {
     }
 }
 
+/// The way of a move.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Way {
+    /// A ready-made one, by its place in the list of them.
+    Ready(&'static (&'static str, u32, &'static str)),
+    /// One of its own.
+    Own(CurvePath),
+}
+
+impl Decode for Way {
+    fn decode(v: &Value, cx: &mut Cx) -> Option<Self> {
+        if let Some(name) = v.as_str().map(str::trim)
+            && name.bytes().skip(1).any(|b| b.is_ascii_alphabetic())
+            && !name.contains(char::is_whitespace)
+            && !name.contains(',')
+        {
+            let Some(way) = crate::rare::way(&name.to_lowercase().replace('-', "_")) else {
+                let names = crate::rare::WAYS.iter().map(|(n, _, _)| *n);
+                let short: String = name.chars().take(60).collect();
+                let hint = match crate::decode::closest(&short, names.clone()) {
+                    Some(near) => format!("did you mean \"{near}\"?"),
+                    None => format!("there are {}", names.collect::<Vec<_>>().join(", ")),
+                };
+                cx.error(format!("there is no way \"{short}\""), Some(hint));
+                return None;
+            };
+            return Some(Self::Ready(way));
+        }
+        CurvePath::decode(v, cx).map(Self::Own)
+    }
+    fn schema(defs: &mut Defs) -> Value {
+        let names: Vec<&str> = crate::rare::WAYS.iter().map(|(n, _, _)| *n).collect();
+        json!({ "anyOf": [{ "enum": names }, CurvePath::schema(defs)] })
+    }
+}
+
 object! {
     /// One effect, in detail.
     pub struct EffectParts {
@@ -661,10 +884,13 @@ object! {
         /// how see-through "transparency" makes the element, from 0 to 1.
         pub amount: Option<f64>,
         /// The way of a "move": an outline as a curve has it, in points,
-        /// where [0, 0] is the place of the element.
-        pub path: Option<CurvePath>,
-        /// The colour a "fill_color", "text_color", "line_color" or
-        /// "color_pulse" leads to.
+        /// where [0, 0] is the place of the element; or the name of a
+        /// ready-made one, such as "circle", which "amount" makes larger.
+        pub path: Option<Way>,
+        /// The font "font" leads to, such as "Georgia".
+        pub font: Option<String>,
+        /// The colour an effect such as "fill_color", "text_color" or
+        /// "color_wave" leads to.
         pub color: Option<Paint>,
         /// When the effect starts: with a "click", "with" the effect before
         /// it, or "after" it.
@@ -807,6 +1033,10 @@ pub struct Effect {
     pub color: Option<Color>,
     /// The way of a move, in the notation of the file.
     pub path: String,
+    /// The font a text takes.
+    pub font: Option<String>,
+    /// The number PowerPoint knows a ready-made way by.
+    pub way: u32,
     /// When it starts.
     pub start: Start,
     /// How long it waits, in thousandths of a second.
@@ -857,6 +1087,8 @@ impl Effect {
             amount: 0.0,
             color: None,
             path: String::new(),
+            font: None,
+            way: 0,
             start: Start::Click,
             delay: 0,
             duration: 0,
@@ -879,7 +1111,10 @@ impl Effect {
 
     /// The time between two words or letters, in thousandths of a second.
     fn pause(&self) -> u64 {
-        u64::from(self.gap.unwrap_or(self.duration / 10))
+        let share = crate::rare::recipe(self.kind).map_or(0, |r| r.gap);
+        let share = if share == 0 { 10_000 } else { share };
+        let usual = u64::from(self.duration) * u64::from(share) / 100_000;
+        self.gap.map_or(usual, u64::from)
     }
 
     /// How long the effect keeps the slide busy when it plays on this part
@@ -1089,10 +1324,10 @@ impl Builder<'_> {
 
         // The side.
         let (key, other, sides, usual): (&str, &str, &[Edge], Edge) = match kind {
-            K::FlyIn | K::Peek => ("from", "to", &Edge::ALL, Edge::Bottom),
+            K::FlyIn | K::CrawlIn | K::Peek => ("from", "to", &Edge::ALL, Edge::Bottom),
             K::FloatIn => ("from", "to", &[Edge::Top, Edge::Bottom], Edge::Bottom),
             K::Wipe | K::WipeOut => ("from", "to", &Edge::ALL, Edge::Left),
-            K::FlyOut | K::PeekOut => ("to", "from", &Edge::ALL, Edge::Bottom),
+            K::FlyOut | K::CrawlOut | K::PeekOut => ("to", "from", &Edge::ALL, Edge::Bottom),
             K::Strips | K::StripsOut => ("from", "to", &[Edge::Left, Edge::Right], Edge::Right),
             K::FloatOut => ("to", "from", &[Edge::Top, Edge::Bottom], Edge::Bottom),
             _ => ("", "", &[], Edge::Left),
@@ -1175,13 +1410,25 @@ impl Builder<'_> {
 
         // How much.
         let amount = match (kind, e.amount) {
-            (K::Grow, a) => {
+            (K::Move, a) if matches!(e.path, Some(Way::Ready(_))) => {
+                let a = a.unwrap_or(1.0);
+                if !(0.05..=8.0).contains(&a) {
+                    self.error(
+                        &format!("{path}/amount"),
+                        "a ready-made way takes a factor from 0.05 to 8",
+                        Some("2 makes the way twice as large"),
+                    );
+                    sound = false;
+                }
+                a
+            }
+            (K::Grow | K::FontSize, a) => {
                 let a = a.unwrap_or(1.5);
                 if !(0.05..=20.0).contains(&a) {
                     self.error(
                         &format!("{path}/amount"),
-                        "\"grow\" takes a factor from 0.05 to 20",
-                        Some("1.5 makes the element half as large again"),
+                        format!("\"{word}\" takes a factor from 0.05 to 20"),
+                        Some("1.5 makes it half as large again"),
                     );
                     sound = false;
                 }
@@ -1225,7 +1472,17 @@ impl Builder<'_> {
         // The way.
         let mut way = String::new();
         match (kind, &e.path) {
-            (K::Move, Some(p)) => match self.way(p, &format!("{path}/path")) {
+            (K::Move, Some(Way::Ready((_, _, ready)))) => {
+                way = match amount {
+                    1.0 => (*ready).to_owned(),
+                    by => {
+                        let larger =
+                            |n: &str| n.parse().map_or(n.to_owned(), |v: f64| share(v * by));
+                        ready.split(' ').map(larger).collect::<Vec<_>>().join(" ")
+                    }
+                };
+            }
+            (K::Move, Some(Way::Own(p))) => match self.way(p, &format!("{path}/path")) {
                 Some(w) => way = w,
                 None => sound = false,
             },
@@ -1244,11 +1501,42 @@ impl Builder<'_> {
             ),
             (_, None) => {}
         }
+        // The font, or what PowerPoint knows a ready-made way by.
+        let mut font = None;
+        match (kind, &e.font) {
+            (K::Font, Some(f)) => {
+                let f = f.trim();
+                if f.is_empty() || f.chars().count() > 100 || f.chars().any(char::is_control) {
+                    self.error(
+                        &format!("{path}/font"),
+                        "this is no name of a font",
+                        Some("for example \"Georgia\""),
+                    );
+                    sound = false;
+                }
+                font = Some(f.to_owned());
+            }
+            (K::Font, None) => {
+                self.error(
+                    path,
+                    "\"font\" needs the name of one",
+                    Some("add \"font\": \"Georgia\""),
+                );
+                sound = false;
+            }
+            (_, Some(_)) => self.warn(
+                &format!("{path}/font"),
+                format!("\"font\" is not used by \"{word}\""),
+                Some("the effect that changes the font is \"font\""),
+            ),
+            (_, None) => {}
+        }
         // Text in pieces.
         let unit = match (kind, e.text) {
             (K::Play | K::Pause | K::Stop, _) => Unit::Whole,
             (_, Some(unit)) => unit,
-            (K::Wave | K::Underline, None) => Unit::Letter,
+            (K::Wave | K::Underline | K::BoldReveal, None) => Unit::Letter,
+            (k, None) if crate::rare::recipe(k).is_some_and(|r| r.gap > 0) => Unit::Letter,
             _ => Unit::Whole,
         };
         let mut gap = None;
@@ -1265,7 +1553,7 @@ impl Builder<'_> {
         }
         // Without a duration there is no tenth of it.
         if unit != Unit::Whole && gap.is_none() && duration == 0 {
-            gap = Some(50);
+            gap = Some(if kind == K::BoldReveal { 25 } else { 50 });
         }
         if e.axes.is_some() && !e.by.is_some_and(By::charts) {
             self.warn(
@@ -1298,6 +1586,11 @@ impl Builder<'_> {
                     .map(|usual| self.full(e.color.map_or(usual, |p| p.0))),
                 amount,
                 path: way,
+                font,
+                way: match &e.path {
+                    Some(Way::Ready((_, id, _))) => *id,
+                    _ => 0,
+                },
                 start: e.start,
                 delay,
                 duration,

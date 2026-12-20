@@ -1365,3 +1365,75 @@ fn sounds_change_in_a_file() {
     let pkg = sound(&out.pptx);
     assert_eq!(pkg.names().filter(|n| n.ends_with(".wav")).count(), 0);
 }
+
+#[test]
+fn every_effect_does_something() {
+    use kheru::motion::EffectKind;
+    for &word in EffectKind::WORDS {
+        if matches!(word, "play" | "pause" | "stop") {
+            continue;
+        }
+        let more = match word {
+            "move" => r#", "path": "heart""#,
+            "font" => r#", "font": "Georgia""#,
+            _ => "",
+        };
+        let (slides, warnings) = make(&slide(&boxed(
+            "A",
+            &format!(r#"{{"effect": "{word}"{more}}}"#),
+        )));
+        assert!(warnings.is_empty(), "{word}: {warnings:?}");
+        let xml = &slides[0];
+        let from = xml.find("presetClass").unwrap_or_else(|| panic!("{word}"));
+        let steps = &xml[from..];
+        assert!(steps.contains("<p:cBhvr"), "{word}: {steps}");
+        assert!(!xml.contains("presetID=\"0\""), "{word}");
+        // What leaves is gone at the end, what comes is there.
+        let gone = steps.contains("val=\"hidden\"");
+        let leaves = word.ends_with("_out") || word == "disappear";
+        assert_eq!(gone, leaves, "{word}");
+    }
+}
+
+#[test]
+fn rarer_effects_keep_their_proportions() {
+    let of = |more: &str| {
+        let (slides, _) = make(&slide(&boxed(
+            "A",
+            &format!(r#"{{"effect": "boomerang"{more}}}"#),
+        )));
+        slides[0].clone()
+    };
+    assert!(of("").contains(r#"delay="500""#));
+    let slow = of(r#", "duration": 3"#);
+    assert!(
+        slow.contains(r#"delay="1500""#) && slow.contains(r#"dur="3000""#),
+        "{slow}"
+    );
+}
+
+#[test]
+fn ready_made_ways_grow() {
+    let of = |more: &str| {
+        let (slides, _) = make(&slide(&boxed(
+            "A",
+            &format!(r#"{{"effect": "move", "path": "right"{more}}}"#),
+        )));
+        slides[0].clone()
+    };
+    assert!(of("").contains(r#"path="M 0 0 L 0.25 0""#), "{}", of(""));
+    assert!(of(r#", "amount": 2"#).contains(r#"path="M 0 0 L 0.5 0""#));
+    for (bad, at) in [
+        (r#"{"effect": "move", "path": "hart"}"#, "/path"),
+        (
+            r#"{"effect": "move", "path": "heart", "amount": 100}"#,
+            "/amount",
+        ),
+        (r#""font""#, ""),
+        (r#"{"effect": "font", "font": ""}"#, "/font"),
+    ] {
+        let found = problems(&slide(&boxed("A", bad)));
+        assert_eq!(found.len(), 1, "{bad}: {found:?}");
+        assert!(found[0].path.ends_with(at), "{bad}: {found:?}");
+    }
+}

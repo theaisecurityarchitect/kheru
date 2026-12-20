@@ -138,6 +138,9 @@ pub fn schema_of(name: &str) -> Option<Value> {
     if name != "animation" {
         let others = defs.values_mut().filter_map(|d| d.get_mut("properties"));
         for properties in others.chain(root.get_mut("properties")) {
+            if let Some(build) = properties.get_mut("build") {
+                *build = json!({ "description": "An effect such as \"fade\" that lets the body come step by step; see `kheru schema animation`" });
+            }
             if let Some(animate) = properties.get_mut("animate") {
                 *animate = json!({ "description": "An effect such as \"fade\", an object or a list; see `kheru schema animation`" });
             }

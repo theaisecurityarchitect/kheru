@@ -540,6 +540,13 @@ object, or a list of them that play one after the other.
 | `darken`, `lighten`, `desaturate`, `complementary` | Its colours change and stay so | |
 | `bold`, `underline` | Its text becomes bold; its text is underlined letter by letter | |
 | `wave` | A wave runs through it | |
+| `crawl_in` | It comes slowly from an edge, five seconds by default | `from` (`bottom` by default) |
+| `font`, `font_size` | Its text takes another font; its text becomes larger or smaller | `font`: the name of one; `amount`: the factor, 1.5 by default |
+| `italic`, `bold_reveal`, `bold_flash` | Its text becomes slanted; bold, letter by letter; bold for a moment | |
+| `hue_on`, `hue_back` | Its colours move a third of the circle on or back | |
+| `color_blend`, `blast`, `vertical_grow` | It blends into another colour; with a blow; growing upwards, and back | `color` (`accent2` by default) |
+| `brush_color`, `color_wave`, `grow_with_color`, `style_emphasis` | Another colour is brushed on letter by letter; runs through as a wave; comes as the letters grow; comes with bold, slanted and underlined text | `color` (`accent2` by default) |
+| `shimmer` | Its letters shimmer one after the other | |
 | `play`, `pause`, `stop` | For a film or a sound: it plays from the beginning; it pauses, or goes on; it stops | |
 | `move` | It moves along a way | `path`: an outline as a [curve](#drawings) has it, where `[0, 0]` is the place of the element: `"M 0 0 L 200 0"` moves it 200 points to the right |
 | `disappear`, `fade_out`, `zoom_out`, `dissolve_out` | The element leaves | |
@@ -596,6 +603,16 @@ An element has up to 20 effects, a slide plays up to 1000 and the
 presentation up to 20 000; a path has up to 500 pieces, and a long one
 counts as several effects. An effect plays up to 1000 times and takes up
 to an hour in all.
+
+**The showy ones.** PowerPoint's rarer effects are there as well, for the
+rare moment that asks for one: `flash`: it is seen for a moment; `spiral`: it comes along a spiral; `boomerang`: it comes back like a boomerang; `color_reveal`: letter by letter, each in two other colours first; `credits`: it rises through the slide like the names after a film; `ease`: it moves a little to the right while it is uncovered; `drift`: it drifts down like a leaf; `light_speed`: it shoots in and leans as it stops; `pinwheel`: it grows while it turns twice around; `swish`: its letters fall and swing into place; `thin_line`: a thin line comes and opens; `unfold`: its letters come one after the other from the left; `whip`: its letters crack like a whip; `revolve`: it comes in a half circle from below; `sling`: it is slung through the slide and stands up; `zip`: it grows from below the middle and flies to its place; `arc`: it comes along an arc and becomes smaller; `glide`: it glides in and opens to its width; `flip`: its letters fall in and turn over; `fold`: it rises as a wide line and opens; `twirl`: it turns about its standing axis, without a fade. `color_reveal` takes a `color`. Each
+also leaves, with `_out` behind its name. `color_reveal`, `swish`, `unfold`,
+`whip` and `flip` go letter by letter, unless `text` says `whole`.
+
+**Ready-made ways.** The `path` of a `move` can be a name in place of an
+outline, and `amount` then makes the way larger or smaller:
+`circle`, `right_triangle`, `diamond`, `hexagon`, `star_5`, `moon`, `square`, `trapezoid`, `heart`, `octagon`, `star_6`, `football`, `triangle`, `parallelogram`, `pentagon`, `star_4`, `star_8`, `teardrop`, `pointy_star`, `curved_square`, `curved_x`, `eight`, `curvy_star`, `loops`, `buzzsaw`, `eight_lying`, `peanut`, `four_loops`, `neutron`, `swoosh`, `bean`, `plus`, `triangle_down`, `square_in`, `left`, `turn_right`, `arc_down`, `zigzag`, `s_curve_back`, `sine_wave`, `bounce_left`, `down`, `turn_up`, `arc_up`, `heartbeat`, `spiral_right`, `wave`, `curvy_left`, `down_right`, `turn_down`, `arc_left`, `funnel`, `spring`, `bounce_right`, `spiral_left`, `up_right`, `turn_up_right`, `arc_right`, `s_curve`, `decaying_wave`, `curvy_right`, `stairs_down`, `up`, `right`. They are
+shares of the slide, so a `circle` is as wide as the slide is wider than high.
 
 **Building a slide up.** `build` on a slide is one effect for the whole
 body: text comes paragraph by paragraph, figures, cards and steps one

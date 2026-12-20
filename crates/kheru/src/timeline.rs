@@ -13,6 +13,7 @@ use crate::motion::{
     Afterwards, By, Edge, Effect, EffectKind, NS_P14, Part, Sounds, Start, Unit, follow, parts,
     share,
 };
+use crate::rare::{Step, What, recipe};
 use crate::scene::{Shape, ShapeKind};
 
 /// What an effect acts on: a shape, or one paragraph of it.
@@ -72,6 +73,10 @@ struct Pace<'a> {
     back: bool,
     /// The curve the time follows.
     curve: &'a str,
+    /// Whether it adds to what else runs.
+    sum: bool,
+    /// Whether it counts as PowerPoint does.
+    ppt: bool,
 }
 
 impl Pace<'_> {
@@ -324,7 +329,7 @@ impl Timeline<'_> {
             EffectKind::Move => (50_000, 50_000),
             EffectKind::Spinner | EffectKind::Compress => (0, 100_000),
             EffectKind::SpinnerOut | EffectKind::CompressOut => (100_000, 0),
-            _ => (0, 0),
+            kind => recipe(kind).map_or((0, 0), |r| r.pace),
         };
         if accel > 0 {
             self.w.attr("accel", accel);
@@ -336,8 +341,13 @@ impl Timeline<'_> {
             self.w.attr("autoRev", "1");
         }
         match e.kind {
-            EffectKind::Transparency | EffectKind::Bold => {}
-            EffectKind::ColorPulse => {
+            EffectKind::Transparency
+            | EffectKind::Bold
+            | EffectKind::BoldReveal
+            | EffectKind::Font
+            | EffectKind::Italic
+            | EffectKind::StyleEmphasis => {}
+            EffectKind::ColorPulse | EffectKind::VerticalGrow => {
                 self.w.attr("fill", "remove");
             }
             _ => {
@@ -363,7 +373,11 @@ impl Timeline<'_> {
                 .attr("type", if e.unit == Unit::Word { "wd" } else { "lt" });
             match e.gap {
                 Some(g) => self.w.start("p:tmAbs").attr("val", g).end(),
-                None => self.w.start("p:tmPct").attr("val", 10_000).end(),
+                None => {
+                    let gap = recipe(e.kind).map_or(0, |r| r.gap);
+                    let gap = if gap == 0 { 10_000 } else { gap };
+                    self.w.start("p:tmPct").attr("val", gap).end()
+                }
             };
             self.w.end();
         }
@@ -510,11 +524,20 @@ impl Timeline<'_> {
         self.w.start("p:cBhvr");
         if additive {
             self.w.attr("additive", "base");
+        } else if pace.sum {
+            self.w.attr("additive", "sum");
+        }
+        if pace.ppt {
+            self.w.attr("rctx", "PPT");
         }
         if child {
             self.w.attr("override", "childStyle");
         }
-        self.w.start("p:cTn").attr("id", id).attr("dur", pace.dur);
+        self.w.start("p:cTn").attr("id", id);
+        match pace.dur {
+            0 => self.w.attr("dur", "indefinite"),
+            dur => self.w.attr("dur", dur),
+        };
         if pace.accel > 0 {
             self.w.attr("accel", pace.accel);
         }
@@ -605,6 +628,27 @@ impl Timeline<'_> {
             self.w.end();
             self.w.end();
         }
+        self.w.end();
+        self.w.end();
+    }
+
+    /// Changes a property from one value to the next, without what lies
+    /// between. `values` writes them.
+    fn change(
+        &mut self,
+        t: Target,
+        (name, kind): (&str, &str),
+        pace: Pace,
+        child: bool,
+        values: impl FnOnce(&mut XmlWriter),
+    ) {
+        self.w
+            .start("p:anim")
+            .attr("calcmode", "discrete")
+            .attr("valueType", kind);
+        self.begin(t, &[name], pace, child, false);
+        self.w.start("p:tavLst");
+        values(self.w);
         self.w.end();
         self.w.end();
     }
@@ -880,6 +924,153 @@ impl Timeline<'_> {
         }
     }
 
+    /// Sets a property of the text until the slide is left.
+    fn stay(&mut self, t: Target, name: &str, value: &str) {
+        self.put(t, name, value, Pace::default(), true);
+    }
+
+    /// One step of a rarer effect, whose recipe is written for `total`
+    /// thousandths of a second.
+    fn step(&mut self, t: Target, e: &Effect, s: &Step, total: u32) {
+        let d = e.duration.max(2);
+        let time = |ms: u32| {
+            let ms = u64::from(ms) * u64::from(d) / u64::from(total.max(1));
+            ms as u32
+        };
+        let pace = Pace {
+            dur: if s.dur == 0 { 0 } else { time(s.dur).max(1) },
+            at: (s.at > 0).then(|| time(s.at)),
+            accel: s.accel,
+            decel: s.decel,
+            hold: s.hold,
+            back: s.back,
+            curve: s.curve,
+            sum: s.sum,
+            ppt: s.ppt,
+        };
+        let color = e
+            .color
+            .unwrap_or_else(|| Color::scheme(kheru_ooxml::color::SchemeColor::Accent(2)));
+        match s.what {
+            What::Put(name, value) => self.put(t, name, value, pace, s.child),
+            What::Run(name, values) | What::Jump(name, values) => {
+                let values: Vec<(u32, Val)> = values
+                    .iter()
+                    .map(|&(tm, v)| {
+                        let v = match v.strip_prefix('=') {
+                            Some(formula) => Val::Formula(0.0, formula),
+                            None => v.parse().map_or(Val::Text(v), Val::Number),
+                        };
+                        (tm, v)
+                    })
+                    .collect();
+                if matches!(s.what, What::Jump(..)) {
+                    self.change(t, (name, "str"), pace, s.child, |w| {
+                        for (tm, v) in &values {
+                            w.start("p:tav").attr("tm", tm);
+                            w.start("p:val");
+                            if let Val::Text(v) = v {
+                                w.start("p:strVal").attr("val", v).end();
+                            }
+                            w.end();
+                            w.end();
+                        }
+                    });
+                } else {
+                    self.run_along(t, name, false, pace, &values);
+                }
+            }
+            What::Lead(name, from, to, by) => {
+                self.w.start("p:anim");
+                for (key, v) in [("by", by), ("from", from), ("to", to)] {
+                    if !v.is_empty() {
+                        self.w.attr(key, v);
+                    }
+                }
+                self.w.attr("calcmode", "lin").attr("valueType", "num");
+                self.begin(t, &[name], pace, s.child, false);
+                self.w.end();
+            }
+            What::Veil(filter, more) => {
+                self.w
+                    .start("p:animEffect")
+                    .attr("transition", if e.kind.leaves() { "out" } else { "in" })
+                    .attr("filter", filter);
+                if !more.is_empty() {
+                    self.w.attr("prLst", more);
+                }
+                self.begin(t, &[], pace, false, false);
+                self.w.end();
+            }
+            What::Size(from, to, by) => {
+                self.w.start("p:animScale");
+                self.begin(t, &[], pace, false, false);
+                for (key, size) in [("p:by", by), ("p:from", from), ("p:to", to)] {
+                    if let Some((x, y)) = size {
+                        self.w.start(key).attr("x", x).attr("y", y).end();
+                    }
+                }
+                self.w.end();
+            }
+            What::Turn(by) => {
+                self.w.start("p:animRot").attr("by", by);
+                self.begin(t, &["r"], pace, false, false);
+                self.w.end();
+            }
+            What::Way(path) => {
+                self.w
+                    .start("p:animMotion")
+                    .attr("origin", "layout")
+                    .attr("path", path)
+                    .attr("pathEditMode", "relative")
+                    .attr("ptsTypes", "");
+                self.begin(t, &["ppt_x", "ppt_y"], pace, false, false);
+                self.w.end();
+            }
+            What::Paint(name, false) => self.color(t, name, &color, pace, s.child),
+            What::Paint(name, true) => {
+                self.w.start("p:set");
+                self.begin(t, &[name], pace, s.child, false);
+                self.w.start("p:to").start("p:clrVal");
+                color.write(self.w);
+                self.w.end().end();
+                self.w.end();
+            }
+            What::Change(name) => {
+                let link = Color::scheme(kheru_ooxml::color::SchemeColor::Hlink);
+                let (first, second) = match e.kind.leaves() {
+                    true => (&link, &color),
+                    false => (&color, &link),
+                };
+                self.change(t, (name, "clr"), pace, s.child, |w| {
+                    for (tm, c) in [(0, first), (50_000, second)] {
+                        w.start("p:tav").attr("tm", tm);
+                        w.start("p:val").start("p:clrVal");
+                        c.write(w);
+                        w.end().end();
+                        w.end();
+                    }
+                });
+            }
+            What::Hue(name, h) => {
+                self.w
+                    .start("p:animClr")
+                    .attr("clrSpc", "hsl")
+                    .attr("dir", "cw");
+                self.begin(t, &[name], pace, s.child, false);
+                self.w.start("p:by");
+                self.w
+                    .start("p:hsl")
+                    .attr("h", h)
+                    .attr("s", 0)
+                    .attr("l", 0)
+                    .end();
+                self.w.end();
+                self.w.end();
+            }
+        }
+    }
+
     /// What the effect does, as PowerPoint writes it.
     fn behaviours(&mut self, t: Target, e: &Effect) {
         use EffectKind as K;
@@ -905,41 +1096,21 @@ impl Timeline<'_> {
             }
             return;
         }
+        if let Some(r) = recipe(e.kind) {
+            if e.kind.enters() && e.kind != K::Flash {
+                self.set(t, "style.visibility", "visible", 0);
+            }
+            for step in r.steps {
+                self.step(t, e, step, r.total);
+            }
+            if e.kind.leaves() {
+                self.set(t, "style.visibility", "hidden", last);
+            }
+            return;
+        }
         match e.kind {
-            // Written above.
-            K::Play
-            | K::Pause
-            | K::Stop
-            | K::Fade
-            | K::FadeOut
-            | K::Wipe
-            | K::WipeOut
-            | K::Split
-            | K::SplitOut
-            | K::Dissolve
-            | K::DissolveOut
-            | K::Wheel
-            | K::WheelOut
-            | K::Blinds
-            | K::BlindsOut
-            | K::Checkerboard
-            | K::CheckerboardOut
-            | K::RandomBars
-            | K::RandomBarsOut
-            | K::Box
-            | K::BoxOut
-            | K::Circle
-            | K::CircleOut
-            | K::Diamond
-            | K::DiamondOut
-            | K::Plus
-            | K::PlusOut
-            | K::Wedge
-            | K::WedgeOut
-            | K::Strips
-            | K::StripsOut => {}
             K::Appear => self.set(t, "style.visibility", "visible", 0),
-            K::FlyIn => {
+            K::FlyIn | K::CrawlIn => {
                 self.set(t, "style.visibility", "visible", 0);
                 let x = match e.edge {
                     Edge::Left => "0-#ppt_w/2",
@@ -1272,6 +1443,7 @@ impl Timeline<'_> {
             K::Lighten => self.shade(t, (0, 12_549, 25_098), d),
             K::Desaturate => self.shade(t, (0, -70_588, 0), d),
             K::Complementary => self.shade(t, (10_842_353, 0, 0), d),
+            K::HueOn => self.shade(t, (7_200_000, 0, 0), d),
             K::Underline => {
                 let pace = Pace {
                     hold: true,
@@ -1279,21 +1451,20 @@ impl Timeline<'_> {
                 };
                 self.put(t, "style.textDecorationUnderline", "true", pace, true);
             }
-            K::Bold => {
-                let id = self.id();
-                self.w.start("p:set");
-                self.w.start("p:cBhvr").attr("override", "childStyle");
+            K::Bold | K::BoldReveal => self.stay(t, "style.fontWeight", "bold"),
+            K::Italic => self.stay(t, "style.fontStyle", "italic"),
+            K::Font => self.stay(t, "style.fontFamily", e.font.as_deref().unwrap_or_default()),
+            K::FontSize => {
                 self.w
-                    .start("p:cTn")
-                    .attr("id", id)
-                    .attr("dur", "indefinite")
-                    .end();
-                self.target(t);
-                self.attr_names(&["style.fontWeight"]);
-                self.w.end();
-                self.w.start("p:to");
-                self.w.start("p:strVal").attr("val", "bold").end();
-                self.w.end();
+                    .start("p:anim")
+                    .attr("to", share(e.amount))
+                    .attr("calcmode", "lin")
+                    .attr("valueType", "num");
+                let pace = Pace {
+                    hold: true,
+                    ..Pace::of(d)
+                };
+                self.begin(t, &["style.fontSize"], pace, true, false);
                 self.w.end();
             }
             K::Wave => {
@@ -1323,7 +1494,7 @@ impl Timeline<'_> {
                 }
             }
             K::Disappear => self.set(t, "style.visibility", "hidden", 0),
-            K::FlyOut => {
+            K::FlyOut | K::CrawlOut => {
                 let x = match e.edge {
                     Edge::Left => "0-ppt_w/2",
                     Edge::Right => "1+ppt_w/2",
@@ -1387,6 +1558,9 @@ impl Timeline<'_> {
                 self.filter(t, false, "fade", d);
                 self.set(t, "style.visibility", "hidden", last);
             }
+            // The rest was written above: as a filter, a command or a recipe. A
+            // test looks that none is left out.
+            _ => {}
         }
     }
 }
@@ -1490,7 +1664,18 @@ fn preset(e: &Effect) -> (u32, &'static str, u32) {
         Edge::Bottom => 4,
         Edge::Left => 8,
     };
+    if let Some(r) = recipe(e.kind) {
+        let subtype = if e.kind.coming() == K::Twirl { 10 } else { 0 };
+        return (r.id, class, subtype);
+    }
     let (id, subtype) = match e.kind.coming() {
+        K::CrawlIn => (7, side),
+        K::HueOn => (21, 0),
+        K::Font => (2, 0),
+        K::FontSize => (4, 2),
+        K::Italic => (5, 2),
+        K::BoldReveal => (15, 0),
+        K::Move => (e.way, 0),
         K::Appear => (1, 0),
         K::FlyIn => (2, side),
         K::FloatIn => (if e.edge == Edge::Top { 47 } else { 42 }, 0),

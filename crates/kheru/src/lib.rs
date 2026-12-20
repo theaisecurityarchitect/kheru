@@ -38,6 +38,7 @@ pub mod model;
 pub mod motion;
 mod parts;
 pub mod pptx;
+mod rare;
 mod refs;
 mod rework;
 pub mod scene;
