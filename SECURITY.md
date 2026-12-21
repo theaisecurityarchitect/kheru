@@ -98,4 +98,16 @@ goes through the threats one by one, with the test for each and what is open.
   damaged at random.
 - No `unsafe` code in Kheru's own crates.
 
-Report vulnerabilities privately to the maintainer, not in public issues.
+What could go wrong, what is done about it and what is still open is in the
+[threat model](docs/THREAT-MODEL.md), which is part of every release.
+
+## Reporting a vulnerability
+
+Please tell us privately, not in a public issue: on GitHub, open
+**Security** and choose **Report a vulnerability**. Say which input shows it
+(the JSON, and the picture, template or file it needs) and what happens.
+Anything counts: a presentation that runs, loads or calls out to something
+when it is opened, something of the input that gets out where it should
+not, a crash, a hang, too much memory, a limit that does not hold. The fix
+comes with a test that uses that input, and the threat model is brought up
+to date.

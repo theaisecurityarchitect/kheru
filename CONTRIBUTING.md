@@ -1,5 +1,14 @@
 # Contributing
 
+Kheru is meant to become a project of its community. Issues, ideas and pull
+requests are welcome: a slide that looks wrong in PowerPoint, Keynote or
+LibreOffice, a template that is not read as it should be, something a
+presentation needs that the JSON cannot say, a message that does not help.
+A vulnerability goes to the private report described in
+[SECURITY.md](SECURITY.md), not to an issue. A new way in or out of Kheru
+gets a line in the [threat model](docs/THREAT-MODEL.md). Please check your
+change as below before you send it.
+
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
