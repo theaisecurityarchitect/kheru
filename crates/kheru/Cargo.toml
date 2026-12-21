@@ -15,7 +15,7 @@ iteru = { version = "0.0.1", git = "https://github.com/theaisecurityarchitect/it
 # Encrypts and opens Office files with a password: our own, in pure Rust.
 office-lock = { version = "0.0.1", git = "https://github.com/theaisecurityarchitect/heseb.git", rev = "39f9948e4da7c015884566575819da2c5bda6673" }
 # Fills data into the JSON before it is read: our own, shared with Medu.
-medu-template = { version = "0.0.1", git = "https://github.com/theaisecurityarchitect/medu.git", rev = "b917a955c7f13a6c2e4c795efa1be54351dbe477" }
+medu-template = { version = "0.0.1", git = "https://github.com/theaisecurityarchitect/medu.git", rev = "fce67f513ed623de585c8472e6127aabc581f3db" }
 # Draws the finished slides as pictures; used by the command line.
 kheru-view = { path = "../kheru-view", version = "0.0.1" }
 serde_json = { version = "1", default-features = false, features = ["std"] }
