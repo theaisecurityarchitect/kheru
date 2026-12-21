@@ -33,13 +33,6 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: theaisecurityarchitect/iteru
-          path: iteru
-          fetch-depth: 0
-          ssh-key: ${{ secrets.ITERU_DEPLOY_KEY }}
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
           repository: theaisecurityarchitect/heseb
           path: heseb
           fetch-depth: 0
@@ -52,11 +45,11 @@ jobs:
           fetch-depth: 0
           ssh-key: ${{ secrets.MEDU_DEPLOY_KEY }}
           persist-credentials: false
-      # Cargo takes the sister projects from the copies fetched above, as
-      # it has no key of its own for them.
+      # Heseb and Medu are private: Cargo takes them from the copies fetched
+      # above, as it has no key of its own for them. Iteru is public.
       - name: Say where the sister projects lie
         run: |
-          for p in iteru heseb medu; do
+          for p in heseb medu; do
             git config --global "url.file://$GITHUB_WORKSPACE/$p.insteadOf" "https://github.com/theaisecurityarchitect/$p.git"
           done
           echo CARGO_NET_GIT_FETCH_WITH_CLI=true >> "$GITHUB_ENV"
