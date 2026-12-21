@@ -11,7 +11,7 @@ publish.workspace = true
 [dependencies]
 kheru-ooxml = { path = "../kheru-ooxml", version = "0.0.1" }
 # Reads and lays out diagrams: our own, in pure Rust.
-iteru = { version = "0.0.1", git = "https://github.com/theaisecurityarchitect/iteru.git", rev = "20ebc8834608197e4139344ce3d5099a0d54268e", default-features = false }
+iteru = { version = "0.0.1", git = "https://github.com/theaisecurityarchitect/iteru.git", rev = "3569ce823ac1cc54fe1e4d2db42f52d669411835", default-features = false }
 # Encrypts and opens Office files with a password: our own, in pure Rust.
 office-lock = { version = "0.0.1", git = "https://github.com/theaisecurityarchitect/heseb.git", rev = "39f9948e4da7c015884566575819da2c5bda6673" }
 # Fills data into the JSON before it is read: our own, shared with Medu.
