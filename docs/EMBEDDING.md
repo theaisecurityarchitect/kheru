@@ -7,9 +7,10 @@ comes out as bytes or JSON values; the library opens no file.
 kheru = { git = "https://github.com/theaisecurityarchitect/kheru.git", rev = "<commit>", default-features = false }
 ```
 
-The repository is private: git has to be able to sign in to GitHub, and Cargo
-has to fetch through git (`[net] git-fetch-with-cli = true` in
-`.cargo/config.toml`). Heseb, Medu and Iteru come along the same way.
+Heseb, Medu and Iteru come along from their repositories on GitHub, each at
+a fixed commit. Where a repository is not public, git has to be able to sign
+in to GitHub and Cargo has to fetch through git (`[net] git-fetch-with-cli =
+true` in `.cargo/config.toml`).
 
 ## Making a presentation
 

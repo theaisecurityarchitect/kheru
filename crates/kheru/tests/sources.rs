@@ -54,3 +54,66 @@ fn only_known_sources() {
         assert!(!known(&wrong), "{wrong}");
     }
 }
+
+/// The libraries open no file, no connection and no process, read no
+/// environment and start no thread: a program that builds them in can rely
+/// on it. Only the command line (`main.rs` and the fonts it looks for) may.
+#[test]
+fn the_libraries_touch_nothing_outside() {
+    const WORDS: [&str; 12] = [
+        "std::fs",
+        "std::net",
+        "std::env",
+        "std::thread",
+        "std::process",
+        "std::os",
+        "File::open",
+        "File::create",
+        "TcpStream",
+        "UdpSocket",
+        "spawn(",
+        "env!(\"HOME",
+    ];
+    const COMMAND_LINE: [&str; 2] = ["main.rs", "fontbook.rs"];
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut seen = 0;
+    for krate in ["kheru", "kheru-ooxml", "kheru-view"] {
+        let mut dirs = vec![root.join(krate).join("src")];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                    continue;
+                }
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                if !name.ends_with(".rs")
+                    || (krate == "kheru" && COMMAND_LINE.contains(&name.as_str()))
+                {
+                    continue;
+                }
+                seen += 1;
+                let text = std::fs::read_to_string(&path).unwrap();
+                for word in WORDS {
+                    assert!(!text.contains(word), "{}: {word}", path.display());
+                }
+                // `use std::{fs, …}` names them without the words above.
+                for (_, rest) in text
+                    .match_indices("use std::{")
+                    .map(|(i, _)| text.split_at(i))
+                {
+                    let group = &rest[..rest.find("};").unwrap_or(rest.len())];
+                    let names = group.split(|c: char| !(c.is_alphanumeric() || c == '_'));
+                    for name in names {
+                        assert!(
+                            !["fs", "net", "env", "thread", "process", "os"].contains(&name),
+                            "{}: std::{name}",
+                            path.display()
+                        );
+                    }
+                }
+            }
+        }
+    }
+    assert!(seen > 100, "{seen}");
+}

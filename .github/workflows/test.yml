@@ -1,6 +1,5 @@
-# Lints and tests Kheru. Three private sister projects, of which Kheru uses a
-# crate each, are fetched into the folders beside it, with keys that can only
-# read that one repository.
+# Lints and tests Kheru. Cargo fetches the sister projects Iteru, Heseb and
+# Medu from their public repositories, each at the commit Cargo.toml names.
 name: Test
 
 on:
@@ -34,28 +33,6 @@ jobs:
         with:
           path: kheru
           persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: theaisecurityarchitect/heseb
-          path: heseb
-          fetch-depth: 0
-          ssh-key: ${{ secrets.HESEB_DEPLOY_KEY }}
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: theaisecurityarchitect/medu
-          path: medu
-          fetch-depth: 0
-          ssh-key: ${{ secrets.MEDU_DEPLOY_KEY }}
-          persist-credentials: false
-      # Heseb and Medu are private: Cargo takes them from the copies fetched
-      # above, as it has no key of its own for them. Iteru is public.
-      - name: Say where the sister projects lie
-        run: |
-          for p in heseb medu; do
-            git config --global "url.file://$GITHUB_WORKSPACE/$p.insteadOf" "https://github.com/theaisecurityarchitect/$p.git"
-          done
-          echo CARGO_NET_GIT_FETCH_WITH_CLI=true >> "$GITHUB_ENV"
       - name: Rust
         run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy && rustup default 1.100.1
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

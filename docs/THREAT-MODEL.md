@@ -56,6 +56,25 @@ flowchart LR
 The library opens no file. The command line program opens what is named on
 its command line, and from one directory what the JSON names.
 
+### Built into another program
+
+A program such as an agent may build the crates `kheru` and `kheru-view` in
+([how](EMBEDDING.md)) and hand everything over as bytes. Then:
+
+- The libraries open no file, connection or process, read no environment
+  variable and start no thread; `the_libraries_touch_nothing_outside` looks
+  for every such call in their code. They read the clock for `max_time` and,
+  only to encrypt, take random numbers from the system.
+- The caller sets `Limits` and holds what they allow: memory follows from
+  them, there is no ceiling of its own. `max_time` is looked at between
+  steps; a caller that must stop at a moment runs Kheru in a process of its
+  own and ends it.
+- Input from the outside never panics the library on purpose (the fuzz
+  targets check it); a panic would be a fault to fix. A caller that cannot
+  afford one catches it or keeps Kheru in a process of its own, which is
+  wise for every library that reads hostile files.
+- Problems come back as values (`Problem::to_json`), cleaned as in T17.
+
 ## Threats
 
 ✅ controlled and tested, ◐ partly, ☐ open. Tests without a place are in
@@ -109,7 +128,8 @@ its command line, and from one directory what the JSON names.
 
 | ID | Threat | Control | Test | Status |
 |---|---|---|---|---|
-| T22 | A malicious or faulty crate | Few of them, all in Rust, a lock file, `cargo deny` for advisories, sources and licences | `cargo deny check` | ◐ some hold `unsafe` code; the check runs on GitHub with every push |
+| T22 | A malicious or faulty crate | Few of them, all in Rust, a lock file, `cargo deny` for advisories, sources and licences. The sister projects Iteru, Heseb and Medu come only from their repositories on GitHub, each at a commit named in full, so that a change there does not reach Kheru unseen; each has a threat model of its own | `cargo deny check`, `only_known_sources` | ◐ some crates hold `unsafe` code; the checks run on GitHub with every push |
+| T26 | Keys with which the workflows fetched the sister projects while those were private | Each could only read one repository and lay only in the secrets on GitHub; all are deleted, the workflows use none | | ✅ |
 
 ## Assumptions
 
