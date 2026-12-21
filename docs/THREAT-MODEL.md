@@ -109,7 +109,7 @@ its command line, and from one directory what the JSON names.
 
 | ID | Threat | Control | Test | Status |
 |---|---|---|---|---|
-| T22 | A malicious or faulty crate | Few of them, all in Rust, a lock file, `cargo deny` for advisories, sources and licences | `cargo deny check` | ◐ some hold `unsafe` code; the check is run by hand, as there is no server for it yet |
+| T22 | A malicious or faulty crate | Few of them, all in Rust, a lock file, `cargo deny` for advisories, sources and licences | `cargo deny check` | ◐ some hold `unsafe` code; the check runs on GitHub with every push |
 
 ## Assumptions
 
@@ -127,9 +127,11 @@ its command line, and from one directory what the JSON names.
 
 Tests damage files at random and go through [tests/threats.rs](../crates/kheru/tests/threats.rs)
 from the outside. `fuzz/` holds nine targets for a fuzzer that follows which
-code a run reaches ([how](../CONTRIBUTING.md)); it runs by hand, as there is
-no server for it yet. Its first hours found a crash in the style sheets of an
-SVG, a file that came out broken and an arrow that could get into subtitles.
+code a run reaches ([how](../CONTRIBUTING.md)); on GitHub it runs once a
+week by itself. Its first hours found a crash in the style sheets of an
+SVG, a file that came out broken and an arrow that could get into subtitles;
+the first run on GitHub an SVG attribute named just `on`, which ran nothing
+but was let through.
 Each stage was looked through by
 an independent reviewer; what was found got a test. Whoever adds a way in or
 out adds a line here.

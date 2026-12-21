@@ -9,7 +9,7 @@ brackets say how far an open item is.
 - [x] JSON format with a version, a JSON Schema generated from the Rust types, and errors with the path, the reason and a suggestion
 - [x] Library API and command line program: `render`, `check`, `schema`
 - [x] Limits for input size, depth, counts, pictures and time; hostile input tests and fuzzing
-      (done: limits for size, depth, counts, pictures, charts, the written file and time, each with a test that reaches it; tests that damage the examples and a template at random; two independent reviews, the second of reading and changing foreign files, whose findings are fixed and tested (`tests/foreign.rs`); a threat model with a test for each control (`THREAT-MODEL.md`, `tests/threats.rs`); eight targets for a fuzzer with coverage feedback for all that is read, `fuzz/`, run for half an hour to an hour on files from elsewhere and shorter on the rest, with three findings fixed and tested. Not yet: fuzzing that runs by itself)
+      (done: limits for size, depth, counts, pictures, charts, the written file and time, each with a test that reaches it; tests that damage the examples and a template at random; two independent reviews, the second of reading and changing foreign files, whose findings are fixed and tested (`tests/foreign.rs`); a threat model with a test for each control (`THREAT-MODEL.md`, `tests/threats.rs`); eight targets for a fuzzer with coverage feedback for all that is read, `fuzz/`, run for half an hour to an hour on files from elsewhere and shorter on the rest, with three findings fixed and tested; on GitHub every target runs ten minutes once a week by itself, whose first run found a fourth)
 - [x] The same input gives the same bytes
 - [x] Help for models that write the JSON: the schema and an example of one part, messages that name what there is
 - [ ] Tried with a small model
@@ -122,4 +122,5 @@ the reason.
       (in PowerPoint for Mac: both languages of the subtitles stand in the menu of the film and are shown in time; they are off until somebody picks one. A click on the element starts its effect, a click beside it goes on)
 - [x] Looked at: a screen reader
       (VoiceOver with PowerPoint for Mac, one slide, while editing. The title, a shape marked as decoration, the cells of a table and the text of a shape were read in the words VoiceOver shows. The picture, the chart and the header of the table were checked in what PowerPoint hands to the screen reader: each with its description, the columns named by their headers, all in the order of the JSON. Not tried: a running presentation, other screen readers)
-- [ ] Fuzzing that runs by itself
+- [x] Fuzzing that runs by itself
+      (`.github/workflows/fuzz.yml`, every target ten minutes once a week on GitHub, with what was learned kept for the next time; `test.yml` runs the tests, clippy and `cargo deny` on every push. The sister projects are fetched with keys that can only read. The first run found an SVG attribute named just `on`, which is now refused as well)
