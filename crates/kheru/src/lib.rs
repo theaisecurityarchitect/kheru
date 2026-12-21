@@ -65,6 +65,9 @@ pub use decode::Problem;
 use decode::{Cx, Decode};
 use design::Design;
 use model::Document;
+/// Encrypting a finished file with a password, and opening one: the crate
+/// `office-lock` of Heseb, so that a program using Kheru needs no other copy.
+pub use office_lock;
 pub use redraw::{KeptDiagram, diagrams};
 use scene::{Media, SceneSlide};
 

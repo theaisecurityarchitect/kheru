@@ -1,18 +1,26 @@
-//! Where the code Kheru is built from comes from. cargo-deny cannot allow a
-//! place on this computer by name, so that is looked at here.
+//! Where the code Kheru is built from comes from: crates.io, or one of the
+//! sister projects at a commit named in full. cargo-deny allows the places;
+//! that each is pinned is looked at here.
 
 const CRATES: &str = "registry+https://github.com/rust-lang/crates.io-index";
-const ITERU: &str = "git+file://~/Projekte/iteru?rev=";
+const SISTERS: [&str; 3] = [
+    "git+https://github.com/theaisecurityarchitect/iteru.git?rev=",
+    "git+https://github.com/theaisecurityarchitect/heseb.git?rev=",
+    "git+https://github.com/theaisecurityarchitect/medu.git?rev=",
+];
 
-/// Whether a source is crates.io, or Iteru at one commit that is named in
-/// full.
+/// Whether a source is crates.io, or a sister project at one commit that is
+/// named in full.
 fn known(source: &str) -> bool {
     let fixed = |rest: &str| {
         rest.split_once('#').is_some_and(|(asked, got)| {
             asked == got && got.len() == 40 && got.bytes().all(|b| b.is_ascii_hexdigit())
         })
     };
-    source == CRATES || source.strip_prefix(ITERU).is_some_and(fixed)
+    source == CRATES
+        || SISTERS
+            .iter()
+            .any(|s| source.strip_prefix(s).is_some_and(fixed))
 }
 
 #[test]
@@ -25,15 +33,22 @@ fn only_known_sources() {
             .filter_map(|l| l.strip_prefix("source = \"")?.strip_suffix('"'))
             .collect();
         assert!(sources.len() > 20);
-        for source in sources {
+        for source in &sources {
             assert!(known(source), "{lock}: {source}");
+        }
+        for sister in SISTERS {
+            assert!(
+                sources.iter().any(|s| s.starts_with(sister)),
+                "{lock}: {sister}"
+            );
         }
     }
     let commit = "0123456789012345678901234567890123456789";
-    assert!(known(&format!("{ITERU}{commit}#{commit}")));
+    assert!(known(&format!("{}{commit}#{commit}", SISTERS[1])));
     for wrong in [
-        format!("{ITERU}main#{commit}"),
+        format!("{}main#{commit}", SISTERS[0]),
         format!("git+https://example.org/iteru?rev={commit}#{commit}"),
+        format!("git+file:///Users/somebody/iteru?rev={commit}#{commit}"),
         "registry+https://example.org/index".into(),
     ] {
         assert!(!known(&wrong), "{wrong}");

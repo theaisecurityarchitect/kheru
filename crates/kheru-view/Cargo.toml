@@ -11,7 +11,7 @@ publish.workspace = true
 [dependencies]
 kheru-ooxml = { path = "../kheru-ooxml", version = "0.0.1" }
 # Its fonts (Liberation Sans) and their outlines: our own, in pure Rust.
-iteru = { version = "0.0.1", git = "file://~/Projekte/iteru", rev = "20ebc8834608197e4139344ce3d5099a0d54268e", default-features = false }
+iteru = { version = "0.0.1", git = "https://github.com/theaisecurityarchitect/iteru.git", rev = "20ebc8834608197e4139344ce3d5099a0d54268e", default-features = false }
 # The order in which text from right to left is seen; Iteru brings it along.
 unicode-bidi = { version = "0.3.18", default-features = false, features = ["hardcoded-data", "std"] }
 # Covers of outlines, as Iteru draws them.

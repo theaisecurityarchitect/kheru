@@ -205,6 +205,7 @@ std::fs::write("deck.pptx", out.pptx)?;
 The library reads no files and opens no connections: what a presentation may
 use is handed over in `assets`. The command line program reads pictures from
 the folder of the JSON file, or from `--assets`, and never from outside it.
+More, for a program that builds Kheru in: [Kheru as a library](docs/EMBEDDING.md).
 
 ## Drawings
 

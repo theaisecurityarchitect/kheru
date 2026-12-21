@@ -392,7 +392,7 @@ dependencies = [
 [[package]]
 name = "iteru"
 version = "0.0.1"
-source = "git+file://~/Projekte/iteru?rev=20ebc8834608197e4139344ce3d5099a0d54268e#20ebc8834608197e4139344ce3d5099a0d54268e"
+source = "git+https://github.com/theaisecurityarchitect/iteru.git?rev=20ebc8834608197e4139344ce3d5099a0d54268e#20ebc8834608197e4139344ce3d5099a0d54268e"
 dependencies = [
  "harfrust",
  "icu_segmenter",
@@ -497,6 +497,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 [[package]]
 name = "medu-template"
 version = "0.0.1"
+source = "git+https://github.com/theaisecurityarchitect/medu.git?rev=b917a955c7f13a6c2e4c795efa1be54351dbe477#b917a955c7f13a6c2e4c795efa1be54351dbe477"
 dependencies = [
  "serde_json",
 ]
@@ -530,6 +531,7 @@ dependencies = [
 [[package]]
 name = "office-lock"
 version = "0.0.1"
+source = "git+https://github.com/theaisecurityarchitect/heseb.git?rev=39f9948e4da7c015884566575819da2c5bda6673#39f9948e4da7c015884566575819da2c5bda6673"
 dependencies = [
  "aes",
  "cbc",

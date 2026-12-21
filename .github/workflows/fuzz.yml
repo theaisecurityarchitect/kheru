@@ -42,18 +42,23 @@ jobs:
         with:
           repository: theaisecurityarchitect/heseb
           path: heseb
+          fetch-depth: 0
           ssh-key: ${{ secrets.HESEB_DEPLOY_KEY }}
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: theaisecurityarchitect/medu
           path: medu
+          fetch-depth: 0
           ssh-key: ${{ secrets.MEDU_DEPLOY_KEY }}
           persist-credentials: false
-      # Iteru is named by its place on the computer it is written on.
-      - name: Say where Iteru lies
+      # Cargo takes the sister projects from the copies fetched above, as
+      # it has no key of its own for them.
+      - name: Say where the sister projects lie
         run: |
-          git config --global "url.file://$GITHUB_WORKSPACE/iteru.insteadOf" file://~/Projekte/iteru
+          for p in iteru heseb medu; do
+            git config --global "url.file://$GITHUB_WORKSPACE/$p.insteadOf" "https://github.com/theaisecurityarchitect/$p.git"
+          done
           echo CARGO_NET_GIT_FETCH_WITH_CLI=true >> "$GITHUB_ENV"
       - run: rustup toolchain install "$NIGHTLY" --profile minimal && rustup default "$NIGHTLY"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

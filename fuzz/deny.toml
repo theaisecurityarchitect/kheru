@@ -31,5 +31,11 @@ allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"
-# As in the file above this folder: a test looks at it.
-unknown-git = "warn"
+unknown-git = "deny"
+# The sister projects, which are private; `only_known_sources` in
+# crates/kheru/tests/sources.rs makes sure each is taken at a full commit.
+allow-git = [
+  "https://github.com/theaisecurityarchitect/iteru.git",
+  "https://github.com/theaisecurityarchitect/heseb.git",
+  "https://github.com/theaisecurityarchitect/medu.git",
+]

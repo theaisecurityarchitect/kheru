@@ -1,0 +1,4 @@
+# The sister projects are private repositories on GitHub; git itself knows
+# how to sign in there, Cargo's own fetching does not.
+[net]
+git-fetch-with-cli = true
