@@ -788,15 +788,21 @@ fn loads_from_outside<'e>(
 
 /// Takes out the links that lead to an address that is not allowed or that
 /// start something, and web pages that lie in the file. Returns how many.
+///
+/// What of `bad` a link led to is taken out of `unused`.
 fn strip_unsafe_links(
     el: &mut Element,
     bad: &std::collections::HashSet<&str>,
+    unused: &mut std::collections::HashSet<&str>,
     depth: usize,
 ) -> usize {
     let mut count = 0;
     el.children.retain(|n| match n {
         Node::Element(c) if is_link(c) => {
-            let leads_out = c.attr_ns(ns::R, "id").is_some_and(|id| bad.contains(id));
+            let leads_out = c.attr_ns(ns::R, "id").is_some_and(|id| {
+                unused.remove(id);
+                bad.contains(id)
+            });
             let starts = !safe_action(c.attr("action").unwrap_or(""));
             count += usize::from(leads_out || starts);
             !(leads_out || starts)
@@ -811,7 +817,7 @@ fn strip_unsafe_links(
     });
     if depth < 512 {
         for child in el.elements_mut() {
-            count += strip_unsafe_links(child, bad, depth + 1);
+            count += strip_unsafe_links(child, bad, unused, depth + 1);
         }
     }
     count
@@ -1555,6 +1561,10 @@ pub fn read(
     let mut svg_seen: std::collections::HashMap<String, Option<String>> =
         std::collections::HashMap::new();
     let mut dropped: std::collections::BTreeSet<&'static str> = std::collections::BTreeSet::new();
+    // Addresses that were taken out, and embedded objects by the part that
+    // shows them.
+    let mut led_to: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut objects: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
     // Kinds of media that may say who made them and cannot be cleaned.
     let mut noted: std::collections::BTreeSet<&'static str> = std::collections::BTreeSet::new();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -1643,6 +1653,21 @@ pub fn read(
                     "the template holds a control or an add-in that loads when the file is opened",
                 )
                 .hint("remove it in PowerPoint and save the template again"));
+            }
+            // The workbook of a chart is its data; what a slide holds is a
+            // file of its own that a double click opens.
+            let by_chart = || {
+                package
+                    .get(&source)
+                    .is_some_and(|p| p.content_type.to_ascii_lowercase().contains("chart"))
+            };
+            if rel.rel_type.ends_with("/oleObject")
+                || content.contains("oleobject")
+                || rel.rel_type == ns::rel::PACKAGE && !by_chart()
+            {
+                objects
+                    .entry(target.clone())
+                    .or_insert_with(|| source.clone());
             }
             // An SVG is a program's input of its own: it is looked at as
             // closely as one the caller hands over.
@@ -1775,9 +1800,16 @@ pub fn read(
             ))
             .hint("embed linked pictures and media in the template, then save it again"));
         }
-        let taken = strip_unsafe_links(&mut root, &bad, 0);
+        // An address no link uses goes as well, and is told like the others.
+        let mut unused = bad.clone();
+        let taken = strip_unsafe_links(&mut root, &bad, &mut unused, 0);
         if taken > 0 || !bad.is_empty() {
-            links_out += taken;
+            links_out += taken + unused.len();
+            for rel in rels.iter().filter(|r| bad.contains(r.id.as_str())) {
+                if led_to.len() < 3 {
+                    led_to.insert(rel.target.chars().take(60).collect());
+                }
+            }
             package
                 .rels_mut(&source)
                 .retain(|r| !bad.contains(r.id.as_str()));
@@ -1800,10 +1832,41 @@ pub fn read(
             .hint("save those pictures as plain SVG if they should stay sharp at every size"),
         );
     }
-    if links_out > 0 {
+    if !objects.is_empty() {
+        let mut places: Vec<String> = Vec::new();
+        for source in objects.values() {
+            let place = match slides.iter().position(|s| s == source) {
+                Some(i) => format!("slide {}", i + 1),
+                None => source.chars().take(120).collect(),
+            };
+            if !places.contains(&place) {
+                places.push(place);
+            }
+        }
+        let more = places.len().saturating_sub(5);
+        places.truncate(5);
+        if more > 0 {
+            places.push(format!("{more} more"));
+        }
         warnings.push(
             problem(format!(
-                "{links_out} link(s) of the template were taken out: they led to a file, started a program or held a web page"
+                "the template holds {} embedded object(s), which are not looked into: {}",
+                objects.len(),
+                places.join(", ")
+            ))
+            .hint("a double click opens such a file in its program; if you do not trust where it comes from, take it out in PowerPoint"),
+        );
+    }
+    if links_out > 0 {
+        let to = if led_to.is_empty() {
+            String::new()
+        } else {
+            let to: Vec<String> = led_to.iter().map(|t| format!("\"{t}\"")).collect();
+            format!(" ({})", to.join(", "))
+        };
+        warnings.push(
+            problem(format!(
+                "{links_out} link(s) of the template were taken out: they led to a file, started a program or held a web page{to}"
             ))
             .hint("links to https, http, mailto and tel addresses and to slides stay"),
         );

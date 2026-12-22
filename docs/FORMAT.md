@@ -1341,6 +1341,8 @@ A template is not trusted:
   kind Kheru does not know, or if it is damaged.
 - Macros, a signature, changes to the ribbon and links to files or programs
   are left out; a warning under `/template` says so.
+- Embedded objects, such as a Word file on a slide, stay and are not looked
+  into. A warning says where they are, under `/edit` for a file that is changed.
 - Nothing of its old slides stays: not their notes or comments, the names
   of those who commented, custom properties, or buttons on the master that
   jumped to a slide.

@@ -249,6 +249,17 @@ fn links_to_files_and_programs_are_taken_out_and_said() {
             );
         }
     }
+    // An address that no link uses goes too, and is told.
+    let mut file = base();
+    file.relate_external(MASTER, HYPERLINK, "file:///x.exe");
+    for result in both(&file) {
+        let (after, warnings) = result.unwrap_or_else(|p| panic!("{p:?}"));
+        assert!(after.rels(MASTER).unwrap().iter().all(|r| !r.external));
+        assert!(
+            warnings[0].message.contains("1 link") && warnings[0].message.contains("file:///x.exe"),
+            "{warnings:?}"
+        );
+    }
     // The page of a web player is no link, but comes from somebody else too.
     let mut file = base();
     patch(
@@ -278,6 +289,47 @@ fn links_to_files_and_programs_are_taken_out_and_said() {
         let master = text(&after, MASTER);
         assert_eq!(master.matches("hlinkClick").count(), 2);
     }
+}
+
+#[test]
+fn embedded_objects_stay_and_are_told() {
+    let slide = "/ppt/slides/slide3.xml";
+    for (part, kind, rel) in [
+        (
+            "/ppt/embeddings/oleObject1.bin",
+            "application/vnd.openxmlformats-officedocument.oleObject",
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships/oleObject",
+        ),
+        (
+            "/ppt/embeddings/Document1.docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            ns::rel::PACKAGE,
+        ),
+    ] {
+        let mut file = base();
+        file.put(part, kind, b"anything".to_vec()).unwrap();
+        file.relate(slide, rel, part);
+        let (after, warnings) = run(&file, &edit(r#"{"slide": 1, "title": "Changed"}"#))
+            .unwrap_or_else(|p| panic!("{p:?}"));
+        assert!(after.contains(part));
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert_eq!(warnings[0].path, "/edit");
+        let said = &warnings[0].message;
+        assert!(
+            said.contains("1 embedded object") && said.contains("slide 3"),
+            "{said}"
+        );
+        // Old slides do not come along with a template.
+        let (after, warnings) = run(&file, AS_TEMPLATE).unwrap_or_else(|p| panic!("{p:?}"));
+        assert!(!after.contains(part) && warnings.is_empty(), "{warnings:?}");
+    }
+    // The workbook of a chart is none.
+    let deck = br#"{"kheru": 1, "slides": [{"title": "T", "chart": {"kind": "column", "categories": ["a"], "series": [{"values": [1]}]}},
+        {"title": "T", "chart": {"kind": "treemap", "tree": [{"name": "a", "children": [{"name": "b", "value": 1}]}]}}]}"#;
+    let out = render(deck, &Assets::new(), &Limits::default()).unwrap_or_else(|f| panic!("{f}"));
+    let file = sound(&out.pptx);
+    let (_, warnings) = run(&file, &edit(r#"{"slide": 1, "title": "Changed"}"#)).unwrap();
+    assert_eq!(warnings, Vec::new());
 }
 
 #[test]
