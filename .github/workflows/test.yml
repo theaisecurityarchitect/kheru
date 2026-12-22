@@ -44,7 +44,7 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace --no-fail-fast
-      - run: cargo check --locked -p kheru --lib --no-default-features
+      - run: cargo test --locked -p kheru --lib --no-default-features
       - run: python3 -I evals/check.py selftest
       - run: command -v cargo-deny || cargo install --locked "cargo-deny@$DENY"
       - run: cargo deny check

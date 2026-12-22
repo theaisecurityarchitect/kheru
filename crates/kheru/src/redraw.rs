@@ -91,7 +91,7 @@ impl Origin {
 
     /// Reads what a part with tags holds. Nothing that does not look as
     /// Kheru writes it.
-    fn read(pkg: &Package, part: &str, limits: &Limits) -> Option<Self> {
+    pub(crate) fn read(pkg: &Package, part: &str, limits: &Limits) -> Option<Self> {
         let root = pkg.xml(part, &limits.package).ok()?;
         let tag = root
             .elements()
@@ -129,14 +129,14 @@ struct Place {
     group: bool,
 }
 
-fn props(shape: &Element) -> Option<&Element> {
+pub(crate) fn props(shape: &Element) -> Option<&Element> {
     shape
         .elements()
         .find(|e| e.local().starts_with("nv"))?
         .child(ns::P, "cNvPr")
 }
 
-fn tags_of(shape: &Element) -> Option<&str> {
+pub(crate) fn tags_of(shape: &Element) -> Option<&str> {
     shape
         .elements()
         .find(|e| e.local().starts_with("nv"))?
@@ -486,7 +486,7 @@ pub(crate) fn set_diagram(
             b.warn(
                 &format!("{path}/replace/{}", crate::edit::step(old)),
                 format!("\"{short}\" was not found in the source of the diagram"),
-                Some("\"kheru diagrams\" prints the sources a file holds"),
+                Some("the list of its diagrams (`diagrams`) gives the sources a file holds"),
             );
         }
     }
@@ -765,19 +765,21 @@ pub struct KeptDiagram {
     pub tree: Option<Vec<BoxNode>>,
 }
 
+/// What is wrong with a file that is only looked at.
+pub(crate) fn failed(mut p: Problem) -> Failure {
+    p.path = String::new();
+    p.message = p.message.replace("the template", "the file");
+    p.hint = p.hint.map(|h| h.replace("the template", "the file"));
+    Failure {
+        problems: vec![crate::tidy(p)],
+    }
+}
+
 /// The diagrams of a presentation: those Kheru drew, with their sources,
 /// and the SmartArt graphics, with their boxes. Others, and those whose
 /// shapes were taken apart, are not among them.
 pub fn diagrams(pptx: &[u8], limits: &Limits) -> Result<Vec<KeptDiagram>, Failure> {
     let deadline = limits.max_time.map(|t| std::time::Instant::now() + t);
-    let failed = |mut p: Problem| {
-        p.path = String::new();
-        p.message = p.message.replace("the template", "the file");
-        p.hint = p.hint.map(|h| h.replace("the template", "the file"));
-        Failure {
-            problems: vec![crate::tidy(p)],
-        }
-    };
     let file = crate::template::read(
         pptx,
         &limits.package,
@@ -786,8 +788,14 @@ pub fn diagrams(pptx: &[u8], limits: &Limits) -> Result<Vec<KeptDiagram>, Failur
         deadline,
     )
     .map_err(failed)?;
+    // Reading a part stops when the time is over, not only between slides.
+    let mut limits = limits.clone();
+    limits.package.deadline = limits.package.deadline.or(deadline);
+    let limits = &limits;
     let mut out = Vec::new();
     let mut bytes = 0usize;
+    // The tags many groups may share, each read once.
+    let mut origins: BTreeMap<String, Option<String>> = BTreeMap::new();
     let mut known: BTreeMap<String, Option<(usize, Vec<BoxNode>)>> = BTreeMap::new();
     for (i, part) in file.slides.iter().enumerate() {
         if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
@@ -827,17 +835,23 @@ pub fn diagrams(pptx: &[u8], limits: &Limits) -> Result<Vec<KeptDiagram>, Failur
             let origin = tags_of(shape)
                 .filter(|_| shape.is(ns::P, "grpSp") && bytes <= limits.max_input_bytes)
                 .and_then(|id| file.package.target(part, id))
-                .and_then(|t| Origin::read(&file.package, &t, limits));
-            if let Some(o) = origin {
-                bytes += o.source.len();
+                .and_then(|t| {
+                    let read = |t: &String| Some(Origin::read(&file.package, t, limits)?.source);
+                    origins.entry(t).or_insert_with_key(read).clone()
+                });
+            if let Some(source) = origin {
+                bytes += source.len();
                 out.push(KeptDiagram {
                     slide: i + 1,
                     name: name_of(shape),
-                    source: Some(o.source),
+                    source: Some(source),
                     tree: None,
                 });
             }
         });
+    }
+    if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+        return Err(failed(Problem::new("", "the file takes too long to read")));
     }
     Ok(out)
 }

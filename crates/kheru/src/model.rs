@@ -3034,7 +3034,7 @@ pub fn schema() -> Value {
     if let Some(Value::Object(properties)) = root.get_mut("properties") {
         properties.insert(
             "data".into(),
-            json!({"type": "object", "description": "Values for the placeholders `{{name}}` in the strings of the document. With `data`, `let` or `components` the document is filled first (`each`, `if`, `use`), and this schema describes what comes out; `kheru expand` prints it."}),
+            json!({"type": "object", "description": "Values for the placeholders `{{name}}` in the strings of the document. With `data`, `let` or `components` the document is filled first (`each`, `if`, `use`), and this schema describes what comes out. Expanding the document (`expand`) shows it."}),
         );
         properties.insert(
             "let".into(),

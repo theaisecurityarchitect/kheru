@@ -33,6 +33,79 @@ pub fn counted(data: &ChartData) -> Option<Wrong> {
     Some((at.to_owned(), WORKED_OUT.0.to_owned(), Some(WORKED_OUT.1)))
 }
 
+/// Whether bars of the plot area stand on others that nobody sees.
+fn is_propped(area: &Element) -> bool {
+    area.children_named(ns::C, "barChart")
+        .filter(|p| matches!(val(p, "grouping"), Some("stacked" | "percentStacked")))
+        .flat_map(|p| p.children_named(ns::C, "ser"))
+        .any(|s| c(s, "spPr").is_some_and(|p| p.child(ns::A, "noFill").is_some()))
+}
+
+/// Whether the chart is one that Kheru made: its bars are worked out by
+/// formulas from numbers that are only in the workbook, as in a waterfall,
+/// and its labels are read from there.
+fn is_worked_out(area: &Element) -> bool {
+    is_propped(area)
+        && area
+            .children_named(ns::C, "barChart")
+            .filter_map(|p| c(p, "ser"))
+            .any(|s| {
+                let f = s.path(ns::C, &["tx", "strRef", "f"]).map(Element::text);
+                let name = s.path(ns::C, &["tx", "strRef", "strCache", "pt", "v"]);
+                name.is_some_and(|n| n.text() == "Base") && f.is_some_and(|f| !f.contains("$B$1"))
+            })
+}
+
+/// Whether it can be seen in a chart that its numbers cannot be changed. A
+/// histogram has to be looked up in its workbook besides, see
+/// [`may_be_counted`].
+pub fn is_fixed(root: &Element) -> bool {
+    let Some(area) = root.path(ns::C, &["chart", "plotArea"]) else {
+        return true;
+    };
+    let holds = |xy: bool| {
+        area.elements()
+            .any(|p| by_xy(p) == xy && c(p, "ser").is_some())
+    };
+    c(root, "pivotSource").is_some() || is_worked_out(area) || holds(true) == holds(false)
+}
+
+/// The name of a series, if the file says it.
+fn name_of(ser: &Element) -> Option<String> {
+    let name = points(c(ser, "tx"), 1).texts.into_iter().next().flatten();
+    name.or_else(|| c(ser, "tx").and_then(|t| c(t, "v")).map(Element::text))
+}
+
+/// The place of a series in the order of the legend, as the file has it;
+/// `at` is the one it has in the file.
+fn order_of(ser: &Element, at: usize) -> usize {
+    val(ser, "order").and_then(|v| v.parse().ok()).unwrap_or(at)
+}
+
+/// The names of the series in the order of the legend, which is the one a
+/// change gives them in, and how many categories the first says it has.
+pub fn legend(root: &Element) -> (Vec<String>, Option<u32>) {
+    let area = root.path(ns::C, &["chart", "plotArea"]);
+    let mut all: Vec<(usize, &Element)> = area
+        .into_iter()
+        .flat_map(Element::elements)
+        .flat_map(|p| p.children_named(ns::C, "ser"))
+        .enumerate()
+        .map(|(at, s)| (order_of(s, at), s))
+        .collect();
+    all.sort_by_key(|(order, _)| *order);
+    let mut categories = None;
+    for cat in all.iter().filter_map(|(_, s)| c(s, "cat")).take(1) {
+        cat.walk(&mut |e| {
+            if e.is(ns::C, "ptCount") && categories.is_none() {
+                categories = e.attr("val").and_then(|v| v.parse().ok());
+            }
+        });
+    }
+    let names = all.iter().map(|(_, s)| name_of(s).unwrap_or_default());
+    (names.collect(), categories)
+}
+
 /// The first cell of the values of a chart whose columns may be counted in its
 /// workbook, as those of a histogram: a single series that does not stand in
 /// the second column.
@@ -538,13 +611,6 @@ pub fn chart(root: &mut Element, data: &ChartData, most: &Most) -> Result<Rework
     if !root.is(ns::C, "chartSpace") {
         return wrong("", "it is not a chart Kheru can read", None);
     }
-    if c(root, "pivotSource").is_some() {
-        return wrong(
-            "",
-            "the chart shows a pivot table, whose data cannot be changed",
-            None,
-        );
-    }
     let make = Maker {
         prefix: root
             .name
@@ -572,6 +638,13 @@ pub fn chart(root: &mut Element, data: &ChartData, most: &Most) -> Result<Rework
             notes: Vec::new(),
         });
     }
+    if c(root, "pivotSource").is_some() {
+        return wrong(
+            "",
+            "the chart shows a pivot table, whose data cannot be changed",
+            None,
+        );
+    }
     let given = data.series.as_deref().unwrap_or_default();
     let from_1904 =
         c(root, "date1904").is_some_and(|e| !matches!(e.attr("val"), Some("0" | "false")));
@@ -594,22 +667,8 @@ pub fn chart(root: &mut Element, data: &ChartData, most: &Most) -> Result<Rework
             None,
         )
     };
-    let propped = area
-        .children_named(ns::C, "barChart")
-        .filter(|p| matches!(val(p, "grouping"), Some("stacked" | "percentStacked")))
-        .flat_map(|p| p.children_named(ns::C, "ser"))
-        .any(|s| c(s, "spPr").is_some_and(|p| p.child(ns::A, "noFill").is_some()));
-    // One that Kheru made: its bars are worked out by formulas from numbers
-    // that are only in the workbook, and its labels are read from there.
-    let worked_out = propped
-        && area
-            .children_named(ns::C, "barChart")
-            .filter_map(|p| c(p, "ser"))
-            .any(|s| {
-                let f = s.path(ns::C, &["tx", "strRef", "f"]).map(Element::text);
-                let name = s.path(ns::C, &["tx", "strRef", "strCache", "pt", "v"]);
-                name.is_some_and(|n| n.text() == "Base") && f.is_some_and(|f| !f.contains("$B$1"))
-            });
+    let propped = is_propped(area);
+    let worked_out = is_worked_out(area);
     let mut unnamed = false;
     let mut total = 0usize;
     for plot in area.elements().filter(|e| e.ns.as_ref() == ns::C) {
@@ -639,9 +698,7 @@ pub fn chart(root: &mut Element, data: &ChartData, most: &Most) -> Result<Rework
                     .next()
                     .flatten()
                     .or_else(|| c(ser, "tx").and_then(|t| c(t, "v")).map(Element::text)),
-                order: val(ser, "order")
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(rows.len()),
+                order: order_of(ser, rows.len()),
                 stock: plot.local() == "stockChart",
                 ..Row::default()
             };

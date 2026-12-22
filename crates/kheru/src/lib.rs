@@ -31,6 +31,7 @@ pub mod guide;
 mod highlight;
 mod icons;
 mod inline;
+mod inspect;
 pub mod layout;
 mod math;
 pub mod media;
@@ -64,9 +65,12 @@ use std::fmt;
 pub use decode::Problem;
 use decode::{Cx, Decode};
 use design::Design;
+pub use inspect::inspect;
 use model::Document;
 /// Encrypting a finished file with a password, and opening one: the crate
 /// `office-lock` of Heseb, so that a program using Kheru needs no other copy.
+/// Only with the feature `password`, which is on by default.
+#[cfg(feature = "password")]
 pub use office_lock;
 pub use redraw::{KeptDiagram, diagrams};
 use scene::{Media, SceneSlide};

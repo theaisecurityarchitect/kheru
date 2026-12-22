@@ -538,7 +538,7 @@ pub fn decode_map<T: Object>(map: &Map<String, Value>, cx: &mut Cx, skip: &[&str
                     format!("\"{given}\" is not a property of {}", article(T::NAME)),
                     suggest(k, &keys).or_else(|| {
                         crate::guide::part_of(T::NAME)
-                            .map(|part| format!("see \"kheru schema {part}\""))
+                            .map(|part| format!("see the schema of the part \"{part}\""))
                     }),
                 );
             });

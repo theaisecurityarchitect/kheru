@@ -1363,6 +1363,21 @@ fn open_design(
     Ok(())
 }
 
+/// What to say about a file that is encrypted.
+#[cfg(feature = "password")]
+fn locked(bytes: &[u8]) -> Option<&'static str> {
+    office_lock::is_locked(bytes).then_some("the file is protected with a password")
+}
+
+/// The same without the crate that could look inside: the container of
+/// encrypted files is that of the files before 2007 as well.
+#[cfg(not(feature = "password"))]
+fn locked(bytes: &[u8]) -> Option<&'static str> {
+    bytes
+        .starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1])
+        .then_some("the file is protected with a password, or in the format from before 2007")
+}
+
 /// Reads a template, or a file that is to be changed: then `keep_slides`
 /// says that its slides stay, and they are looked at as closely as the
 /// rest. Problems are reported under `/template`.
@@ -1374,11 +1389,10 @@ pub fn read(
     deadline: Option<std::time::Instant>,
 ) -> Result<Template, Problem> {
     let late = || deadline.is_some_and(|d| std::time::Instant::now() >= d);
-    if office_lock::is_locked(bytes) {
-        return Err(
-            problem("the file is protected with a password")
-                .hint("hand it over opened: \"kheru render\" takes --password-file, and the crate office-lock opens it for a library"),
-        );
+    if let Some(what) = locked(bytes) {
+        return Err(problem(what).hint(
+            "hand it over opened: the command line takes --password-file, a library opens it with the crate office-lock",
+        ));
     }
     let timed = PackageLimits {
         deadline: limits.deadline.or(deadline),
@@ -1823,6 +1837,15 @@ pub fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Without the crate that opens them, encrypted files are still told of.
+    #[cfg(not(feature = "password"))]
+    #[test]
+    fn an_encrypted_file_is_told_without_the_crate_for_it() {
+        let file = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, 0, 0];
+        assert!(super::locked(&file).is_some_and(|m| m.contains("password")));
+        assert!(super::locked(b"PK").is_none());
+    }
 
     #[test]
     fn a_layout_for_a_statement_is_told_from_one_for_financial_statements() {

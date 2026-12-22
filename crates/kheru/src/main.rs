@@ -1,5 +1,5 @@
 //! The command line: `kheru render`, `kheru check`, `kheru expand`,
-//! `kheru view`, `kheru schema`, `kheru example`.
+//! `kheru view`, `kheru inspect`, `kheru schema`, `kheru example`.
 
 mod fontbook;
 
@@ -18,6 +18,7 @@ Usage:
   kheru render <in.json> -o <out.pptx> [--data <data.json>] [--assets <dir>] [--password-file <file>] [--strict]
   kheru render <in.json> -o <out.png> [--slides 1,3-5] [--width <pixels>] [--sheet <columns>] [--fonts <dir>|none] [and the options above]
   kheru view   <in.pptx> -o <out.png> [--slides 1,3-5] [--width <pixels>] [--sheet <columns>] [--fonts <dir>|none] [--password-file <file>]
+  kheru inspect <in.pptx> [--password-file <file>]
   kheru diagrams <in.pptx> [--password-file <file>]
   kheru check  <in.json> [--data <data.json>] [--assets <dir>] [--password-file <file>] [--strict]
   kheru expand <in.json> [--data <data.json>]
@@ -35,6 +36,10 @@ render encrypts the presentation with it, and a template or a file to change
 that is encrypted is opened with it. A problem found while filling names its place in the document
 as written, any other its place in the filled document. --strict
 treats warnings as errors. An output never replaces a file that was read.
+
+inspect prints what a presentation holds that changes can name, as JSON: its
+slides by number, with their titles, and their shapes by name, with kind and
+the beginning of their text.
 
 diagrams prints the diagrams of a presentation as JSON, so that they can be
 changed: the slide, the name of the shape, and the source of those Kheru
@@ -561,7 +566,7 @@ fn run() -> Result<bool, String> {
     ];
     let taken: &[&str] = match args.command.as_str() {
         "view" => &["-o", "--password-file"],
-        "diagrams" => &["--password-file"],
+        "inspect" | "diagrams" => &["--password-file"],
         "check" => &["--assets", "--data", "--password-file", "--strict"],
         "expand" => &["--data"],
         "schema" | "example" => &[],
@@ -587,19 +592,27 @@ fn run() -> Result<bool, String> {
                     } else {
                         kheru::guide::example(name).map(|e| e.trim_end().to_owned())
                     };
-                    found.ok_or_else(|| {
-                        if name == "data" {
-                            "data has no schema, as it may be anything; see \"kheru example data\""
-                                .into()
-                        } else {
-                            one_line(&kheru::guide::unknown(name))
-                        }
-                    })?
+                    found.ok_or_else(|| one_line(&kheru::guide::unknown(name)))?
                 }
             };
             // A closed pipe, as in "kheru schema | head", is not a failure.
             let _ = writeln!(std::io::stdout().lock(), "{text}");
             Ok(true)
+        }
+        "inspect" => {
+            let input = args.input.ok_or("no presentation given")?;
+            let data = read_presentation(&input, args.password.as_deref(), &limits)?;
+            match kheru::inspect(&data, &limits) {
+                Ok(found) => {
+                    let text = serde_json::to_string_pretty(&found).map_err(|e| e.to_string())?;
+                    let _ = writeln!(std::io::stdout().lock(), "{}", harmless(&text));
+                    Ok(true)
+                }
+                Err(f) => {
+                    print("error", &f.problems);
+                    Ok(false)
+                }
+            }
         }
         "diagrams" => {
             let input = args.input.ok_or("no presentation given")?;

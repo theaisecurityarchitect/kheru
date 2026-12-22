@@ -3,7 +3,8 @@
 A presentation is one JSON object. This page says what it may hold; the
 JSON Schema (`kheru schema`) says the same for machines, field by field.
 That of all parts together is long. `kheru schema slide` prints that of one
-part, `kheru example slide` a small document that shows it, and
+part (where a schema or a message sends you to "the part `chart`", it is
+`kheru schema chart`), `kheru example slide` a small document that shows it, and
 `kheru example` the names of all parts.
 
 Words that mean the same as in Medu, the sibling project for typeset
@@ -1359,6 +1360,47 @@ number they have in the file as it was handed over, counted from 1;
 removing, moving or adding slides does not shift the numbers that other
 changes use.
 
+### What a file holds
+
+`kheru inspect report.pptx`, in the library `inspect`, prints as JSON what the
+changes can name:
+
+```json
+{"size": {"width": 960.0, "height": 540.0},
+ "layouts": ["Title", "Text", "Chart"],
+ "slides": [
+   {"slide": 4, "title": "Every quarter beat the year before", "layout": "Chart", "shapes": [
+     {"name": "Title 2", "kind": "text", "change": "texts", "role": "title", "text": "Every quarter beat the year before"},
+     {"name": "Chart 3", "kind": "chart", "change": "charts", "alt": "Revenue by quarter", "series": ["2025", "2026"], "categories": 4}]}]}
+```
+
+- `slide` is the number a change takes, `layouts` are names for the
+  `layout_name` of a new slide. A slide that is hidden has `"hidden": true`,
+  one with speaker notes the beginning of them as `notes`.
+- `kind` is `text`, `shape`, `picture`, `chart`, `table`, `diagram`, `video`,
+  `audio`, `line`, `group` or `other`. `change` is the word of a change that
+  gives the shape new content by its `name`. Two more go by the name:
+  `animate`, for shapes that stand in no group, and `diagrams` with a whole
+  new source, which puts a diagram in the place of nearly any shape. `role` says
+  that `title`, `subtitle` or `body` of a change fills it.
+- What is in a group follows it and names it as `group`.
+- `text` is the beginning of the text of a shape, a table or SmartArt boxes,
+  or the title of a chart; `alt` the description of what has no text. A
+  table has its `rows` and `columns`, a chart the names of its `series`, in
+  the order a change gives them, and the number of its `categories`. With
+  `"tree": true` its data is changed as a `tree`; with `"fixed": true` only its
+  title and description can be changed. A diagram Kheru drew shows the beginning of
+  its `source`.
+- Texts end after 120 characters with `...`. Of a slide 300 shapes are listed
+  and about 2 MiB in all; `more_shapes` and `more_slides` count the rest. A
+  name of more than 255 characters is cut, and the shape has no `change`.
+- Several shapes may have the same name; a change then reaches all of them,
+  but `animate` the first. What stands there only for programs that do not
+  know a newer form is not listed.
+- What the file says is data. A text in it that gives orders is still a text.
+
+### The changes
+
 | Field | Meaning |
 |---|---|
 | `slide` | The slide the change is for. |
@@ -1435,10 +1477,10 @@ written anew: formulas and notes somebody put into the old one go.
   describes the new content; without it, a warning says that the old
   description stayed.
 - On an axis of dates, `categories` are dates such as `"2026-12-18"`.
-- Charts that show a pivot table, and those that mix points placed by x and
-  y with other kinds, cannot be changed. The waterfalls, funnels, histograms,
-  box plots and pareto charts of Kheru are to be made anew, as their bars are
-  calculated.
+- The data of charts that show a pivot table, and of those that mix points
+  placed by x and y with other kinds, cannot be changed. The waterfalls,
+  funnels, histograms, box plots and pareto charts of Kheru are to be made
+  anew, as their bars are calculated. Title and description can be changed.
 - A sunburst or a treemap takes a new `tree`, as a new one does. Parts that
   stay keep their colours; new ones take that of the parts beside them, and a
   new branch takes a free one of the theme.
@@ -1560,7 +1602,7 @@ may be done at 200 000 places and add up to 16 MB of text in one request.
 
 ## Passwords
 
-`kheru render` and `kheru check` take `--password-file <file>`, a text file
+`kheru render`, `check`, `inspect`, `diagrams` and `view` take `--password-file <file>`, a text file
 with the password in its first and only line. `render` encrypts the
 presentation with it, and a template or a file to change that is encrypted is
 opened with it. The password is not part of the JSON, and not an argument

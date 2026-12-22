@@ -55,11 +55,15 @@ fn every_part_has_an_example_without_fault() {
 
 #[test]
 fn the_schema_of_a_part_is_whole_and_short() {
-    for name in guide::NAMES.iter().filter(|n| **n != "data") {
+    for name in guide::NAMES {
         let (code, text, said) = run(&["schema", name]);
         assert_eq!((code, said.as_str()), (Some(0), ""), "{name}");
-        assert!(text.len() < 25_000, "{name}: {}", text.len());
+        assert!(text.len() < 25_500, "{name}: {}", text.len());
         let schema: Value = serde_json::from_str(&text).unwrap();
+        let about = schema["description"].as_str().unwrap_or_default();
+        assert!(!about.is_empty(), "{name} is not described");
+        // The library has no commands.
+        assert!(!text.contains("`kheru "), "{name}");
         let named: HashSet<&str> = text
             .split("\"#/$defs/")
             .skip(1)
@@ -72,12 +76,9 @@ fn the_schema_of_a_part_is_whole_and_short() {
             named
         );
         // Where it sends to, there is something.
-        for rest in text.split("`kheru schema ").skip(1) {
+        for rest in text.split("the part `").skip(1) {
             let part = rest.split('`').next().unwrap();
-            assert!(
-                part == "<type>" || guide::schema_of(part).is_some(),
-                "{part}"
-            );
+            assert!(guide::schema_of(part).is_some(), "{part}");
         }
     }
 }

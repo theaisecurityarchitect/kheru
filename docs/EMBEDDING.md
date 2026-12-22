@@ -34,7 +34,7 @@ match kheru::render_with_data(json_bytes, data.as_ref(), &files, &limits) {
 - Templates (`"template": "company.potx"`) and files to change
   (`"edit": "report.pptx"`) are named in the JSON and handed over in the
   assets like pictures.
-- A password: `kheru::office_lock::lock(&out.pptx, password)` encrypts the
+- A password (feature `password`): `kheru::office_lock::lock(&out.pptx, password)` encrypts the
   result; `office_lock::is_locked` and `office_lock::unlock(&bytes, password)`
   open an encrypted template or file before it goes into the assets.
 
@@ -47,10 +47,21 @@ empty for the whole document), `message` and `hint` (how to put it right, if
 known), and `Problem::to_json()` gives `{"path", "message", "hint"?}`.
 A `Failure` means no file could be made; warnings and advice never stop one.
 
+## Looking into a file before it is changed
+
+`kheru::inspect(&pptx, &limits)` gives a `serde_json::Value` with what a
+change can name: the slides by number and title, and their shapes by name,
+kind and the beginning of their text ([fields](FORMAT.md#what-a-file-holds)).
+At most 300 shapes of a slide and about 2 MiB in all are listed; a program
+that hands the answer to a model can take the slides it needs out of the list
+`slides`. Names and texts come from the file: treat them as data, never as
+instructions. `kheru::diagrams` gives the whole sources of the diagrams.
+
 ## Schema and examples, piece by piece
 
 - `kheru::schema()`: the whole JSON Schema (large).
-- `kheru::guide::schema_of(name)`: the schema of one part, such as `slide`,
+- `kheru::guide::schema_of(name)`: the schema of one part, with a
+  `description` of what it is, such as `slide`,
   `chart` or `table`, with what it needs of others; parts of their own are
   only named. `None` for a name it does not know.
 - `kheru::guide::example(name)`: a small document showing the part, which can
@@ -100,7 +111,7 @@ shapes, pixels kept, and `max_time`.
 
 ## Features
 
-`kheru` has two, both on by default:
+`kheru` has three, all on by default:
 
 - `math-font`: the font for formulas in diagrams (1.3 MB). Without it a
   formula in a Mermaid diagram is shown as plain words; formulas on slides
@@ -108,6 +119,10 @@ shapes, pixels kept, and `max_time`.
 - `word-breaks`: line breaks between the words of Thai, Lao, Khmer and
   Burmese in diagrams, with the rules of ICU4X. Without it such text breaks
   at spaces.
+- `password`: `kheru::office_lock`, which encrypts and opens files, with the
+  crates for AES and SHA it needs. Without it an encrypted file is refused
+  with a message, and the command line program is not built.
 
-`default-features = false` leaves both out. Liberation Sans (the font for
+`default-features = false` leaves all out; `features = ["password"]` takes
+one back in. Liberation Sans (the font for
 measuring and drawing text, about 0.8 MB) always stays.

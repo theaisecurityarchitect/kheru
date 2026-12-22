@@ -142,7 +142,7 @@ pub(crate) fn shape_name(shape: &Element) -> Option<&str> {
 }
 
 /// What a shape is a placeholder for: its type, "" for a content box.
-fn placeholder(shape: &Element) -> Option<&str> {
+pub(crate) fn placeholder(shape: &Element) -> Option<&str> {
     let ph = shape
         .elements()
         .find(|e| e.local().starts_with("nv"))?
@@ -1160,7 +1160,7 @@ fn tell_of_notes(
 }
 
 /// The text of every paragraph.
-fn paragraphs(e: &Element, out: &mut Vec<String>, depth: usize) {
+pub(crate) fn paragraphs(e: &Element, out: &mut Vec<String>, depth: usize) {
     if e.is(ns::A, "p") {
         out.extend(
             stretches(e)

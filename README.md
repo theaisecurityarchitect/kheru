@@ -116,6 +116,7 @@ commented on them. [SECURITY.md](SECURITY.md) has the details, and the
 ]}
 ```
 
+`kheru inspect report.pptx` lists the slides and the names of their shapes.
 `edit` names a .pptx among the files handed over. Whatever the changes do
 not name stays as it is: the other slides, the design, animations, charts.
 A few things do not stay, because the file is not trusted or would be wrong

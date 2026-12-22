@@ -147,6 +147,7 @@ pub fn use_file(file: Vec<u8>, way: u8) {
         return draw(&file);
     }
     let mut assets = pictures();
+    let _ = kheru::inspect(&file, &limits());
     // What is wrong with a file before may be wrong with it afterwards.
     let was_sound = common::holds(&file).is_ok();
     assets.insert("report.pptx".into(), file);

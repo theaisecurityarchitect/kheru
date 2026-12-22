@@ -13,7 +13,7 @@ kheru-ooxml = { path = "../kheru-ooxml", version = "0.0.1" }
 # Reads and lays out diagrams: our own, in pure Rust.
 iteru = { version = "0.0.1", git = "https://github.com/theaisecurityarchitect/iteru.git", rev = "1416e5f5453daa3f2cb9509b07819dbba53ac663", default-features = false }
 # Encrypts and opens Office files with a password: our own, in pure Rust.
-office-lock = { version = "0.0.1", git = "https://github.com/theaisecurityarchitect/heseb.git", rev = "7fb88bbb6b4f093aefe637c9f37d12acf5dd53f4" }
+office-lock = { version = "0.0.1", git = "https://github.com/theaisecurityarchitect/heseb.git", rev = "7fb88bbb6b4f093aefe637c9f37d12acf5dd53f4", optional = true }
 # Fills data into the JSON before it is read: our own, shared with Medu.
 medu-template = { version = "0.0.1", git = "https://github.com/theaisecurityarchitect/medu.git", rev = "db9d7931606db785ad552ef1c2d9561015e5adab" }
 # Draws the finished slides as pictures; used by the command line.
@@ -21,13 +21,21 @@ kheru-view = { path = "../kheru-view", version = "0.0.1" }
 serde_json = { version = "1", default-features = false, features = ["std"] }
 
 [features]
-default = ["math-font", "word-breaks"]
+default = ["math-font", "word-breaks", "password"]
 # The font for formulas in diagrams (1.3 MB). Without it a formula in a
 # diagram is shown as plain words; formulas on slides do not need it.
 math-font = ["iteru/bundled-math-font"]
 # Line breaks between the words of Thai, Lao, Khmer and Burmese in diagrams.
 # Without it such text is broken at spaces.
 word-breaks = ["iteru/word-breaks"]
+# Encrypting a presentation and opening an encrypted one (`office_lock`).
+# The command line needs it. Without it an encrypted file is only refused.
+password = ["dep:office-lock"]
+
+[[bin]]
+name = "kheru"
+path = "src/main.rs"
+required-features = ["password"]
 
 [lints]
 workspace = true

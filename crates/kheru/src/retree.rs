@@ -432,6 +432,12 @@ pub fn rows(root: &Element, most: usize) -> Result<Rows, Wrong> {
 }
 
 impl Rows {
+    /// The names of the series, and how many categories there are.
+    pub fn legend(self) -> (Vec<String>, Option<u32>) {
+        let names = self.series.into_iter().map(|s| s.0).collect();
+        (names, u32::try_from(self.categories.len()).ok())
+    }
+
     /// Lays the new data over the old.
     pub fn update(&mut self, data: &ChartData, most: &crate::rework::Most) -> Result<(), Wrong> {
         let wrong = |at: &str, message: String, hint| Err((at.to_owned(), message, hint));
