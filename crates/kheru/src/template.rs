@@ -620,6 +620,178 @@ pub struct Template {
     pub slides: Vec<String>,
     /// What was taken out of the file while it was read, to be told.
     pub warnings: Vec<Problem>,
+    /// How many of the slides are the file's own; copies stand behind them.
+    came: usize,
+}
+
+impl Template {
+    /// Says which embedded objects the file holds as it is written, and
+    /// where. `kept` are the slides that stay, or `None` if the file is a
+    /// template, whose slides and old content go. The numbers of slides are
+    /// those of the file as it came.
+    pub fn told_objects(&self, kept: Option<&std::collections::HashSet<&str>>) -> Option<Problem> {
+        let own: std::collections::HashSet<&str> = self.slides.iter().map(String::as_str).collect();
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut held: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut sources: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        let mut todo = vec![ROOT.to_owned()];
+        while let Some(source) = todo.pop() {
+            let Some(rels) = self.package.rels(&source) else {
+                continue;
+            };
+            let top = source == ROOT || source == self.presentation;
+            for rel in rels.iter().filter(|r| !r.external) {
+                let goes = match kept {
+                    Some(_) => false,
+                    None => {
+                        rel.rel_type == ns::rel::SLIDE
+                            || top && crate::pptx::is_old_content(&rel.rel_type)
+                    }
+                };
+                if goes || rel.rel_type == ns::rel::THUMBNAIL {
+                    continue;
+                }
+                let Some(target) = self.package.target(&source, &rel.id) else {
+                    continue;
+                };
+                if own.contains(target.as_str())
+                    && !kept.is_some_and(|k| k.contains(target.as_str()))
+                {
+                    continue;
+                }
+                if holds_object(&self.package, &source, &rel.rel_type, &target) {
+                    held.insert(target.clone());
+                    sources.insert(source.clone());
+                }
+                if seen.insert(target.clone()) {
+                    todo.push(target);
+                }
+            }
+        }
+        if held.is_empty() {
+            return None;
+        }
+        let mut places: Vec<String> = Vec::new();
+        for (i, slide) in self.slides.iter().enumerate() {
+            if sources.contains(slide) {
+                places.push(if i < self.came {
+                    format!("slide {}", i + 1)
+                } else {
+                    "a copied slide".to_owned()
+                });
+            }
+        }
+        for source in sources.iter().filter(|s| !own.contains(s.as_str())) {
+            places.push(source.chars().take(60).collect());
+        }
+        let more = places.len().saturating_sub(5);
+        places.truncate(5);
+        if more > 0 {
+            places.push(format!("{more} more"));
+        }
+        Some(
+            problem(format!(
+                "the template holds {} embedded object(s), which are not looked into: {}",
+                held.len(),
+                places.join(", ")
+            ))
+            .hint("a double click opens such a file in its program; if you do not trust where it comes from, take it out in PowerPoint"),
+        )
+    }
+}
+
+/// Whether a part leads to a file of its own that a double click opens. The
+/// workbook of a chart is its data and none; data that is kept in the closed
+/// form of an object is one also for a chart.
+fn holds_object(package: &Package, source: &str, rel_type: &str, target: &str) -> bool {
+    let content = |name: &str| {
+        package
+            .get(name)
+            .map(|p| p.content_type.to_ascii_lowercase())
+            .unwrap_or_default()
+    };
+    let kind = content(target);
+    rel_type.ends_with("/oleObject")
+        || kind.contains("oleobject")
+        || (rel_type == ns::rel::PACKAGE || is_document(&kind))
+            && !content(source).contains("chart")
+}
+
+/// Whether a part is a document of its own, as Word and Excel write them.
+fn is_document(content: &str) -> bool {
+    !content.ends_with("xml")
+        && [
+            "wordprocessingml",
+            "spreadsheetml",
+            "presentationml",
+            "msword",
+            "ms-word",
+            "ms-excel",
+            "ms-powerpoint",
+        ]
+        .iter()
+        .any(|k| content.contains(k))
+}
+
+/// Takes the addresses out of a drawing in VML, the older kind that some
+/// files keep beside an embedded object: pictures it would load, and links
+/// that are not allowed. Only what can be clicked may name an address, and
+/// only one that is allowed. A relationship that is used has to be one of
+/// the drawing's `own` or, for such a link, one of `safe`; those are noted in
+/// `used`. Returns whether anything went, and notes addresses in `led_to`.
+fn close_vml(
+    el: &mut Element,
+    own: &std::collections::HashSet<&str>,
+    safe: &std::collections::HashSet<&str>,
+    used: &mut std::collections::HashSet<String>,
+    led_to: &mut Vec<String>,
+    depth: usize,
+) -> bool {
+    let before = el.attrs.len();
+    let clickable = matches!(
+        el.local().to_ascii_lowercase().as_str(),
+        "shape"
+            | "group"
+            | "rect"
+            | "roundrect"
+            | "oval"
+            | "line"
+            | "polyline"
+            | "arc"
+            | "curve"
+            | "image"
+    );
+    el.attrs.retain(|a| {
+        if a.value.is_empty() {
+            return true;
+        }
+        let name = a.name.rsplit(':').next().unwrap_or("").to_ascii_lowercase();
+        if a.ns.as_deref() == Some(ns::R) || name == "relid" {
+            let link = clickable && name == "href" && safe.contains(a.value.as_str());
+            if link {
+                used.insert(a.value.clone());
+            }
+            return link || own.contains(a.value.as_str());
+        }
+        let stays = match name.as_str() {
+            "src" | "althref" => false,
+            "href" => clickable && safe_address(&a.value),
+            _ => true,
+        };
+        if !stays && !a.value.starts_with('#') {
+            led_to.push(a.value.chars().take(60).collect());
+            return false;
+        }
+        true
+    });
+    let mut changed = el.attrs.len() != before;
+    // The parser limits the depth; this is a second fence.
+    if depth < 512 {
+        for child in el.elements_mut() {
+            changed |= close_vml(child, own, safe, used, led_to, depth + 1);
+        }
+    }
+    changed
 }
 
 /// What happens to a relationship of a file that is kept.
@@ -1561,10 +1733,9 @@ pub fn read(
     let mut svg_seen: std::collections::HashMap<String, Option<String>> =
         std::collections::HashMap::new();
     let mut dropped: std::collections::BTreeSet<&'static str> = std::collections::BTreeSet::new();
-    // Addresses that were taken out, and embedded objects by the part that
-    // shows them.
+    // Addresses that were taken out, and drawings in VML.
     let mut led_to: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    let mut objects: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    let mut vml: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     // Kinds of media that may say who made them and cannot be cleaned.
     let mut noted: std::collections::BTreeSet<&'static str> = std::collections::BTreeSet::new();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -1654,20 +1825,8 @@ pub fn read(
                 )
                 .hint("remove it in PowerPoint and save the template again"));
             }
-            // The workbook of a chart is its data; what a slide holds is a
-            // file of its own that a double click opens.
-            let by_chart = || {
-                package
-                    .get(&source)
-                    .is_some_and(|p| p.content_type.to_ascii_lowercase().contains("chart"))
-            };
-            if rel.rel_type.ends_with("/oleObject")
-                || content.contains("oleobject")
-                || rel.rel_type == ns::rel::PACKAGE && !by_chart()
-            {
-                objects
-                    .entry(target.clone())
-                    .or_insert_with(|| source.clone());
+            if rel.rel_type.ends_with("/vmlDrawing") || content.contains("vmldrawing") {
+                vml.insert(target.clone());
             }
             // An SVG is a program's input of its own: it is looked at as
             // closely as one the caller hands over.
@@ -1697,6 +1856,24 @@ pub fn read(
             package
                 .rels_mut(&source)
                 .retain(|r| !drop_ids.contains(r.id.as_str()));
+        }
+        // Parts that are not XML have no links that could use an address, and
+        // neither has the package itself.
+        let is_xml = source != ROOT
+            && package.get(&source).is_some_and(|p| {
+                let kind = p.content_type.to_ascii_lowercase();
+                kind.ends_with("xml")
+            });
+        if !is_xml && !bad.is_empty() {
+            links_out += bad.len();
+            led_to.extend(
+                rels.iter()
+                    .filter(|r| bad.contains(r.id.as_str()))
+                    .map(|r| r.target.chars().take(60).collect::<String>()),
+            );
+            package
+                .rels_mut(&source)
+                .retain(|r| !bad.contains(r.id.as_str()));
         }
         if source == ROOT {
             continue;
@@ -1738,10 +1915,6 @@ pub fn read(
         }
         // Parts in XML are carried over as they are, so they have to be
         // well-formed at least, and may only use what they have.
-        let is_xml = package.get(&source).is_some_and(|p| {
-            let kind = p.content_type.to_ascii_lowercase();
-            kind.ends_with("xml")
-        });
         if !is_xml {
             continue;
         }
@@ -1806,9 +1979,7 @@ pub fn read(
         if taken > 0 || !bad.is_empty() {
             links_out += taken + unused.len();
             for rel in rels.iter().filter(|r| bad.contains(r.id.as_str())) {
-                if led_to.len() < 3 {
-                    led_to.insert(rel.target.chars().take(60).collect());
-                }
+                led_to.insert(rel.target.chars().take(60).collect());
             }
             package
                 .rels_mut(&source)
@@ -1824,6 +1995,50 @@ pub fn read(
             }
         }
     }
+    // A drawing in VML names addresses in ways of its own.
+    for name in &vml {
+        if late() {
+            return Err(too_late());
+        }
+        let rels: Vec<kheru_ooxml::opc::Relationship> = package
+            .rels(name)
+            .map(|r| r.iter().cloned().collect())
+            .unwrap_or_default();
+        // Addresses that are not allowed are gone already.
+        let ids = |external: bool| {
+            rels.iter()
+                .filter(move |r| r.external == external)
+                .map(|r| r.id.as_str())
+                .collect::<std::collections::HashSet<&str>>()
+        };
+        let (own, safe) = (ids(false), ids(true));
+        let mut root = xml(&package, name, limits)
+            .map_err(|p| p.hint("open the file in PowerPoint and save it again"))?;
+        let mut used = std::collections::HashSet::new();
+        let mut taken: Vec<String> = Vec::new();
+        let changed = close_vml(&mut root, &own, &safe, &mut used, &mut taken, 0);
+        // What nothing clicks on could only be loaded.
+        let gone = |r: &kheru_ooxml::opc::Relationship| r.external && !used.contains(&r.id);
+        taken.extend(
+            rels.iter()
+                .filter(|r| gone(r))
+                .map(|r| r.target.chars().take(60).collect::<String>()),
+        );
+        if !taken.is_empty() {
+            links_out += taken.len();
+            led_to.extend(taken);
+            package.rels_mut(name).retain(|r| !gone(r));
+        }
+        if changed {
+            let kind = package
+                .get(name)
+                .map(|p| p.content_type.clone())
+                .unwrap_or_default();
+            package
+                .put_xml(name, &kind, root.to_document())
+                .map_err(|e| problem(format!("the template cannot be read: {e}")))?;
+        }
+    }
     if svg_out > 0 {
         warnings.push(
             problem(format!(
@@ -1832,41 +2047,17 @@ pub fn read(
             .hint("save those pictures as plain SVG if they should stay sharp at every size"),
         );
     }
-    if !objects.is_empty() {
-        let mut places: Vec<String> = Vec::new();
-        for source in objects.values() {
-            let place = match slides.iter().position(|s| s == source) {
-                Some(i) => format!("slide {}", i + 1),
-                None => source.chars().take(120).collect(),
-            };
-            if !places.contains(&place) {
-                places.push(place);
-            }
-        }
-        let more = places.len().saturating_sub(5);
-        places.truncate(5);
-        if more > 0 {
-            places.push(format!("{more} more"));
-        }
-        warnings.push(
-            problem(format!(
-                "the template holds {} embedded object(s), which are not looked into: {}",
-                objects.len(),
-                places.join(", ")
-            ))
-            .hint("a double click opens such a file in its program; if you do not trust where it comes from, take it out in PowerPoint"),
-        );
-    }
     if links_out > 0 {
         let to = if led_to.is_empty() {
             String::new()
         } else {
-            let to: Vec<String> = led_to.iter().map(|t| format!("\"{t}\"")).collect();
-            format!(" ({})", to.join(", "))
+            let to: Vec<String> = led_to.iter().take(3).map(|t| format!("\"{t}\"")).collect();
+            let more = if led_to.len() > 3 { " and others" } else { "" };
+            format!(" ({}{more})", to.join(", "))
         };
         warnings.push(
             problem(format!(
-                "{links_out} link(s) of the template were taken out: they led to a file, started a program or held a web page{to}"
+                "{links_out} link(s) of the template were taken out: they led to a file, started a program, loaded a picture or held a web page{to}"
             ))
             .hint("links to https, http, mailto and tel addresses and to slides stay"),
         );
@@ -1892,6 +2083,7 @@ pub fn read(
         design,
         package,
         presentation,
+        came: slides.len(),
         slides,
         warnings,
     })

@@ -1342,7 +1342,8 @@ A template is not trusted:
 - Macros, a signature, changes to the ribbon and links to files or programs
   are left out; a warning under `/template` says so.
 - Embedded objects, such as a Word file on a slide, stay and are not looked
-  into. A warning says where they are, under `/edit` for a file that is changed.
+  into. A warning says where they are, under `/edit` for a file that is changed;
+  it counts the slides as they were in the file.
 - Nothing of its old slides stays: not their notes or comments, the names
   of those who commented, custom properties, or buttons on the master that
   jumped to a slide.

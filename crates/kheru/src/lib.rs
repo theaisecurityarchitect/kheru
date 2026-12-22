@@ -583,19 +583,19 @@ fn lay_out_raw(
             .hint("it chooses one of the variants of a design (.thmx)"),
         );
     }
+    // What the reader says about "the template" is said about "the file" when
+    // it is one that is changed.
+    let renamed = |mut p: Problem| {
+        if editing {
+            p.path = "/edit".into();
+            p.message = p.message.replace("the template", "the file");
+            p.hint = p.hint.map(|h| h.replace("the template", "the file"));
+        }
+        p
+    };
     let mut template = match document.edit.as_ref().or(document.template.as_ref()) {
         Some(name) => match assets.get(name) {
             Some(bytes) => {
-                // What the reader says about "the template" is said about
-                // "the file" when it is one that is changed.
-                let renamed = |mut p: Problem| {
-                    if editing {
-                        p.path = "/edit".into();
-                        p.message = p.message.replace("the template", "the file");
-                        p.hint = p.hint.map(|h| h.replace("the template", "the file"));
-                    }
-                    p
-                };
                 let deadline = limits.max_time.map(|t| started + t);
                 let wanted = if editing {
                     template::Wanted::default()
@@ -705,6 +705,17 @@ fn lay_out_raw(
             builder.warnings,
         )
     };
+    // Told only now: a slide that is taken out takes its objects along.
+    if let Some(file) = &template {
+        let kept = plan.as_ref().map(|p: &pptx::Plan| {
+            let names = p.order.iter().filter_map(|slot| match slot {
+                pptx::Slot::Kept(name) => Some(name.as_str()),
+                pptx::Slot::New(_) => None,
+            });
+            names.collect::<std::collections::HashSet<&str>>()
+        });
+        early.extend(file.told_objects(kept.as_ref()).map(renamed));
+    }
     early.append(&mut warnings);
     let mut warnings = early;
     if !errors.is_empty() {

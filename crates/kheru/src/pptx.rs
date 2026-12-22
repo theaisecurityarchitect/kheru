@@ -2632,6 +2632,20 @@ fn unlink_gone(
     Ok(())
 }
 
+/// Whether a relationship of a template or of its presentation leads to its
+/// old content or to the people who worked on it.
+pub(crate) fn is_old_content(rel_type: &str) -> bool {
+    [
+        ns::rel::COMMENT_AUTHORS,
+        "http://schemas.microsoft.com/office/2018/10/relationships/authors",
+        "http://schemas.microsoft.com/office/2015/10/relationships/revisionInfo",
+        "http://schemas.microsoft.com/office/2016/11/relationships/changesInfo",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/custom-properties",
+    ]
+    .contains(&rel_type)
+}
+
 /// What a template says about its old content and the people who worked
 /// on it, beyond its slides: it does not belong into a new presentation.
 fn forget_old_content(
@@ -2639,20 +2653,10 @@ fn forget_old_content(
     presentation: &str,
     limits: &kheru_ooxml::Limits,
 ) -> Result<(), Error> {
-    const PERSONAL: &[&str] = &[
-        ns::rel::COMMENT_AUTHORS,
-        "http://schemas.microsoft.com/office/2018/10/relationships/authors",
-        "http://schemas.microsoft.com/office/2015/10/relationships/revisionInfo",
-        "http://schemas.microsoft.com/office/2016/11/relationships/changesInfo",
-        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml",
-    ];
-    pkg.rels_mut(presentation)
-        .retain(|r| !PERSONAL.contains(&r.rel_type.as_str()));
-    pkg.rels_mut(ROOT).retain(|r| {
-        !PERSONAL.contains(&r.rel_type.as_str())
-            && r.rel_type
-                != "http://schemas.openxmlformats.org/officeDocument/2006/relationships/custom-properties"
-    });
+    for source in [presentation, ROOT] {
+        pkg.rels_mut(source)
+            .retain(|r| !is_old_content(&r.rel_type));
+    }
     // Which slides a show runs over: the slides are others now.
     let props = pkg
         .targets_by_type(presentation, ns::rel::PRES_PROPS)

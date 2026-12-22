@@ -292,6 +292,89 @@ fn links_to_files_and_programs_are_taken_out_and_said() {
 }
 
 #[test]
+fn addresses_outside_the_slides_are_taken_out_and_said() {
+    let one = r#"{"slide": 1, "title": "Changed"}"#;
+    // On the package itself.
+    let mut file = base();
+    file.relate_external("/", HYPERLINK, "file:///x.exe");
+    let (after, warnings) = run(&file, &edit(one)).unwrap_or_else(|p| panic!("{p:?}"));
+    assert!(after.rels("/").unwrap().iter().all(|r| !r.external));
+    assert!(
+        warnings[0].message.contains("1 link") && warnings[0].message.contains("file:///x.exe"),
+        "{warnings:?}"
+    );
+    // In a drawing in VML, which has ways of its own to name them.
+    let part = "/ppt/drawings/vmlDrawing1.vml";
+    let kind = "application/vnd.openxmlformats-officedocument.vmlDrawing";
+    let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing";
+    let with = |inner: &str, external: &[&str]| {
+        let mut file = base();
+        file.put(part, kind, Vec::new()).unwrap();
+        let mut inner = inner.to_owned();
+        for (i, address) in external.iter().enumerate() {
+            let id = file.relate_external(part, HYPERLINK, address);
+            inner = inner.replace(&format!("EXT{i}"), &id);
+        }
+        file.put(
+            "/ppt/media/old.png",
+            "image/png",
+            kheru_ooxml::image::solid_png(2, 2, [1, 2, 3, 255]),
+        )
+        .unwrap();
+        inner = inner.replace(
+            "OWN",
+            &file.relate(part, ns::rel::IMAGE, "/ppt/media/old.png"),
+        );
+        let vml = format!(
+            r#"<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">{inner}</xml>"#
+        );
+        file.put(part, kind, vml.into_bytes()).unwrap();
+        file.relate("/ppt/slides/slide3.xml", rel, part);
+        file
+    };
+    // What stands beside an ordinary object stays as it is, and so do links
+    // that are allowed.
+    let file = with(
+        r##"<v:shape id="_x0000_s1" type="#_x0000_t75"><v:imagedata o:relid="OWN" o:title=""/></v:shape><v:shape href="https://example.com/fine"/><v:rect r:href="EXT0"/>"##,
+        &["https://example.com/too"],
+    );
+    let (after, warnings) = run(&file, &edit(one)).unwrap_or_else(|p| panic!("{p:?}"));
+    assert_eq!(warnings, Vec::new());
+    assert_eq!(text(&after, part), text(&file, part));
+    assert_eq!(after.rels(part), file.rels(part));
+    for (inner, external, count) in [
+        (r#"<v:shape href="file:///y.exe"/>"#, &[][..], 1),
+        (r#"<v:imagedata src="http://example.com/a.png"/>"#, &[], 1),
+        (
+            r#"<v:imagedata o:href="http://example.com/a.png"/><v:fill o:href="http://example.com/b.png"/>"#,
+            &[],
+            2,
+        ),
+        (
+            r#"<v:imagedata o:relid="EXT0"/>"#,
+            &["https://example.com/b.png"],
+            1,
+        ),
+        (r#"<v:imagedata o:relid="EXT0"/>"#, &["file:///x.exe"], 1),
+        (r#"<v:shape r:href="EXT0"/>"#, &["file:///x.exe"], 1),
+    ] {
+        let (after, warnings) =
+            run(&with(inner, external), &edit(one)).unwrap_or_else(|p| panic!("{p:?}"));
+        let left = text(&after, part);
+        assert!(
+            !left.contains("href=") && !left.contains("src=") && !left.contains("relid="),
+            "{left}"
+        );
+        assert!(after.rels(part).unwrap().iter().all(|r| !r.external));
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].message.contains(&format!("{count} link(s)")),
+            "{warnings:?}"
+        );
+    }
+}
+
+#[test]
 fn embedded_objects_stay_and_are_told() {
     let slide = "/ppt/slides/slide3.xml";
     for (part, kind, rel) in [
@@ -322,6 +405,51 @@ fn embedded_objects_stay_and_are_told() {
         // Old slides do not come along with a template.
         let (after, warnings) = run(&file, AS_TEMPLATE).unwrap_or_else(|p| panic!("{p:?}"));
         assert!(!after.contains(part) && warnings.is_empty(), "{warnings:?}");
+    }
+    // Each slide that shows an object is named, and one that goes takes its
+    // object along. A document is one whatever the relationship is called.
+    let part = "/ppt/embeddings/Document1.docx";
+    let mut file = base();
+    file.put(
+        part,
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        b"anything".to_vec(),
+    )
+    .unwrap();
+    file.relate("/ppt/slides/slide1.xml", ns::rel::IMAGE, part);
+    file.relate(slide, ns::rel::PACKAGE, part);
+    for (changes, places) in [
+        (
+            r#"{"slide": 1, "title": "Changed"}"#,
+            Some(": slide 1, slide 3"),
+        ),
+        (r#"{"slide": 3, "remove": true}"#, Some(": slide 1")),
+        (r#"{"slide": 1, "remove": true}"#, Some(": slide 3")),
+        (
+            r#"{"slide": 1, "remove": true}, {"slide": 3, "remove": true}"#,
+            None,
+        ),
+        // A copy holds the object as well, also when the slide itself goes.
+        (
+            r#"{"slide": 3, "copy": true}, {"slide": 1, "remove": true}"#,
+            Some(": slide 3, a copied slide"),
+        ),
+        (
+            r#"{"slide": 3, "copy": true}, {"slide": 1, "remove": true}, {"slide": 3, "remove": true}"#,
+            Some(": a copied slide"),
+        ),
+    ] {
+        let (after, warnings) = run(&file, &edit(changes)).unwrap_or_else(|p| panic!("{p:?}"));
+        let holds = after.names().any(|n| n.starts_with("/ppt/embeddings/"));
+        assert_eq!(holds, places.is_some());
+        assert_eq!(
+            warnings.len(),
+            usize::from(places.is_some()),
+            "{warnings:?}"
+        );
+        if let Some(places) = places {
+            assert!(warnings[0].message.ends_with(places), "{warnings:?}");
+        }
     }
     // The workbook of a chart is none.
     let deck = br#"{"kheru": 1, "slides": [{"title": "T", "chart": {"kind": "column", "categories": ["a"], "series": [{"values": [1]}]}},
