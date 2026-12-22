@@ -734,7 +734,9 @@ pub fn lift(
                 {
                     // Each run by itself: one may be marked, another have a
                     // colour of its own.
-                    let slots = [SchemeColor::Tx1, SchemeColor::Bg1].map(Color::scheme);
+                    let [ink, paper] = [SchemeColor::Tx1, SchemeColor::Bg1].map(Color::scheme);
+                    let soft = crate::design::muted();
+                    let slots = [ink, paper, soft];
                     let others = slots.map(|color| {
                         let mut other = t.text.clone();
                         let runs = other.paras.iter_mut().flat_map(|p| &mut p.runs);
@@ -756,7 +758,21 @@ pub fn lift(
                         if run.style.chosen || !is_weak(ratio, need) {
                             continue;
                         }
-                        let better = slots
+                        // What was softer than the text of its layout is so
+                        // on the other ground as well.
+                        let (was_paper, was_ink) = (design.rgb(&ink), design.rgb(&paper));
+                        let was_soft = slide.turned
+                            && fixed
+                            && contrast(design.rgb(&run.style.color), was_paper) * 2.0
+                                < contrast(was_ink, was_paper);
+                        if was_soft
+                            && let Some((r, _)) = others[2].get(i)
+                            && !is_weak(*r, need)
+                        {
+                            run.style.color = soft;
+                            continue;
+                        }
+                        let better = slots[..2]
                             .iter()
                             .zip(&others)
                             .filter_map(|(color, all)| Some((color, all.get(i)?.0)))
@@ -894,6 +910,8 @@ pub fn settle(
                 let kept = |c: &Color, of: &Color| ground.is_none() && c == of;
                 for run in &mut para.runs {
                     let s = &mut run.style;
+                    // Who names the soft colour asks for no see-through one.
+                    let chosen = s.chosen && s.color != crate::design::muted();
                     if kept(&s.color, &own.chars.color) && !s.chosen {
                         continue;
                     }
@@ -908,7 +926,7 @@ pub fn settle(
                         }
                         None => &backs,
                     };
-                    if let Some(c) = solid(design, s.color, s.chosen, backs) {
+                    if let Some(c) = solid(design, s.color, chosen, backs) {
                         s.color = c;
                     }
                 }

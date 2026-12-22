@@ -1290,8 +1290,8 @@ impl Writer<'_> {
         texts.next().map(Text::plain).unwrap_or_default()
     }
 
-    /// A placeholder of a master or layout, with the text that invites typing.
-    /// A placeholder of a layout, or of the master where there is none.
+    /// A placeholder of a layout, or of the master where there is none, with
+    /// the text that invites typing.
     fn ph_def(&mut self, w: &mut XmlWriter, def: &PhDef, id: u32, layout: Option<usize>) {
         let master = layout.is_none();
         let design = self.scene.design;

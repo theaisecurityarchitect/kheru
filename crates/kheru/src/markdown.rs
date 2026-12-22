@@ -17,6 +17,10 @@ pub(crate) type Sign = (&'static str, &'static str);
 
 const PAIRS: &[(&str, &str)] = &[
     (
+        "***",
+        "write bold text as a piece of a list: [\"Sales \", {\"type\": \"strong\", \"text\": \"doubled\"}]",
+    ),
+    (
         "**",
         "write bold text as a piece of a list: [\"Sales \", {\"type\": \"strong\", \"text\": \"doubled\"}]",
     ),
@@ -34,6 +38,10 @@ const PAIRS: &[(&str, &str)] = &[
     ),
     (
         "*",
+        "write italic text as a piece of a list: [\"The \", {\"type\": \"emph\", \"text\": \"new\"}, \" plant\"]",
+    ),
+    (
+        "_",
         "write italic text as a piece of a list: [\"The \", {\"type\": \"emph\", \"text\": \"new\"}, \" plant\"]",
     ),
 ];
@@ -72,7 +80,11 @@ pub(crate) fn of(text: &str) -> Option<Sign> {
         if (2..=6).contains(&hashes) && after.starts_with(' ') && !after.trim().is_empty() {
             return Some(("##", HEADING));
         }
-        points += usize::from(start.starts_with("- ") || start.starts_with("* "));
+        // "- 5 %" is a number below zero.
+        let point = ["- ", "* "].iter().find_map(|p| start.strip_prefix(p));
+        points += usize::from(
+            point.is_some_and(|p| !p.trim_start().starts_with(|c: char| c.is_ascii_digit())),
+        );
         if points > 1 {
             return Some(("- ", LIST));
         }
@@ -91,6 +103,14 @@ pub(crate) fn of(text: &str) -> Option<Sign> {
 fn pair(line: &str, sign: &str) -> bool {
     let mark = sign.chars().next().unwrap_or(' ');
     let outside = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric() && c != mark);
+    // A star behind a word, a bracket or an amount leads to a footnote.
+    let begins =
+        |c: Option<char>| c.is_none_or(|c| c.is_whitespace() || "([{\"'„“”‚‘’»«›‹:–—/".contains(c));
+    let starts = |c: char| {
+        c.is_alphanumeric()
+            || "([{\"'„“‚‘»«›‹".contains(c)
+            || sign != "*" && !")]},.;:!?".contains(c)
+    };
     let inside = |c: Option<char>| c.is_some_and(|c| !c.is_whitespace() && c != mark);
     let mut open: Option<usize> = None;
     for (at, _) in line.match_indices(sign).take(TRIES) {
@@ -108,7 +128,7 @@ fn pair(line: &str, sign: &str) -> bool {
                 return true;
             }
         }
-        if outside(before) && inside(after) {
+        if begins(before) && inside(after) && after.is_some_and(starts) {
             open = Some(at + sign.len());
         }
     }
@@ -127,7 +147,10 @@ fn link(line: &str) -> bool {
             && !to.contains(char::is_whitespace)
             && (["http://", "https://", "mailto:", "#", "/", "./", "www."]
                 .iter()
-                .any(|s| to.starts_with(s)))
+                .any(|s| to.starts_with(s))
+                || [".md", ".html", ".htm", ".pdf"]
+                    .iter()
+                    .any(|s| to.ends_with(s)))
     })
 }
 
@@ -147,6 +170,9 @@ mod tests {
             ("Aufruf von `run()` genügt", "`"),
             ("siehe [Bericht](https://example.org/a)", "[...](...)"),
             ("## Ergebnisse", "##"),
+            ("***wichtig***", "***"),
+            ("_kursiv gesetzt_ und mehr", "_"),
+            ("siehe [Seite](docs/a.md)", "[...](...)"),
             ("Punkte:\n- eins\n- zwei", "- "),
         ] {
             assert_eq!(of(text).map(|s| s.0), Some(sign), "{text}");
@@ -166,6 +192,15 @@ mod tests {
             "#1 in Europe",
             "__init__ und snake_case_name",
             "- 12 %",
+            "- 5 %\n- 7 %",
+            "Umsatz (netto)*, Gewinn (brutto)*",
+            "„Umsatz“*, „Gewinn“*",
+            "Preis: 5 €*, 7 €*",
+            "Felder mit (*) sind Pflicht (*)",
+            "(*) optional (**) required (*) (**)",
+            "*.txt/*.csv",
+            "SELECT *, count(*) FROM t",
+            "_id und user_name",
             "[1] (siehe Anhang)",
             "a[i](x)",
             "5 ` und 6 ´",

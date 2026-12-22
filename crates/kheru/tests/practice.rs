@@ -242,6 +242,103 @@ fn a_date_that_is_a_field_stays_one() {
     );
 }
 
+/// Words around a field, and a number among the words.
+#[test]
+fn a_footer_keeps_all_it_says() {
+    let old = made(
+        &json!({"footer": {"text": "FOOT", "date": "DATE", "number": false}, "slides": [
+        {"title": "One", "bullets": ["a"]}, {"title": "Two", "bullets": ["a"]}]}),
+    )
+    .0
+    .pptx;
+    let mut pkg = Package::read(&old, &kheru_ooxml::Limits::default()).unwrap();
+    let id = "id=\"{5BCAD085-E8A6-8845-BD4E-CB4CCA059FC4}\"";
+    for name in ["/ppt/slides/slide1.xml", "/ppt/slides/slide2.xml"] {
+        let xml = String::from_utf8(pkg.get(name).unwrap().data.to_vec()).unwrap();
+        let day = format!(
+            "</a:t></a:r><a:fld {id} type=\"datetime1\"><a:rPr/><a:t>1.2.2026</a:t></a:fld>"
+        );
+        let number = format!("<a:fld {id} type=\"slidenum\"><a:rPr/><a:t>1</a:t></a:fld>");
+        let xml = xml
+            .replace(
+                "FOOT</a:t></a:r>",
+                &format!("**ACME** 2025, {day}<a:r><a:t>, page </a:t></a:r>{number}"),
+            )
+            .replace("DATE</a:t></a:r>", &format!("Berlin, {day}"));
+        let kind = pkg.get(name).unwrap().content_type.clone();
+        pkg.put_xml(name, &kind, xml).unwrap();
+    }
+    let old = pkg.write().unwrap();
+    let (out, pkg) = changed(
+        &old,
+        &json!([
+        {"slide": 1, "replace": {"2025": "2026"}}, {"slide": 2, "replace": {"2025": "2027"}},
+        {"after": 1, "add": {"title": "New", "bullets": ["b"]}}]),
+    );
+    let slide = &slides(&pkg)[1];
+    assert!(slide.contains("**ACME** 2026, 1.2.2026, page "), "{slide}");
+    assert!(slide.contains("type=\"slidenum\""), "{slide}");
+    assert!(slide.contains("Berlin, 1.2.2026"), "{slide}");
+    // The author of the change did not write the stars.
+    assert!(!out.warnings.iter().any(|w| w.message.contains("Markdown")));
+}
+
+#[test]
+fn a_footer_is_told_of_once() {
+    let page = json!({"title": "T", "bullets": ["a"]});
+    let found = warned(&json!({"footer": {"text": "**Secret**"}, "slides": [page, page, page]}));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].0.starts_with("/footer"));
+}
+
+/// A file of ours holds fixed greys; on a dark slide they are soft as well.
+#[test]
+fn greys_of_a_file_are_soft_on_a_dark_slide() {
+    let old =
+        made(&json!({"footer": {"text": "Foot"}, "slides": [{"title": "One", "bullets": ["a"]}]}))
+            .0
+            .pptx;
+    let dark = json!([{"layout": "title", "tone": "dark", "title": "T", "subtitle": "Below"}]);
+    let mut assets = Assets::new();
+    assets.insert("a.pptx".into(), old);
+    let (_, from_file) = made_with(&json!({"template": "a.pptx", "slides": dark}), &assets);
+    let (_, own) = made(&json!({"slides": dark}));
+    let grey = |pkg: &Package| {
+        let xml = text(pkg, "/ppt/slides/slide1.xml");
+        let to = xml.find("Below").unwrap();
+        let from = xml[..to].rfind("srgbClr val=\"").expect("a fixed grey") + 13;
+        xml[from..from + 6].to_owned()
+    };
+    assert_eq!(grey(&from_file), grey(&own));
+}
+
+/// More text in a diagram is no reason to leave the place it has.
+#[test]
+fn a_diagram_drawn_anew_stays_in_its_room() {
+    let (old, _) = made(
+        &json!({"slides": [{"title": "T", "diagram": "flowchart LR\n A[Ask] --> B[Answer]"}]}),
+    );
+    let (_, pkg) = changed(
+        &old.pptx,
+        &json!([{"slide": 1, "diagrams": {"Diagram 3": {"source":
+        "flowchart LR\n A[Ask the customer] --> B[Answer in detail] --> C[Close the case] --> D[File it] --> E[Report]"}}}]),
+    );
+    let slide = &slides(&pkg)[0];
+    let at = &slide[slide.find("name=\"Diagram").unwrap()..];
+    let number = |key: &str| -> f64 {
+        let from = at.find(key).unwrap() + key.len();
+        at[from..]
+            .split('"')
+            .next()
+            .unwrap()
+            .parse::<f64>()
+            .unwrap()
+            / 12700.0
+    };
+    let (x, w) = (number("<a:off x=\""), number("<a:ext cx=\""));
+    assert!(x >= 53.0 && x + w <= 907.0, "{x} {w}");
+}
+
 fn warned(doc: &Value) -> Vec<(String, String)> {
     let warnings = made(doc).0.warnings;
     warnings.into_iter().map(|w| (w.path, w.message)).collect()

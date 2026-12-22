@@ -130,126 +130,137 @@ const EITHER: &[&str] = &[
     "schrumpfen",
     "baisse",
 ];
-/// Other verbs that make a sentence of a few words. Those that are nouns as
-/// well, such as "needs" or "leads", are not among them.
-const VERBS: &[&str] = &[
-    "is",
-    "are",
-    "was",
-    "were",
-    "has",
-    "have",
-    "had",
-    "will",
-    "can",
-    "must",
-    "won",
-    "wins",
-    "lost",
-    "loses",
-    "beats",
-    "remains",
-    "stays",
-    "stayed",
-    "saves",
-    "saved",
-    "holds",
-    "reached",
-    "missed",
-    "exceeded",
-    "exceeds",
-    "pays",
-    "paid",
-    "became",
-    "becomes",
-    "succeeded",
-    "failed",
-    "ist",
-    "sind",
-    "war",
-    "waren",
-    "wird",
-    "werden",
-    "wurde",
-    "wurden",
-    "hat",
-    "haben",
-    "hatte",
-    "kann",
-    "können",
-    "muss",
-    "müssen",
-    "soll",
-    "sollen",
-    "darf",
-    "bleibt",
-    "bleiben",
-    "blieb",
-    "kommt",
-    "kommen",
-    "geht",
-    "gehen",
-    "liegt",
-    "liegen",
-    "steht",
-    "stehen",
-    "hält",
-    "halten",
-    "führt",
-    "führen",
-    "braucht",
-    "brauchen",
-    "lohnt",
-    "gewinnt",
-    "gewinnen",
-    "gewann",
-    "verliert",
-    "verlieren",
-    "verlor",
-    "schafft",
-    "schaffen",
-    "macht",
-    "machen",
-    "spart",
-    "sparen",
-    "kostet",
-    "läuft",
-    "laufen",
-    "erreicht",
-    "erreichen",
-    "trägt",
-    "tragen",
-    "bringt",
-    "bringen",
-    "zeigt",
-    "zeigen",
-    "wirkt",
-    "fehlt",
-    "fehlen",
-    "reicht",
-    "startet",
-    "beginnt",
-    "endet",
-    "est",
-    "sont",
-    "était",
-    "ont",
-    "reste",
-    "restent",
-    "gagne",
-    "gagnent",
-    "perd",
-    "es",
-    "son",
-    "está",
-    "están",
-    "ha",
-    "han",
-    "sigue",
-    "siguen",
-    "gana",
-    "ganan",
-    "pierde",
+/// Other verbs that make a sentence of a few words, by language. Those that
+/// are nouns as well, such as "needs" or "leads", are not among them.
+const VERBS: [(&str, &[&str]); 4] = [
+    (
+        "en",
+        &[
+            "is",
+            "are",
+            "was",
+            "were",
+            "has",
+            "have",
+            "had",
+            "will",
+            "can",
+            "must",
+            "won",
+            "wins",
+            "lost",
+            "loses",
+            "beats",
+            "remains",
+            "stays",
+            "stayed",
+            "saves",
+            "saved",
+            "holds",
+            "reached",
+            "missed",
+            "exceeded",
+            "exceeds",
+            "pays",
+            "paid",
+            "became",
+            "becomes",
+            "succeeded",
+            "failed",
+        ],
+    ),
+    (
+        "de",
+        &[
+            "ist",
+            "sind",
+            "war",
+            "waren",
+            "wird",
+            "werden",
+            "wurde",
+            "wurden",
+            "hat",
+            "haben",
+            "hatte",
+            "kann",
+            "können",
+            "muss",
+            "müssen",
+            "soll",
+            "sollen",
+            "darf",
+            "bleibt",
+            "bleiben",
+            "blieb",
+            "kommt",
+            "kommen",
+            "geht",
+            "gehen",
+            "liegt",
+            "liegen",
+            "steht",
+            "stehen",
+            "hält",
+            "halten",
+            "führt",
+            "führen",
+            "braucht",
+            "brauchen",
+            "lohnt",
+            "gewinnt",
+            "gewinnen",
+            "gewann",
+            "verliert",
+            "verlieren",
+            "verlor",
+            "schafft",
+            "schaffen",
+            "macht",
+            "machen",
+            "spart",
+            "sparen",
+            "kostet",
+            "läuft",
+            "laufen",
+            "erreicht",
+            "erreichen",
+            "trägt",
+            "tragen",
+            "bringt",
+            "bringen",
+            "zeigt",
+            "zeigen",
+            "wirkt",
+            "fehlt",
+            "fehlen",
+            "reicht",
+            "startet",
+            "beginnt",
+            "endet",
+        ],
+    ),
+    (
+        "fr",
+        &[
+            "est", "sont", "était", "ont", "reste", "restent", "gagne", "gagnent", "perd",
+        ],
+    ),
+    (
+        "es",
+        &[
+            "es", "son", "está", "están", "ha", "han", "sigue", "siguen", "gana", "ganan", "pierde",
+        ],
+    ),
+];
+/// Those that mean something else in another of these languages: they count
+/// only where the language is known.
+const ELSEWHERE: &[&str] = &["war", "hat", "son", "es", "est", "ha", "han"];
+/// Verbs that are nouns where they end a title: "Free will".
+const NOT_LAST: &[&str] = &["will", "can", "must"];
+/// Who does something: behind them stands a verb.
+const WHO: &[&str] = &[
+    "we", "they", "you", "wir", "ich", "nous", "vous", "ils", "elles", "je", "nosotros", "ellos",
 ];
 /// Verbs of German that are nouns or something else in other languages.
 const GERMAN_VERBS: &[&str] = &["steigen", "sinken", "wachsen", "schrumpfen"];
@@ -260,6 +271,25 @@ const GERMAN: &[&str] = &[
 ];
 /// Words in small letters that end a German title without a verb.
 const NO_VERBS: &[&str] = &[
+    "kompakt",
+    "insgesamt",
+    "direkt",
+    "exakt",
+    "perfekt",
+    "oben",
+    "unten",
+    "neben",
+    "gegen",
+    "wegen",
+    "zusammen",
+    "zwischen",
+    "gut",
+    "schlecht",
+    "leicht",
+    "nicht",
+    "statt",
+    "seit",
+    "mit",
     "heute",
     "gestern",
     "morgen",
@@ -315,8 +345,12 @@ pub(crate) fn is_sentence(title: &str, lang: Option<&str>) -> bool {
         .collect();
     let small: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
     let is_small = |w: &str| w.chars().next().is_some_and(char::is_lowercase);
-    let german = match lang {
-        Some(l) => l.to_lowercase().split(['-', '_']).next() == Some("de"),
+    let said = lang.map(|l| {
+        let l = l.to_lowercase();
+        l.split(['-', '_']).next().unwrap_or_default().to_owned()
+    });
+    let german = match &said {
+        Some(l) => l == "de",
         None => {
             small.first().is_some_and(|w| GERMAN.contains(&w.as_str()))
                 || title.contains(['ä', 'ö', 'ü', 'ß', 'Ä', 'Ö', 'Ü'])
@@ -324,31 +358,58 @@ pub(crate) fn is_sentence(title: &str, lang: Option<&str>) -> bool {
     };
     // A verb stands behind what it is about. In German a noun begins with a
     // capital letter: "Das Wachsen" is one.
-    let verb = small.iter().zip(&words).skip(1).any(|(w, written)| {
-        let w = w.as_str();
-        if german {
-            return is_small(written)
-                && (GERMAN_VERBS.contains(&w)
-                    || [UP, DOWN, VERBS].iter().any(|l| l.contains(&w))
-                    || TIMES.iter().any(|t| t.0 == w));
-        }
-        !EITHER.contains(&w)
-            && ([UP, DOWN, VERBS].iter().any(|l| l.contains(&w))
-                || w != "double" && TIMES.iter().any(|t| t.0 == w))
-    });
-    // The name of a topic ends in a noun; what ends in a small word says
-    // something about one: "Ziele übertroffen".
+    let known = |w: &str| {
+        VERBS.iter().any(|(l, verbs)| {
+            verbs.contains(&w)
+                && match (said.as_deref(), german) {
+                    (_, true) => *l == "de",
+                    (Some(said), _) => said == *l,
+                    (None, _) => !ELSEWHERE.contains(&w),
+                }
+        })
+    };
+    let last = small.len().saturating_sub(1);
+    let verb = small
+        .iter()
+        .zip(&words)
+        .enumerate()
+        .skip(1)
+        .any(|(i, (w, written))| {
+            let w = w.as_str();
+            let moves = UP.contains(&w) || DOWN.contains(&w);
+            let times = TIMES.iter().any(|t| t.0 == w);
+            if is_small(written) && GERMAN_VERBS.contains(&w) && (german || said.is_none()) {
+                return true;
+            }
+            if german {
+                return is_small(written) && (known(w) || moves || times);
+            }
+            // English titles may have capitals everywhere: "Revenue Grows".
+            let verb = known(w)
+                && (is_small(written) || i < last)
+                && !(i == last && NOT_LAST.contains(&w));
+            verb || !EITHER.contains(&w) && (moves || w != "double" && times)
+        });
+    // "We need help", "Customers love us".
+    let who = words.len() > 1 && small.first().is_some_and(|w| WHO.contains(&w.as_str()))
+        || matches!(small.as_slice(), [_, does, whom] if ["us", "them", "uns"].contains(&whom.as_str())
+            && !["about", "with", "for", "to", "behind", "über", "mit", "für", "zu", "von", "bei", "hinter", "and", "und"]
+                .contains(&does.as_str()));
+    // The name of a topic ends in a noun; what ends in a small word with the
+    // ending of a verb says something about one: "Ziele übertroffen".
     let ends_small = || {
         words.len() > 1
             && words.last().is_some_and(|w| is_small(w))
-            && small
-                .last()
-                .is_some_and(|w| !NO_VERBS.contains(&w.as_str()))
+            && small.last().is_some_and(|w| {
+                (w.ends_with('t') || w.ends_with("en"))
+                    && !w.ends_with("weit")
+                    && !NO_VERBS.contains(&w.as_str())
+            })
             && words[..words.len() - 1]
                 .iter()
                 .any(|w| w.chars().next().is_some_and(char::is_uppercase))
     };
-    verb || german && ends_small()
+    verb || who || german && ends_small()
 }
 
 const ARTICLES: &[&str] = &[
@@ -1110,6 +1171,11 @@ mod tests {
             ("We won", None),
             ("Las ventas crecen", Some("es")),
             ("Les coûts baissent", Some("fr")),
+            ("Kosten sinken", None),
+            ("We need help", None),
+            ("Customers love us", Some("en")),
+            ("Nous sommes prêts", Some("fr")),
+            ("Das war knapp", None),
         ] {
             assert!(is_sentence(title, lang), "{title}");
         }
@@ -1126,6 +1192,22 @@ mod tests {
             ("Our growing team", None),
             ("Falling prices", None),
             ("Overview", None),
+            ("The Cold War", None),
+            ("Trade war", Some("en")),
+            ("Red Hat overview", None),
+            ("Free will", None),
+            ("Trash can", None),
+            ("South Korean Won", None),
+            ("Father and son", None),
+            ("Région Est", Some("fr")),
+            ("Marché Est", None),
+            ("Status quo", Some("de")),
+            ("Zahlen kompakt", Some("de")),
+            ("Kosten insgesamt", Some("de")),
+            ("Umsatz europaweit", Some("de")),
+            ("Umsatz monatlich", Some("de")),
+            ("About us", None),
+            ("Über uns", Some("de")),
             ("Nuestros objetivos", Some("es")),
             ("", None),
         ] {

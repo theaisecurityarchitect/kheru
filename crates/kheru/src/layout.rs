@@ -133,8 +133,8 @@ pub struct Builder<'a> {
     pub(crate) ground: Option<kheru_ooxml::color::Rgb>,
     /// Where the next slide stands in the JSON, if not under "slides".
     pub(crate) slide_path: Option<String>,
-    /// The kind of field the date in the footer is, if it is one.
-    pub(crate) date_field: Option<&'static str>,
+    /// What the footer has of the slides of a file, if anything.
+    pub(crate) taken: Taken,
     /// How much larger than usual the element being laid out is, because
     /// the slide has room for it.
     pub(crate) zoom: f64,
@@ -303,6 +303,32 @@ fn most_zoom(block: &Block) -> Option<f64> {
 fn fills(p: &crate::model::Picture) -> bool {
     let sized = !p.place.is_explicit() && (p.place.width.is_some() || p.place.height.is_some());
     p.fit == crate::model::PictureFit::Contain && p.mask == Mask::None && !sized
+}
+
+/// Stands for the slide number in a footer taken from a file.
+pub(crate) const NUMBER_SIGN: char = '\u{F8FF}';
+
+/// What the footer of an added slide has of the slides of the file.
+#[derive(Default)]
+pub(crate) struct Taken {
+    /// Whether the text is theirs.
+    pub text: bool,
+    /// The kind of field their date is, if it is one.
+    pub date_field: Option<&'static str>,
+}
+
+/// A footer with the slide number at its place.
+fn numbered(text: &str) -> Inline {
+    let mut out = Vec::new();
+    for (i, piece) in text.split(NUMBER_SIGN).enumerate() {
+        if i > 0 {
+            out.push(Span::SlideNumber);
+        }
+        if !piece.is_empty() {
+            out.push(Span::Text(piece.to_owned()));
+        }
+    }
+    Inline(out)
 }
 
 /// How often the same is said of different places.
@@ -625,7 +651,7 @@ impl<'a> Builder<'a> {
             current: 0,
             ground: None,
             slide_path: None,
-            date_field: None,
+            taken: Taken::default(),
             zoom: 1.0,
             squeezed: 0,
         };
@@ -4085,10 +4111,18 @@ impl<'a> Builder<'a> {
                 let Some(text) = text.filter(|t| !t.is_empty()) else {
                     continue;
                 };
-                let p = format!("{path}/footer");
-                let mut para = self.para(&text, f.level(0), &style, &p);
+                let text = match (f.ph.kind, text.0.as_slice()) {
+                    (PhKind::Footer, [Span::Text(t)]) if self.taken.text => numbered(t),
+                    _ => text,
+                };
+                let before = self.warnings.len();
+                let mut para = self.para(&text, f.level(0), &style, "/footer");
+                if f.ph.kind == PhKind::Footer && self.taken.text {
+                    // The author did not write it.
+                    self.warnings.truncate(before);
+                }
                 if f.ph.kind == PhKind::Date
-                    && let (Some(kind), [run]) = (self.date_field, para.runs.as_mut_slice())
+                    && let (Some(kind), [run]) = (self.taken.date_field, para.runs.as_mut_slice())
                 {
                     run.kind = RunKind::Date(kind);
                 }

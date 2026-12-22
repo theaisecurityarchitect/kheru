@@ -5,6 +5,7 @@
 //! The file is not trusted: one slide is worked on at a time, and what the
 //! changes may add to it is counted.
 
+use crate::layout::NUMBER_SIGN;
 use std::collections::{BTreeMap, BTreeSet};
 
 use kheru_ooxml::chartex;
@@ -1207,27 +1208,26 @@ impl Foot {
                 foot.number = true;
                 return false;
             }
-            let mut field = None;
-            date_field(shape, &mut field, 0);
             if !pairs.is_empty() {
                 let mut found = vec![0; pairs.len()];
                 let mut budget = Budget::new(1 << 16);
                 budget.scan = 1 << 24;
                 replace_all(shape, pairs, &mut found, &mut budget, 0);
             }
-            let mut lines = Vec::new();
-            paragraphs(shape, &mut lines, 0);
-            let mut text = lines.join(" ");
-            if let Some((_, shown)) = &field {
-                text.clone_from(shown);
-            }
-            let text: String = text.trim().chars().take(MAX_FOOTER).collect();
-            if text.is_empty() {
-                return false;
-            }
+            let mut words = Words::default();
+            words.read(shape, 0);
+            let text: String = words.text.trim().chars().take(MAX_FOOTER).collect();
             if kind == "dt" {
-                foot.date.get_or_insert((text, field.map(|f| f.0)));
-            } else {
+                let date = match words.field.filter(|_| !words.other) {
+                    // A field that has shown nothing yet is one, too.
+                    Some(kind) if text.is_empty() => (" ".to_owned(), Some(kind)),
+                    Some(kind) => (text, Some(kind)),
+                    None => (text.replace(NUMBER_SIGN, ""), None),
+                };
+                if !date.0.is_empty() {
+                    foot.date.get_or_insert(date);
+                }
+            } else if !text.is_empty() {
                 foot.text.get_or_insert(text);
             }
             false
@@ -1236,37 +1236,64 @@ impl Foot {
     }
 }
 
-/// The first field with a date below an element: its kind and what it shows.
-fn date_field(e: &Element, out: &mut Option<(&'static str, String)>, depth: usize) {
-    const KINDS: [&str; 15] = [
-        "datetime",
-        "datetimeFigureOut",
-        "datetime1",
-        "datetime2",
-        "datetime3",
-        "datetime4",
-        "datetime5",
-        "datetime6",
-        "datetime7",
-        "datetime8",
-        "datetime9",
-        "datetime10",
-        "datetime11",
-        "datetime12",
-        "datetime13",
-    ];
-    if out.is_some() || depth > 300 {
-        return;
-    }
-    if e.is(ns::A, "fld")
-        && let Some(kind) = KINDS.iter().find(|k| e.attr("type") == Some(**k))
-    {
+/// What a line at the bottom of a slide says.
+#[derive(Default)]
+struct Words {
+    /// All of it, with [`NUMBER_SIGN`] for the number of the slide.
+    text: String,
+    /// The kind of the first field with a date.
+    field: Option<&'static str>,
+    /// Whether there is anything but that field.
+    other: bool,
+}
+
+impl Words {
+    fn read(&mut self, e: &Element, depth: usize) {
+        const KINDS: [&str; 15] = [
+            "datetime",
+            "datetimeFigureOut",
+            "datetime1",
+            "datetime2",
+            "datetime3",
+            "datetime4",
+            "datetime5",
+            "datetime6",
+            "datetime7",
+            "datetime8",
+            "datetime9",
+            "datetime10",
+            "datetime11",
+            "datetime12",
+            "datetime13",
+        ];
+        if depth > 300 {
+            return;
+        }
+        if e.is(ns::A, "p") && !self.text.is_empty() {
+            self.text.push(' ');
+        }
+        let field = e.is(ns::A, "fld");
+        if !field && !e.is(ns::A, "r") {
+            if e.is(ns::A, "br") {
+                self.text.push(' ');
+            }
+            for child in e.elements() {
+                self.read(child, depth + 1);
+            }
+            return;
+        }
+        if field && e.attr("type") == Some("slidenum") {
+            self.text.push(NUMBER_SIGN);
+            self.other = true;
+            return;
+        }
         let shown = e.child(ns::A, "t").map(Element::text).unwrap_or_default();
-        *out = Some((kind, shown));
-        return;
-    }
-    for child in e.elements() {
-        date_field(child, out, depth + 1);
+        match KINDS.iter().find(|k| field && e.attr("type") == Some(**k)) {
+            Some(kind) if self.field.is_none() => self.field = Some(kind),
+            _ => self.other |= !shown.trim().is_empty(),
+        }
+        self.text
+            .extend(shown.chars().filter(|c| *c != NUMBER_SIGN));
     }
 }
 
@@ -2820,16 +2847,30 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
     let mut scene = Vec::new();
     let mut plan = Plan::default();
     // The footer of an added slide is that of the slides around it, with
-    // what is replaced on every slide.
-    let mut everywhere: Vec<(&str, &str)> = changes
-        .iter()
-        .enumerate()
-        .filter(|(k, c)| valid[*k] && c.slide.is_none() && c.add.is_none())
-        .flat_map(|(_, c)| &c.replace)
-        .filter(|(old, _)| !old.is_empty())
-        .map(|(old, new)| (old.as_str(), new.as_str()))
-        .collect();
-    everywhere.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then(a.0.cmp(b.0)));
+    // what is replaced there.
+    let mut replaced: BTreeMap<Option<usize>, Vec<usize>> = BTreeMap::new();
+    let copy_of: BTreeMap<usize, usize> = copies.iter().map(|c| c.0).zip(count..).collect();
+    for (k, change) in changes.iter().enumerate() {
+        if valid[k] && change.add.is_none() && !change.replace.is_empty() {
+            let slide = match copy_of.get(&k) {
+                Some(copy) => Some(*copy),
+                None => change.slide.map(|n| (n as usize).saturating_sub(1)),
+            };
+            replaced.entry(slide).or_default().push(k);
+        }
+    }
+    let pairs_of = |i: usize| {
+        let mut all: Vec<(&str, &str)> = [None, Some(i)]
+            .iter()
+            .filter_map(|slide| replaced.get(slide))
+            .flatten()
+            .flat_map(|k| &changes[*k].replace)
+            .filter(|(old, _)| !old.is_empty())
+            .map(|(old, new)| (old.as_str(), new.as_str()))
+            .collect();
+        all.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then(a.0.cmp(b.0)));
+        all
+    };
     let mut footers: BTreeMap<usize, Option<Foot>> = BTreeMap::new();
     for (at, slot) in order.iter().enumerate() {
         match slot {
@@ -2866,24 +2907,25 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
                                 if b.spent() {
                                     return None;
                                 }
-                                Foot::of(root, &everywhere)
+                                Foot::of(root, &pairs_of(i))
                             })
                             .clone()
                     });
                 let mut footer = doc.footer.clone();
-                b.date_field = None;
+                b.taken = crate::layout::Taken::default();
                 if let Some(foot) = foot {
                     footer.number = footer.number.or(Some(foot.number));
+                    b.taken.text = footer.text.is_none() && foot.text.is_some();
                     footer.text = footer.text.or(foot.text);
                     if footer.date.is_none()
                         && let Some((date, field)) = foot.date
                     {
                         footer.date = Some(date);
-                        b.date_field = field;
+                        b.taken.date_field = field;
                     }
                 }
                 scene.push(b.slide(slide, at, &footer));
-                b.date_field = None;
+                b.taken = crate::layout::Taken::default();
             }
         }
     }

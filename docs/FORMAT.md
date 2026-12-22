@@ -676,9 +676,9 @@ Letters are written in solid colours: `muted`, the greys of the design and
 other see-through colours become the colour they have on what lies behind
 them, because LibreOffice cuts off the lower part of see-through letters.
 Such a colour does not follow a theme that is changed later in PowerPoint.
-Letters you give an opacity of a half or less, such as a watermark, stay
-see-through, and so do those you made see-through on a photo or another
-ground of many colours.
+Letters with an opacity of a half or less, such as a watermark, stay
+see-through. So do those you gave an `opacity` on a photo or another ground
+of many colours, and those a template makes see-through itself.
 
 A fill is a colour, `"none"`, or a gradient: `{"kind": "linear", "angle":
 90, "stops": ["accent1", "accent2"]}` (`radial` too).
@@ -1441,8 +1441,9 @@ changes can name:
 `title`, `subtitle`, `body` and `texts`, new slides and new notes carry
 it. Text that is not changed keeps the language it has, and so does the
 file as a whole. A new slide has the footer text, the date and the number at
-the bottom that the slides around it have, with what a change replaces on
-every slide; what `footer` at the top says goes first, and `"text": ""` leaves
+the bottom that the slides around it have, with what changes replace there.
+Where none of them has any of these, it gets a number, as in a new
+presentation; what `footer` at the top says goes first, and `"text": ""` leaves
 the text out. `info` does not change the file; its `author` and `date`
 sign comments that name nobody.
 

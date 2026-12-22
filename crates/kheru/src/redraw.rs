@@ -630,7 +630,8 @@ fn redrawn(
         })
     };
     // Its text stays as large as it was: on a slide with room it was set
-    // larger than usual.
+    // larger than usual. That alone is no reason to leave the room.
+    let mut zoom = 1.0;
     if let Some(o) = &origin {
         let old = DiagramEl {
             source: DiagramSource(o.source.clone()),
@@ -638,7 +639,7 @@ fn redrawn(
         };
         let usual = size(b, &old, ample).0;
         if usual > 0.0 {
-            b.zoom = (place.frame.w / usual).clamp(1.0, crate::diagram::MOST_ZOOM);
+            zoom = (place.frame.w / usual).clamp(1.0, crate::diagram::MOST_ZOOM);
         }
     }
     let mut room = room;
@@ -657,6 +658,7 @@ fn redrawn(
             }
         }
     }
+    b.zoom = if wider { 1.0 } else { zoom };
     b.diagram(&new, room, ink, path, &mut out);
     b.zoom = 1.0;
     if let (true, Some(shape)) = (wider, out.first_mut()) {
