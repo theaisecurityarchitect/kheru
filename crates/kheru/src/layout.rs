@@ -133,9 +133,11 @@ pub struct Builder<'a> {
     pub(crate) ground: Option<kheru_ooxml::color::Rgb>,
     /// Where the next slide stands in the JSON, if not under "slides".
     pub(crate) slide_path: Option<String>,
+    /// The kind of field the date in the footer is, if it is one.
+    pub(crate) date_field: Option<&'static str>,
     /// How much larger than usual the element being laid out is, because
     /// the slide has room for it.
-    zoom: f64,
+    pub(crate) zoom: f64,
     /// How often text was made smaller so far.
     pub(crate) squeezed: usize,
 }
@@ -289,6 +291,7 @@ fn most_zoom(block: &Block) -> Option<f64> {
     }
     match block {
         Block::Numbers(_) | Block::Cards(_) | Block::Timeline(_) | Block::Team(_) => Some(1.5),
+        Block::Diagram(_) => Some(crate::diagram::MOST_ZOOM),
         Block::Status(_) | Block::Quote(_) => Some(1.4),
         Block::Table(_) => Some(1.3),
         _ => None,
@@ -622,6 +625,7 @@ impl<'a> Builder<'a> {
             current: 0,
             ground: None,
             slide_path: None,
+            date_field: None,
             zoom: 1.0,
             squeezed: 0,
         };
@@ -943,6 +947,7 @@ impl<'a> Builder<'a> {
             return out;
         }
         self.runs_into(inline, base, None, path, &mut out);
+        self.tell_markdown(crate::markdown::of_inline(inline), path);
         self.count_text(&out, path);
         self.paragraphs += 1;
         self.run_count += out.len();
@@ -964,6 +969,20 @@ impl<'a> Builder<'a> {
             );
         }
         out
+    }
+
+    /// Says that Markdown is shown as it is written.
+    pub(crate) fn tell_markdown(&mut self, found: Option<crate::markdown::Sign>, path: &str) {
+        if let Some((sign, hint)) = found {
+            self.warn(
+                path,
+                format!(
+                    "Markdown is not read: \"{}\" shows on the slide",
+                    sign.trim()
+                ),
+                Some(hint),
+            );
+        }
     }
 
     /// Says which properties of a piece of a line hold for whole lines only.
@@ -2769,6 +2788,10 @@ impl<'a> Builder<'a> {
                 // What does not even fit in height needs no closer look.
                 if sum <= room {
                     for ((block, _, most), (pref, grows)) in growing.iter().zip(&heights) {
+                        // A diagram is one drawing: it fits if its height does.
+                        if matches!(block, Block::Diagram(_)) {
+                            continue;
+                        }
                         b.zoom = zoom.min(*most);
                         let more = if *grows { (room - sum) / growers } else { 0.0 };
                         let frame = Rect::new(0.0, 0.0, width, pref + more);
@@ -4053,14 +4076,22 @@ impl<'a> Builder<'a> {
                 let text = match f.ph.kind {
                     PhKind::Footer => footer.text.clone().map(|t| Inline::plain(&t)),
                     PhKind::Date => footer.date.clone().map(|t| Inline::plain(&t)),
-                    PhKind::SlideNumber => footer.number.then(|| Inline(vec![Span::SlideNumber])),
+                    PhKind::SlideNumber => footer
+                        .number
+                        .unwrap_or(true)
+                        .then(|| Inline(vec![Span::SlideNumber])),
                     _ => None,
                 };
                 let Some(text) = text.filter(|t| !t.is_empty()) else {
                     continue;
                 };
                 let p = format!("{path}/footer");
-                let para = self.para(&text, f.level(0), &style, &p);
+                let mut para = self.para(&text, f.level(0), &style, &p);
+                if f.ph.kind == PhKind::Date
+                    && let (Some(kind), [run]) = (self.date_field, para.runs.as_mut_slice())
+                {
+                    run.kind = RunKind::Date(kind);
+                }
                 let text = Text {
                     paras: vec![para],
                     insets: f.insets,

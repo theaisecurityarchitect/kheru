@@ -1,0 +1,11 @@
+{
+  "kheru": 1,
+  "transition": "fade",
+  "slides": [
+    {"title": "The plant before the change",
+     "bullets": ["Three shifts", "Two lines"]},
+    {"title": "The plant after the change",
+     "transition": {"kind": "push", "from": "right", "duration": 0.6},
+     "bullets": ["Two shifts", "Three lines"]}
+  ]
+}

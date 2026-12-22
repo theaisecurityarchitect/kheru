@@ -130,6 +130,227 @@ const EITHER: &[&str] = &[
     "schrumpfen",
     "baisse",
 ];
+/// Other verbs that make a sentence of a few words. Those that are nouns as
+/// well, such as "needs" or "leads", are not among them.
+const VERBS: &[&str] = &[
+    "is",
+    "are",
+    "was",
+    "were",
+    "has",
+    "have",
+    "had",
+    "will",
+    "can",
+    "must",
+    "won",
+    "wins",
+    "lost",
+    "loses",
+    "beats",
+    "remains",
+    "stays",
+    "stayed",
+    "saves",
+    "saved",
+    "holds",
+    "reached",
+    "missed",
+    "exceeded",
+    "exceeds",
+    "pays",
+    "paid",
+    "became",
+    "becomes",
+    "succeeded",
+    "failed",
+    "ist",
+    "sind",
+    "war",
+    "waren",
+    "wird",
+    "werden",
+    "wurde",
+    "wurden",
+    "hat",
+    "haben",
+    "hatte",
+    "kann",
+    "können",
+    "muss",
+    "müssen",
+    "soll",
+    "sollen",
+    "darf",
+    "bleibt",
+    "bleiben",
+    "blieb",
+    "kommt",
+    "kommen",
+    "geht",
+    "gehen",
+    "liegt",
+    "liegen",
+    "steht",
+    "stehen",
+    "hält",
+    "halten",
+    "führt",
+    "führen",
+    "braucht",
+    "brauchen",
+    "lohnt",
+    "gewinnt",
+    "gewinnen",
+    "gewann",
+    "verliert",
+    "verlieren",
+    "verlor",
+    "schafft",
+    "schaffen",
+    "macht",
+    "machen",
+    "spart",
+    "sparen",
+    "kostet",
+    "läuft",
+    "laufen",
+    "erreicht",
+    "erreichen",
+    "trägt",
+    "tragen",
+    "bringt",
+    "bringen",
+    "zeigt",
+    "zeigen",
+    "wirkt",
+    "fehlt",
+    "fehlen",
+    "reicht",
+    "startet",
+    "beginnt",
+    "endet",
+    "est",
+    "sont",
+    "était",
+    "ont",
+    "reste",
+    "restent",
+    "gagne",
+    "gagnent",
+    "perd",
+    "es",
+    "son",
+    "está",
+    "están",
+    "ha",
+    "han",
+    "sigue",
+    "siguen",
+    "gana",
+    "ganan",
+    "pierde",
+];
+/// Verbs of German that are nouns or something else in other languages.
+const GERMAN_VERBS: &[&str] = &["steigen", "sinken", "wachsen", "schrumpfen"];
+/// Words that begin a title in German.
+const GERMAN: &[&str] = &[
+    "der", "die", "das", "den", "dem", "ein", "eine", "einen", "unser", "unsere", "wir", "ich",
+    "und", "mit", "für", "im", "zum", "zur",
+];
+/// Words in small letters that end a German title without a verb.
+const NO_VERBS: &[&str] = &[
+    "heute",
+    "gestern",
+    "morgen",
+    "jetzt",
+    "kurz",
+    "aktuell",
+    "intern",
+    "extern",
+    "gesamt",
+    "neu",
+    "allgemein",
+    "konkret",
+    "weltweit",
+    "bundesweit",
+    "regional",
+    "national",
+    "international",
+    "digital",
+    "netto",
+    "brutto",
+    "vorab",
+    "danach",
+    "davor",
+    "vorher",
+    "nachher",
+    "später",
+    "online",
+    "offline",
+    "mobil",
+    "plus",
+    "etc",
+    "usw",
+    "und",
+    "oder",
+    "von",
+    "bis",
+    "ab",
+    "pro",
+    "je",
+    "gmbh",
+    "kg",
+    "mbh",
+];
+
+/// Whether a title of a few words is a sentence, such as "Der Umsatz
+/// wächst", and not the name of a topic. `lang` is the language the document
+/// says it is in.
+pub(crate) fn is_sentence(title: &str, lang: Option<&str>) -> bool {
+    let words: Vec<&str> = title
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let small: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
+    let is_small = |w: &str| w.chars().next().is_some_and(char::is_lowercase);
+    let german = match lang {
+        Some(l) => l.to_lowercase().split(['-', '_']).next() == Some("de"),
+        None => {
+            small.first().is_some_and(|w| GERMAN.contains(&w.as_str()))
+                || title.contains(['ä', 'ö', 'ü', 'ß', 'Ä', 'Ö', 'Ü'])
+        }
+    };
+    // A verb stands behind what it is about. In German a noun begins with a
+    // capital letter: "Das Wachsen" is one.
+    let verb = small.iter().zip(&words).skip(1).any(|(w, written)| {
+        let w = w.as_str();
+        if german {
+            return is_small(written)
+                && (GERMAN_VERBS.contains(&w)
+                    || [UP, DOWN, VERBS].iter().any(|l| l.contains(&w))
+                    || TIMES.iter().any(|t| t.0 == w));
+        }
+        !EITHER.contains(&w)
+            && ([UP, DOWN, VERBS].iter().any(|l| l.contains(&w))
+                || w != "double" && TIMES.iter().any(|t| t.0 == w))
+    });
+    // The name of a topic ends in a noun; what ends in a small word says
+    // something about one: "Ziele übertroffen".
+    let ends_small = || {
+        words.len() > 1
+            && words.last().is_some_and(|w| is_small(w))
+            && small
+                .last()
+                .is_some_and(|w| !NO_VERBS.contains(&w.as_str()))
+            && words[..words.len() - 1]
+                .iter()
+                .any(|w| w.chars().next().is_some_and(char::is_uppercase))
+    };
+    verb || german && ends_small()
+}
+
 const ARTICLES: &[&str] = &[
     "the", "a", "an", "this", "that", "its", "our", "their", "any", "every", "each", "of", "in",
     "from", "by", "for", "with", "to", "das", "ein", "im", "am", "beim", "vom", "zum", "la", "une",
@@ -874,6 +1095,43 @@ pub(crate) fn look(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_sentences_are_told_from_topics() {
+        for (title, lang) in [
+            ("Der Umsatz wächst", None),
+            ("Der Umsatz wächst", Some("de-DE")),
+            ("Umsatz wächst", Some("de")),
+            ("Umsatz und Gewinn steigen", Some("de")),
+            ("Alle Ziele übertroffen", Some("de")),
+            ("Köln liegt vorn", None),
+            ("Costs fell sharply", None),
+            ("Revenue Grows", Some("en")),
+            ("We won", None),
+            ("Las ventas crecen", Some("es")),
+            ("Les coûts baissent", Some("fr")),
+        ] {
+            assert!(is_sentence(title, lang), "{title}");
+        }
+        for (title, lang) in [
+            ("Unser Umsatz", None),
+            ("Unser neues Team", Some("de")),
+            ("Umsatz nach Regionen", Some("de")),
+            ("Das Wachsen", Some("de")),
+            ("Stand heute", Some("de")),
+            ("Umsatz 2026", Some("de")),
+            ("Müller und Söhne", None),
+            ("Our goals", None),
+            ("Price increase", Some("en")),
+            ("Our growing team", None),
+            ("Falling prices", None),
+            ("Overview", None),
+            ("Nuestros objetivos", Some("es")),
+            ("", None),
+        ] {
+            assert!(!is_sentence(title, lang), "{title}");
+        }
+    }
     use crate::model::SeriesSpec;
 
     fn said(

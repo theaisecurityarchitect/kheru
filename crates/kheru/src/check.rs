@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use kheru_ooxml::Package;
-use kheru_ooxml::color::{Color, Rgb, SchemeColor, contrast};
+use kheru_ooxml::color::{Color, ColorBase, Rgb, SchemeColor, contrast};
 use kheru_ooxml::drawing::{Fill, Gradient, GradientKind};
 use kheru_view::{Behind, Layouts, MarkKind};
 
@@ -728,7 +728,10 @@ pub fn lift(
                     continue;
                 };
                 let mut found = None;
-                if now.iter().any(|(ratio, need)| is_weak(*ratio, *need)) {
+                if now
+                    .iter()
+                    .any(|(ratio, need)| is_weak(*ratio, *need) || slide.turned)
+                {
                     // Each run by itself: one may be marked, another have a
                     // colour of its own.
                     let slots = [SchemeColor::Tx1, SchemeColor::Bg1].map(Color::scheme);
@@ -742,6 +745,14 @@ pub fn lift(
                     let runs = text.paras.iter_mut().flat_map(|p| &mut p.runs);
                     for (i, run) in runs.enumerate() {
                         let (ratio, need) = now[i];
+                        // A fixed grey was made for the other ground.
+                        let fixed = matches!(run.style.color.base, ColorBase::Rgb([r, g, b])
+                            if r.max(g).max(b) - r.min(g).min(b) < 40);
+                        let need = if slide.turned && fixed {
+                            MIN_CONTRAST
+                        } else {
+                            need
+                        };
                         if run.style.chosen || !is_weak(ratio, need) {
                             continue;
                         }
@@ -767,6 +778,214 @@ pub fn lift(
         if let ShapeKind::Text(t) = &mut slide.shapes[i].kind {
             t.text = text;
         }
+    }
+}
+
+/// A see-through text of the author's that lets at least this much through
+/// is meant to, such as a watermark.
+const FAINT_ON_PURPOSE: u32 = 50_000;
+
+/// The colour a see-through text has on what is behind it. `None` if it
+/// stays as it is: it is not see-through, or the author wants what lies
+/// behind it to be seen.
+fn solid(design: &Design, color: Color, chosen: bool, backs: &[(Rgb, usize)]) -> Option<Color> {
+    let alpha = color.alpha.filter(|a| *a < 100_000)?;
+    if chosen && alpha <= FAINT_ON_PURPOSE {
+        return None;
+    }
+    let opaque = Color {
+        alpha: None,
+        ..color
+    };
+    let total: usize = backs.iter().map(|b| b.1).sum();
+    if total == 0 {
+        // It is not known what is there: only the full colour is safe.
+        return (!chosen).then_some(opaque);
+    }
+    let [r, g, b] = if let [(only, _)] = backs {
+        design.rgb_over(&color, *only)
+    } else {
+        // Of many colours the usual one, if most of them are alike.
+        if chosen && !backs.iter().any(|b| b.1 as f64 >= total as f64 * 0.8) {
+            return None;
+        }
+        let mean = [0, 1, 2].map(|i| {
+            let sum: f64 = backs.iter().map(|b| f64::from(b.0[i]) * b.1 as f64).sum();
+            (sum / total as f64).round() as u8
+        });
+        design.rgb_over(&color, mean)
+    };
+    let mixed = Color::rgb(r, g, b);
+    let reads = |c: &Color| {
+        least(backs, |back| contrast(design.rgb_over(c, back), back)).unwrap_or(f64::INFINITY)
+    };
+    // Mixed for the middle of what is there it may be lost at its ends.
+    if !chosen && reads(&mixed) < MIN_CONTRAST.min(reads(&color)) {
+        return Some(opaque);
+    }
+    Some(mixed)
+}
+
+/// What a text becomes when its colours are made solid.
+enum Settled {
+    Text(Text),
+    Cells(Vec<(usize, usize, Text)>),
+    Chart(Color),
+}
+
+/// Gives see-through text the solid colour it is seen in. LibreOffice cuts
+/// off the lower part of see-through letters, and a grey is a grey.
+///
+/// `usual` is the design the layouts of the file are written with; the
+/// slide may have its colours turned around.
+pub fn settle(
+    design: &Design,
+    usual: &Design,
+    slide: &mut SceneSlide,
+    (back, photo): (Option<&Back>, Option<&Photo>),
+) {
+    let ground = usual
+        .layouts
+        .get(slide.layout)
+        .filter(|l| l.part.is_none())
+        .map(|_| usual.rgb(&usual.background(slide.layout)));
+    let mut found: BTreeMap<usize, Settled> = BTreeMap::new();
+    {
+        let view = View {
+            design,
+            slide,
+            back,
+            photo,
+            work: Work::new(),
+            points: Work::of(MAX_POINTS),
+            pixels: Work::of(MAX_PIXELS),
+        };
+        let mut shapes: Vec<&Shape> = Vec::new();
+        crate::scene::flat(&slide.shapes, &mut shapes);
+        let see_through = |c: &Color| c.alpha.is_some_and(|a| a < 100_000);
+        // What a text becomes, if anything of it is see-through.
+        let settled = |i: usize, text: &Text, fill: Option<&Fill>, f: Rect| -> Option<Text> {
+            let shape = shapes[i];
+            let markers = |p: &crate::text::Para| {
+                [p.style.marker_color, p.base.para.marker_color]
+                    .iter()
+                    .flatten()
+                    .any(see_through)
+            };
+            let any = text.paras.iter().any(|p| {
+                see_through(&p.base.chars.color)
+                    || markers(p)
+                    || p.runs.iter().any(|r| see_through(&r.style.color))
+            });
+            if !any {
+                return None;
+            }
+            let below = &shapes[..i];
+            let area = if view.varied(below, fill, &around(f, shape)) {
+                words(text, f, design)
+            } else {
+                f
+            };
+            let backs = view.behind(below, fill, area, shape);
+            let mut text = text.clone();
+            for para in &mut text.paras {
+                // What a template says itself is not written again.
+                let own = para.base.clone();
+                let kept = |c: &Color, of: &Color| ground.is_none() && c == of;
+                for run in &mut para.runs {
+                    let s = &mut run.style;
+                    if kept(&s.color, &own.chars.color) && !s.chosen {
+                        continue;
+                    }
+                    let marked: Vec<(Rgb, usize)>;
+                    let backs = match &s.highlight {
+                        Some(h) => {
+                            marked = backs
+                                .iter()
+                                .map(|(b, n)| (design.rgb_over(h, *b), *n))
+                                .collect();
+                            &marked
+                        }
+                        None => &backs,
+                    };
+                    if let Some(c) = solid(design, s.color, s.chosen, backs) {
+                        s.color = c;
+                    }
+                }
+                if let Some(c) = &mut para.style.marker_color
+                    && own.para.marker_color.is_none_or(|of| !kept(c, &of))
+                    && let Some(now) = solid(design, *c, false, &backs)
+                {
+                    *c = now;
+                }
+                // The layouts of the file are written with solid colours.
+                if let Some(ground) = ground {
+                    para.base = usual.solid_level(&para.base, ground);
+                }
+            }
+            Some(text)
+        };
+        for (i, shape) in shapes.iter().enumerate() {
+            let now = match &shape.kind {
+                ShapeKind::Text(t) => {
+                    settled(i, &t.text, view.fill_of(t), shape.frame).map(Settled::Text)
+                }
+                ShapeKind::Table(table) => {
+                    let mut all = Vec::new();
+                    let mut y = shape.frame.y;
+                    for (r, (high, cells)) in table.rows.iter().enumerate() {
+                        let mut x = shape.frame.x;
+                        for (c, cell) in cells.iter().enumerate() {
+                            let wide = table.columns.get(c).copied().unwrap_or(0.0);
+                            let at = Rect::new(x, y, wide, *high);
+                            x += wide;
+                            all.extend(
+                                settled(i, &cell.text, cell.fill.as_ref(), at)
+                                    .map(|text| (r, c, text)),
+                            );
+                        }
+                        y += high;
+                    }
+                    (!all.is_empty()).then_some(Settled::Cells(all))
+                }
+                ShapeKind::Chart(chart, _) => match &chart.style.text.fill {
+                    Some(Fill::Solid(c)) if see_through(c) => {
+                        let backs = view.behind(&shapes[..i], None, shape.frame, shape);
+                        solid(design, *c, false, &backs).map(Settled::Chart)
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            found.extend(now.map(|now| (i, now)));
+        }
+    }
+    if !found.is_empty() {
+        apply(&mut slide.shapes, &mut 0, &mut found);
+    }
+}
+
+/// Puts the texts back where they were found: `at` counts the shapes as
+/// [`crate::scene::flat`] lists them.
+fn apply(shapes: &mut [Shape], at: &mut usize, found: &mut BTreeMap<usize, Settled>) {
+    for shape in shapes {
+        if let ShapeKind::Group(inner) = &mut shape.kind {
+            apply(inner, at, found);
+            continue;
+        }
+        match (found.remove(at), &mut shape.kind) {
+            (Some(Settled::Text(text)), ShapeKind::Text(t)) => t.text = text,
+            (Some(Settled::Cells(all)), ShapeKind::Table(table)) => {
+                for (r, c, text) in all {
+                    table.rows[r].1[c].text = text;
+                }
+            }
+            (Some(Settled::Chart(c)), ShapeKind::Chart(chart, _)) => {
+                chart.style.text.fill = Some(Fill::Solid(c));
+            }
+            _ => {}
+        }
+        *at += 1;
     }
 }
 

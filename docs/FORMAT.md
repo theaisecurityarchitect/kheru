@@ -99,8 +99,8 @@ or `right` has two columns, and so on; the first slide with nothing but a
 title is the title slide. A `picture` on a slide with the layout `title`
 fills the coloured panel at its side.
 
-Figures, cards, timelines, people, tables and status lines become larger
-while there is room on the slide, up to one and a half times. One or two
+Figures, cards, timelines, people, tables, diagrams and status lines become
+larger while there is room on the slide, up to one and a half times. One or two
 figures are shown very large.
 
 ## Pictures behind a slide
@@ -220,7 +220,8 @@ letters), `leading` (line spacing as a factor), `align` (`left`, `center`,
 `content`, `left`, `right`, `notes`, the cells of a table and the inside of
 a shape all take content: a string, one element, or a list. In a list, each
 entry is one block; a string is a paragraph, and a list inside the list is
-one paragraph made of pieces.
+one paragraph made of pieces. Markdown is not read: `**bold**` shows its
+stars on the slide, and a warning says where and what to write instead.
 
 ```json
 "content": [
@@ -671,6 +672,14 @@ as `black`; or an object that changes one: `{"base": "accent1", "lighter":
 0.4, "opacity": 0.8}` (also `darker`). Colours of the theme follow the
 theme and are the better choice.
 
+Letters are written in solid colours: `muted`, the greys of the design and
+other see-through colours become the colour they have on what lies behind
+them, because LibreOffice cuts off the lower part of see-through letters.
+Such a colour does not follow a theme that is changed later in PowerPoint.
+Letters you give an opacity of a half or less, such as a watermark, stay
+see-through, and so do those you made see-through on a photo or another
+ground of many colours.
+
 A fill is a colour, `"none"`, or a gradient: `{"kind": "linear", "angle":
 90, "stops": ["accent1", "accent2"]}` (`radial` too).
 
@@ -878,7 +887,9 @@ A cell is its content, or `{"type": "cell", ...}` with `content`,
 `colspan`, `rowspan`, `fill`, `valign` and the text settings. `columns` is
 the number of columns or the relative width of each. `look` is `lines`,
 `striped`, `grid` or `plain`. The last entry of `column_align` applies to
-all further columns. Tables stay tables in PowerPoint.
+all further columns. Tables stay tables in PowerPoint. A row that fills fewer
+columns than the table has stays empty at its end, and a warning names it:
+write `""` for a cell that is meant to be empty.
 
 ## Charts
 
@@ -1047,8 +1058,9 @@ element goes. `source` may also be an object in the JSON of Iteru.
   have a few fixed colours that stay when the theme is changed in PowerPoint.
 - Text without a colour of its own is dark on light areas and light on dark
   ones. A colour the diagram names is kept; a warning says if it reads badly.
-- A diagram is made as large as its room allows, with text no larger than 16
-  points. If the text comes out smaller than 10 points, a warning says so: let
+- A diagram is made as large as its room allows. Its text has up to 16
+  points, and up to 24 where the slide has room for it or a place given by
+  hand (`area`, or `width` and `height`) asks for it. If the text comes out smaller than 10 points, a warning says so: let
   the diagram run the other way (`LR` or `TB`) or split it.
 - `alt` describes it. Without it, `accTitle` and `accDescr` of the diagram are
   used, or else its kind and its words.
@@ -1428,7 +1440,10 @@ changes can name:
 `lang` at the top says in which language the new text is: text set with
 `title`, `subtitle`, `body` and `texts`, new slides and new notes carry
 it. Text that is not changed keeps the language it has, and so does the
-file as a whole. `info` does not change the file; its `author` and `date`
+file as a whole. A new slide has the footer text, the date and the number at
+the bottom that the slides around it have, with what a change replaces on
+every slide; what `footer` at the top says goes first, and `"text": ""` leaves
+the text out. `info` does not change the file; its `author` and `date`
 sign comments that name nobody.
 
 `replace` and `fill` also reach the text of diagrams (SmartArt). PowerPoint
@@ -1778,7 +1793,8 @@ warning: /slides/3/content: the text "Our customers tell us that ..." needs 412 
 
 Errors stop the file from being written. Warnings do not: text that does
 not fit, elements that overlap or leave the slide, weak contrast, small
-text, pictures without a description, words that have no effect. With a
+text, pictures without a description, rows with missing cells, Markdown,
+words that have no effect. With a
 template there is also a warning where something covers a logo or words of
 its layouts. A large picture or a band across the slide counts as
 background, not as a logo.

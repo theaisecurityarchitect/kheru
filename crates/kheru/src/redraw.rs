@@ -622,13 +622,25 @@ fn redrawn(
     };
     // One that had its full size gets it again if there is room for that.
     let ample = Rect::new(0.0, 0.0, 1.0e5, 1.0e5);
-    let mut size = |e: &DiagramEl, room: Rect| {
+    let size = |b: &mut Builder, e: &DiagramEl, room: Rect| {
         b.trial(|b| {
             let mut out = Vec::new();
             b.diagram(e, room, ink, path, &mut out);
             out.pop().map_or((0.0, 0.0), |s| (s.frame.w, s.frame.h))
         })
     };
+    // Its text stays as large as it was: on a slide with room it was set
+    // larger than usual.
+    if let Some(o) = &origin {
+        let old = DiagramEl {
+            source: DiagramSource(o.source.clone()),
+            ..DiagramEl::default()
+        };
+        let usual = size(b, &old, ample).0;
+        if usual > 0.0 {
+            b.zoom = (place.frame.w / usual).clamp(1.0, crate::diagram::MOST_ZOOM);
+        }
+    }
     let mut room = room;
     let mut wider = false;
     if let Some(o) = &origin {
@@ -636,8 +648,8 @@ fn redrawn(
             source: DiagramSource(o.source.clone()),
             ..DiagramEl::default()
         };
-        let full = size(&old, ample).0 <= place.frame.w * 1.02;
-        if full && size(&new, room).0 < size(&new, ample).0 * 0.98 {
+        let full = size(b, &old, ample).0 <= place.frame.w * 1.02;
+        if full && size(b, &new, room).0 < size(b, &new, ample).0 * 0.98 {
             let slide = (b.design.size.width, b.design.size.height);
             if let Some(tree) = crate::edit::tree(root) {
                 room = free_room(tree, place, slide);
@@ -646,6 +658,7 @@ fn redrawn(
         }
     }
     b.diagram(&new, room, ink, path, &mut out);
+    b.zoom = 1.0;
     if let (true, Some(shape)) = (wider, out.first_mut()) {
         // It stays about where it was.
         let (f, p) = (shape.frame, place.frame);

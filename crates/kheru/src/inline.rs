@@ -93,7 +93,7 @@ fn pieces(para: &Para, fonts: &Fonts) -> Vec<Piece> {
                     ..piece(w * size)
                 }));
             }
-            RunKind::Text | RunKind::SlideNumber => {
+            RunKind::Text | RunKind::SlideNumber | RunKind::Date(_) => {
                 for c in run.text.chars() {
                     let wide = char_advance(fonts, &run.style, c);
                     out.push(Piece {

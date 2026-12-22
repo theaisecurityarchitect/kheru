@@ -33,6 +33,7 @@ mod icons;
 mod inline;
 mod inspect;
 pub mod layout;
+mod markdown;
 mod math;
 pub mod media;
 mod metrics;
@@ -406,6 +407,8 @@ fn settle(path: &str, root: &serde_json::Value) -> String {
                 None if is_index => None,
                 None => Some(None),
             },
+            // The text of a cell that is a text alone.
+            Some(Value::String(_) | Value::Number(_)) if step == "content" => None,
             Some(_) if is_index => None,
             _ => Some(None),
         };
@@ -729,9 +732,9 @@ fn lay_out_raw(
         if late() {
             return Err(too_late());
         }
-        let design = design
-            .master(slide.master)
-            .of_slide(slide.layout, slide.turned);
+        let master = design.master(slide.master);
+        let usual = master.of_layout(slide.layout);
+        let design = master.of_slide(slide.layout, slide.turned);
         // A slide that goes without the artwork of its layout has nothing of
         // it behind it.
         let back = if slide.bare {
@@ -749,6 +752,7 @@ fn lay_out_raw(
         let photo = photo.map(|p| &*p);
         let back = back.as_ref();
         check::lift(design, slide, (back, photo));
+        check::settle(design, usual, slide, (back, photo));
         check::slide(design, slide, (back, photo), &mut warnings);
     }
     if behind.late {

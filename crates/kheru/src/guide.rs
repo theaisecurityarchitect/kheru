@@ -31,6 +31,8 @@ parts![
     "data",
     "runs",
     "animation",
+    "transition",
+    "comments",
     "paragraph",
     "heading",
     "list",
@@ -70,6 +72,16 @@ const OWN: &[(&str, &str, &str)] = &[
         "a piece of a paragraph: a string or an object with \"type\"",
     ),
     ("EffectParts", "animation", "how something moves"),
+    (
+        "TransitionParts",
+        "transition",
+        "how a slide appears, with settings",
+    ),
+    (
+        "CommentParts",
+        "comments",
+        "a comment with its author, date, place and answers",
+    ),
     ("ChartEl", "chart", "a chart, without \"type\""),
     ("TableEl", "table", "a table, without \"type\""),
     ("CodeEl", "code", "code, without \"type\""),
@@ -77,9 +89,34 @@ const OWN: &[(&str, &str, &str)] = &[
     ("EquationEl", "equation", "a formula, without \"type\""),
 ];
 
+/// Definitions a slide takes without the element around them. The part of
+/// the element describes their fields.
+const IN_ELEMENTS: &[(&str, &str, &str)] = &[
+    ("Picture", "picture", "a picture, without \"type\""),
+    ("Quote", "quote", "a quotation, without \"type\""),
+    (
+        "NumberItem",
+        "numbers",
+        "a figure with `value` and `label`, as in the `items`",
+    ),
+    (
+        "TimelineItem",
+        "timeline",
+        "a step with `title` and `text`, as in the `items`",
+    ),
+    (
+        "Member",
+        "team",
+        "a person with `name` and `role`, as in the `items`",
+    ),
+];
+
 /// The part that tells more about a type of the model.
 pub(crate) fn part_of(name: &str) -> Option<&'static str> {
-    OWN.iter().find(|(n, _, _)| *n == name).map(|(_, p, _)| *p)
+    OWN.iter()
+        .chain(IN_ELEMENTS)
+        .find(|(n, _, _)| *n == name)
+        .map(|(_, p, _)| *p)
 }
 
 /// What the parts are that are no element and no document: their schema only
@@ -105,7 +142,43 @@ const ABOUT: &[(&str, &str)] = &[
         "animation",
         "How an element comes, stands out, moves or leaves when the slide is presented: the object that `animate` and `build` take. The name of the effect alone, such as \"fade\", is enough for the common case.",
     ),
+    (
+        "transition",
+        "How a slide appears after the one before it: the object that `transition` of a slide or of the presentation takes. The kind alone, such as \"fade\", is enough for the common case.",
+    ),
+    (
+        "comments",
+        "A comment for the people who work on the presentation, an entry of `comments` of a slide or a change. Its text alone is enough.",
+    ),
 ];
+
+/// Puts forms that differ in the word under `type` alone into one: bold,
+/// italic and the like take the same settings.
+fn alike(forms: Vec<Value>) -> Vec<Value> {
+    let mut out: Vec<(Value, Vec<Value>)> = Vec::new();
+    for mut form in forms {
+        let word = form
+            .pointer_mut("/properties/type/const")
+            .map(Value::take)
+            .filter(|w| !w.is_null());
+        match out.iter_mut().find(|(f, _)| word.is_some() && *f == form) {
+            Some((_, words)) => words.extend(word),
+            None => out.push((form, word.into_iter().collect())),
+        }
+    }
+    out.into_iter()
+        .map(|(mut form, mut words)| {
+            if let Some(word) = form.pointer_mut("/properties/type") {
+                match words.len() {
+                    0 => {}
+                    1 => *word = json!({ "const": words.remove(0) }),
+                    _ => *word = json!({ "enum": words }),
+                }
+            }
+            form
+        })
+        .collect()
+}
 
 fn kind_of(element: &Value) -> Option<&str> {
     element["properties"]["type"]["const"].as_str()
@@ -149,7 +222,7 @@ pub fn schema_of(name: &str) -> Option<Value> {
             "required": ["type"],
         }),
     );
-    for (def, part, what) in OWN {
+    for (def, part, what) in OWN.iter().chain(IN_ELEMENTS) {
         if *part != name || def.ends_with("El") {
             defs.insert(
                 (*def).into(),
@@ -162,6 +235,13 @@ pub fn schema_of(name: &str) -> Option<Value> {
             "Icon".into(),
             json!({ "description": "The name of an icon, such as \"check\", \"truck\" or \"shield\"; the part `icon` lists them all", "type": "string" }),
         );
+    }
+    if let Some(ways) = defs
+        .get_mut("Inline")
+        .and_then(|d| d.get_mut("anyOf"))
+        .and_then(Value::as_array_mut)
+    {
+        *ways = alike(std::mem::take(ways));
     }
     // Every element can move, and the list of ways is long.
     if name != "animation" {

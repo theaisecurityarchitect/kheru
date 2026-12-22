@@ -1291,7 +1291,15 @@ impl Writer<'_> {
     }
 
     /// A placeholder of a master or layout, with the text that invites typing.
-    fn ph_def(&mut self, w: &mut XmlWriter, def: &PhDef, id: u32, master: bool) {
+    /// A placeholder of a layout, or of the master where there is none.
+    fn ph_def(&mut self, w: &mut XmlWriter, def: &PhDef, id: u32, layout: Option<usize>) {
+        let master = layout.is_none();
+        let design = self.scene.design;
+        let ground = match layout {
+            Some(i) => design.rgb(&design.background(i)),
+            None => design.slot(SchemeColor::Bg1),
+        };
+        let solid = |level| design.solid_level(level, ground);
         let prompt = match def.ph.kind {
             PhKind::Title | PhKind::CenterTitle => "Click to add a title",
             PhKind::SubTitle => "Click to add a subtitle",
@@ -1360,7 +1368,7 @@ impl Writer<'_> {
             list_style: if master && text_kind {
                 Vec::new()
             } else {
-                def.levels.iter().map(level_props).collect()
+                def.levels.iter().map(|l| level_props(&solid(l))).collect()
             },
             paragraphs: vec![dml::Paragraph {
                 runs,
@@ -1394,7 +1402,7 @@ impl Writer<'_> {
                 .into_iter()
                 .chain(&design.footers),
         ) {
-            self.ph_def(&mut w, def, id, true);
+            self.ph_def(&mut w, def, id, None);
         }
         w.end();
         w.end();
@@ -1410,9 +1418,11 @@ impl Writer<'_> {
                 .end();
         }
         w.end();
+        let ground = design.slot(SchemeColor::Bg1);
+        let solid = |level| design.solid_level(level, ground);
         w.start("p:txStyles");
         w.start("p:titleStyle");
-        dml::write_levels(&mut w, &[level_props(design.title.level(0))]);
+        dml::write_levels(&mut w, &[level_props(&solid(design.title.level(0)))]);
         w.end();
         w.start("p:bodyStyle");
         dml::write_levels(
@@ -1421,7 +1431,7 @@ impl Writer<'_> {
                 .body
                 .levels
                 .iter()
-                .map(level_props)
+                .map(|l| level_props(&solid(l)))
                 .collect::<Vec<_>>(),
         );
         w.end();
@@ -1453,12 +1463,12 @@ impl Writer<'_> {
             id += 1;
         }
         for ph in &def.placeholders {
-            self.ph_def(&mut w, ph, id, false);
+            self.ph_def(&mut w, ph, id, Some(index));
             id += 1;
         }
         if def.footer {
             for ph in &design.footers {
-                self.ph_def(&mut w, ph, id, false);
+                self.ph_def(&mut w, ph, id, Some(index));
                 id += 1;
             }
         }

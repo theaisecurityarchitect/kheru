@@ -2422,8 +2422,8 @@ object! {
     pub struct Footer {
         /// The text, such as the name of the company or "Confidential".
         pub text: Option<String>,
-        /// Whether slides are numbered.
-        pub number: bool = true,
+        /// Whether slides are numbered; they are if nothing is said.
+        pub number: Option<bool>,
         /// A date shown as given, such as "March 2026".
         pub date: Option<String>,
     }

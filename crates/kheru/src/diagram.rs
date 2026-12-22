@@ -34,6 +34,9 @@ const FIRST_MARK: u32 = 1 << 24;
 const STRAY: f64 = 22.0;
 /// The size of normal text Iteru draws with, in its own units.
 const TEXT: f64 = 16.0;
+/// How much larger than other text that of a diagram may be where the slide
+/// has room for it.
+pub(crate) const MOST_ZOOM: f64 = 1.5;
 
 /// What a diagram is made from: the Mermaid notation, or the same as JSON.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -1698,7 +1701,7 @@ impl Builder<'_> {
     }
 
     /// How large a diagram is drawn in a room: as large as fits, with text
-    /// no larger than text on a slide is.
+    /// no larger than text on a slide is, or larger where the slide has room.
     fn diagram_zoom(&self, scene: &Scene, room: (f64, f64)) -> f64 {
         let most = 16.0 * self.scale() / TEXT;
         (room.0 / scene.width.max(1.0))
@@ -1727,7 +1730,16 @@ impl Builder<'_> {
         let Some(scene) = self.diagram_scene(e, ink, path) else {
             return;
         };
-        let zoom = self.diagram_zoom(&scene, (frame.w, frame.h));
+        let mut zoom = self.diagram_zoom(&scene, (frame.w, frame.h));
+        // A place given by hand is meant to be filled.
+        let place = &e.place;
+        if self.zoom <= 1.0
+            && (place.is_explicit() || place.width.is_some() && place.height.is_some())
+        {
+            self.zoom = MOST_ZOOM;
+            zoom = self.diagram_zoom(&scene, (frame.w, frame.h));
+            self.zoom = 1.0;
+        }
         if !(zoom > 0.0 && zoom.is_finite()) {
             return;
         }

@@ -894,6 +894,8 @@ fn lines_fit(b: &mut Builder, lines: &Lines, path: &str) -> bool {
         b.error(path, "list levels go from 0 to 8", None);
         return false;
     }
+    let found = lines.0.iter().find_map(|l| crate::markdown::of(&l.text));
+    b.tell_markdown(found, path);
     b.count_added(lines.0.len(), lines.0.len() + breaks, path)
 }
 
@@ -1171,6 +1173,100 @@ pub(crate) fn paragraphs(e: &Element, out: &mut Vec<String>, depth: usize) {
         for child in e.elements() {
             paragraphs(child, out, depth + 1);
         }
+    }
+}
+
+/// How many slides around an added one are looked at for a footer.
+const FOOTERS_AROUND: usize = 50;
+/// The longest text taken over from a footer, in characters.
+const MAX_FOOTER: usize = 500;
+
+/// What stands at the bottom of a slide of the file.
+#[derive(Clone)]
+struct Foot {
+    text: Option<String>,
+    number: bool,
+    /// The date, and the kind of field if PowerPoint keeps it up to date.
+    date: Option<(String, Option<&'static str>)>,
+}
+
+impl Foot {
+    /// Reads it, with the texts to be replaced; nothing if there is none.
+    fn of(mut root: Element, pairs: &[(&str, &str)]) -> Option<Self> {
+        let mut foot = Self {
+            text: None,
+            number: false,
+            date: None,
+        };
+        each_shape(tree(&mut root)?, false, &mut |shape, older| {
+            let kind = placeholder(shape).unwrap_or_default().to_owned();
+            if older || !matches!(kind.as_str(), "ftr" | "dt" | "sldNum") {
+                return false;
+            }
+            if kind == "sldNum" {
+                foot.number = true;
+                return false;
+            }
+            let mut field = None;
+            date_field(shape, &mut field, 0);
+            if !pairs.is_empty() {
+                let mut found = vec![0; pairs.len()];
+                let mut budget = Budget::new(1 << 16);
+                budget.scan = 1 << 24;
+                replace_all(shape, pairs, &mut found, &mut budget, 0);
+            }
+            let mut lines = Vec::new();
+            paragraphs(shape, &mut lines, 0);
+            let mut text = lines.join(" ");
+            if let Some((_, shown)) = &field {
+                text.clone_from(shown);
+            }
+            let text: String = text.trim().chars().take(MAX_FOOTER).collect();
+            if text.is_empty() {
+                return false;
+            }
+            if kind == "dt" {
+                foot.date.get_or_insert((text, field.map(|f| f.0)));
+            } else {
+                foot.text.get_or_insert(text);
+            }
+            false
+        });
+        (foot.text.is_some() || foot.number || foot.date.is_some()).then_some(foot)
+    }
+}
+
+/// The first field with a date below an element: its kind and what it shows.
+fn date_field(e: &Element, out: &mut Option<(&'static str, String)>, depth: usize) {
+    const KINDS: [&str; 15] = [
+        "datetime",
+        "datetimeFigureOut",
+        "datetime1",
+        "datetime2",
+        "datetime3",
+        "datetime4",
+        "datetime5",
+        "datetime6",
+        "datetime7",
+        "datetime8",
+        "datetime9",
+        "datetime10",
+        "datetime11",
+        "datetime12",
+        "datetime13",
+    ];
+    if out.is_some() || depth > 300 {
+        return;
+    }
+    if e.is(ns::A, "fld")
+        && let Some(kind) = KINDS.iter().find(|k| e.attr("type") == Some(**k))
+    {
+        let shown = e.child(ns::A, "t").map(Element::text).unwrap_or_default();
+        *out = Some((kind, shown));
+        return;
+    }
+    for child in e.elements() {
+        date_field(child, out, depth + 1);
     }
 }
 
@@ -2723,6 +2819,18 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
     b.slide_count = order.len();
     let mut scene = Vec::new();
     let mut plan = Plan::default();
+    // The footer of an added slide is that of the slides around it, with
+    // what is replaced on every slide.
+    let mut everywhere: Vec<(&str, &str)> = changes
+        .iter()
+        .enumerate()
+        .filter(|(k, c)| valid[*k] && c.slide.is_none() && c.add.is_none())
+        .flat_map(|(_, c)| &c.replace)
+        .filter(|(old, _)| !old.is_empty())
+        .map(|(old, new)| (old.as_str(), new.as_str()))
+        .collect();
+    everywhere.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then(a.0.cmp(b.0)));
+    let mut footers: BTreeMap<usize, Option<Foot>> = BTreeMap::new();
     for (at, slot) in order.iter().enumerate() {
         match slot {
             Final::Kept(i) => plan.order.push(Slot::Kept(file.slides[*i].clone())),
@@ -2742,7 +2850,40 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
                 }
                 b.slide_path = Some(format!("/changes/{k}/add"));
                 plan.order.push(Slot::New(scene.len()));
-                scene.push(b.slide(slide, at, &doc.footer));
+                let around = order[..at].iter().rev().chain(&order[at..]);
+                let foot = around
+                    .filter_map(|slot| match slot {
+                        Final::Kept(i) => Some(*i),
+                        Final::Added(_) => None,
+                    })
+                    .take(FOOTERS_AROUND)
+                    .find_map(|i| {
+                        footers
+                            .entry(i)
+                            .or_insert_with(|| {
+                                let part = &file.slides[i];
+                                let root = file.package.xml(part, &b.limits.package).ok()?;
+                                if b.spent() {
+                                    return None;
+                                }
+                                Foot::of(root, &everywhere)
+                            })
+                            .clone()
+                    });
+                let mut footer = doc.footer.clone();
+                b.date_field = None;
+                if let Some(foot) = foot {
+                    footer.number = footer.number.or(Some(foot.number));
+                    footer.text = footer.text.or(foot.text);
+                    if footer.date.is_none()
+                        && let Some((date, field)) = foot.date
+                    {
+                        footer.date = Some(date);
+                        b.date_field = field;
+                    }
+                }
+                scene.push(b.slide(slide, at, &footer));
+                b.date_field = None;
             }
         }
     }

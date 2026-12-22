@@ -574,6 +574,24 @@ impl Design {
             .map(|i| (f64::from(fg[i]) * a + f64::from(background[i]) * (1.0 - a)).round() as u8)
     }
 
+    /// A see-through colour as the solid one it is seen as on a ground.
+    pub(crate) fn solid(&self, color: Color, ground: Rgb) -> Color {
+        if color.alpha.is_none_or(|a| a >= 100_000) {
+            return color;
+        }
+        let [r, g, b] = self.rgb_over(&color, ground);
+        Color::rgb(r, g, b)
+    }
+
+    /// A list level as a file holds it: see-through text is written in the
+    /// solid colour it has on its ground.
+    pub(crate) fn solid_level(&self, level: &LevelStyle, ground: Rgb) -> LevelStyle {
+        let mut level = level.clone();
+        level.chars.color = self.solid(level.chars.color, ground);
+        level.para.marker_color = level.para.marker_color.map(|c| self.solid(c, ground));
+        level
+    }
+
     /// The index of the layout for a kind of slide. Kinds without a layout
     /// of their own use the title-only layout.
     pub fn layout(&self, kind: Layout) -> usize {

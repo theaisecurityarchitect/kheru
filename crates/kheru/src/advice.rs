@@ -194,7 +194,11 @@ pub(crate) fn of(doc: &Document, slides: &[SceneSlide]) -> Vec<Problem> {
         let count = title.split_whitespace().count();
         let at = format!("{path}/title");
         if count > 0 && spaced(&title) {
-            if !frame && count <= TOPIC_WORDS && (held.seen || held.text) {
+            if !frame
+                && count <= TOPIC_WORDS
+                && (held.seen || held.text)
+                && !crate::proof::is_sentence(&title, doc.lang.as_deref())
+            {
                 out.push(
                     Problem::new(&at, format!("the title \"{}\" names a topic", title.trim()))
                         .hint("say in one sentence what the slide shows, so that the titles alone tell the story"),

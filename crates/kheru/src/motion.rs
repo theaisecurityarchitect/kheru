@@ -1146,6 +1146,7 @@ fn blank(para: &crate::text::Para) -> bool {
         crate::text::RunKind::Text => r.text.trim().is_empty(),
         crate::text::RunKind::Break => true,
         crate::text::RunKind::SlideNumber
+        | crate::text::RunKind::Date(_)
         | crate::text::RunKind::Math(_)
         | crate::text::RunKind::Icon(_) => false,
     })
@@ -2383,7 +2384,7 @@ pub(crate) fn pieces(shape: &Shape, part: Part, unit: Unit) -> usize {
             match r.kind {
                 RunKind::Text => whole.push_str(&r.text),
                 RunKind::Break => whole.push(' '),
-                RunKind::SlideNumber | RunKind::Math(_) => whole.push('0'),
+                RunKind::SlideNumber | RunKind::Date(_) | RunKind::Math(_) => whole.push('0'),
                 // A space that ends no word.
                 RunKind::Icon(_) => {}
             }

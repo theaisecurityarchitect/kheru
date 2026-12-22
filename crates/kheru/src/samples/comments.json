@@ -1,0 +1,12 @@
+{
+  "kheru": 1,
+  "info": {"author": "Mia Berg", "date": "2026-03-02"},
+  "slides": [
+    {"title": "The new plant needs less power",
+     "bullets": ["Power falls by 30 %"],
+     "comments": [
+       "Is the number checked?",
+       {"comment": "Add the year.", "author": "Jon Falk",
+        "replies": [{"comment": "Done.", "author": "Mia Berg"}]}]}
+  ]
+}

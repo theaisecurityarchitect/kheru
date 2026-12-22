@@ -51,8 +51,8 @@ They agree with each other to a high degree.
 ## What Kheru does by itself
 
 - Titles stand in the same place on every slide and take two lines.
-- Cards, figures, timelines, portraits, tables and traffic lights become
-  larger while there is room, up to half as large again.
+- Cards, figures, timelines, portraits, tables, diagrams and traffic lights
+  become larger while there is room, up to half as large again.
 - One or two figures are shown very large.
 - Two to five lines whose ends keep apart carry their names there instead of
   a legend.
@@ -69,7 +69,8 @@ They agree with each other to a high degree.
 warnings: nothing is wrong with the file, and `--strict` does not count
 them. Advice is given when
 
-- a title names a topic in up to three words, or is longer than 15 words;
+- a title names a topic in up to three words, or is longer than 15 words. A
+  short sentence such as "Der Umsatz wächst" is no topic;
 - two slides have the same title, or the `takeaway` repeats it;
 - a list has more than six points, or a slide more than 90 words;
 - three slides in a row show nothing but text;
@@ -86,7 +87,8 @@ rather too rare than too frequent. There are good reasons to do otherwise: an
 agenda is called "Agenda". At most 40 pieces are given.
 
 Kheru counts words, works numbers out and looks at kinds of elements. It does
-not understand sentences. For a title it finds words such as "grows" or
+not understand sentences. Whether a short title is one it tells by common
+verbs, and in German also by a word in small letters at its end. For a title it finds words such as "grows" or
 "größte" in English, German, French and Spanish, and stays silent where
 anything is in doubt: at a "not", a "but", a question, or where a percentage
 could come from any two numbers of the chart. So silence does not mean that a

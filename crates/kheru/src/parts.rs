@@ -894,6 +894,14 @@ impl Builder<'_> {
                 });
                 col += colspan;
             }
+            let filled = (0..ncols).filter(|c| taken[r][*c]).count();
+            if filled < ncols && cells.len() < ncols {
+                self.warn(
+                    row_path,
+                    format!("the row fills {filled} of the {ncols} columns of the table"),
+                    Some("add the cells that are missing, \"\" for an empty one, or let a cell reach over several columns with \"colspan\""),
+                );
+            }
             rows.push((
                 0.0,
                 row.into_iter()

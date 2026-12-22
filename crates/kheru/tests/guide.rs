@@ -58,7 +58,8 @@ fn the_schema_of_a_part_is_whole_and_short() {
     for name in guide::NAMES {
         let (code, text, said) = run(&["schema", name]);
         assert_eq!((code, said.as_str()), (Some(0), ""), "{name}");
-        assert!(text.len() < 25_500, "{name}: {}", text.len());
+        let most = if *name == "slide" { 10_000 } else { 17_000 };
+        assert!(text.len() < most, "{name}: {}", text.len());
         let schema: Value = serde_json::from_str(&text).unwrap();
         let about = schema["description"].as_str().unwrap_or_default();
         assert!(!about.is_empty(), "{name} is not described");
@@ -79,6 +80,30 @@ fn the_schema_of_a_part_is_whole_and_short() {
         for rest in text.split("the part `").skip(1) {
             let part = rest.split('`').next().unwrap();
             assert!(guide::schema_of(part).is_some(), "{part}");
+        }
+        // What is left out of one part stands in the other.
+        if *name == "slide" {
+            for part in [
+                "picture",
+                "quote",
+                "numbers",
+                "timeline",
+                "team",
+                "comments",
+                "transition",
+            ] {
+                assert!(text.contains(&format!("the part `{part}`")), "{part}");
+            }
+            for (part, field) in [
+                ("numbers", "\"trend\""),
+                ("team", "\"role\""),
+                ("comments", "\"replies\""),
+                ("transition", "\"duration\""),
+            ] {
+                let there = guide::schema_of(part).unwrap().to_string();
+                assert!(there.contains(field), "{part}: {field}");
+                assert!(!text.contains(field), "{part}: {field}");
+            }
         }
     }
 }

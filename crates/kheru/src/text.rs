@@ -151,6 +151,9 @@ pub enum RunKind {
     Break,
     /// The slide number.
     SlideNumber,
+    /// The date of the day the slides are shown, as the kind of field a
+    /// file has for it. The text of the run is the date it showed last.
+    Date(&'static str),
     /// A formula. The text of the run is what it says in plain characters.
     Math(std::sync::Arc<crate::math::Formula>),
     /// A gap an icon is laid over.
@@ -245,7 +248,9 @@ impl Text {
             p.runs.iter().all(|r| match r.kind {
                 RunKind::Text => r.text.trim().is_empty(),
                 RunKind::Break => true,
-                RunKind::SlideNumber | RunKind::Math(_) | RunKind::Icon(_) => false,
+                RunKind::SlideNumber | RunKind::Date(_) | RunKind::Math(_) | RunKind::Icon(_) => {
+                    false
+                }
             })
         })
     }
@@ -939,6 +944,9 @@ pub fn to_body(
                     RunKind::Break => runs.push(dml::Run::Break),
                     RunKind::SlideNumber => {
                         runs.push(dml::Run::Field("slidenum", rp, r.text.clone()))
+                    }
+                    RunKind::Date(kind) => {
+                        runs.push(dml::Run::Field(kind, rp, r.text.clone()));
                     }
                 }
             }
