@@ -442,7 +442,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 [[package]]
 name = "medu-template"
 version = "0.0.1"
-source = "git+https://github.com/theaisecurityarchitect/medu.git?rev=4d749441afe96e7a088b587c728068a73c15b36c#4d749441afe96e7a088b587c728068a73c15b36c"
+source = "git+https://github.com/theaisecurityarchitect/medu.git?rev=db9d7931606db785ad552ef1c2d9561015e5adab#db9d7931606db785ad552ef1c2d9561015e5adab"
 dependencies = [
  "serde_json",
 ]
@@ -476,7 +476,7 @@ dependencies = [
 [[package]]
 name = "office-lock"
 version = "0.0.1"
-source = "git+https://github.com/theaisecurityarchitect/heseb.git?rev=1863745c6989ef36b6eab692a835ed9eb0a011ab#1863745c6989ef36b6eab692a835ed9eb0a011ab"
+source = "git+https://github.com/theaisecurityarchitect/heseb.git?rev=7fb88bbb6b4f093aefe637c9f37d12acf5dd53f4#7fb88bbb6b4f093aefe637c9f37d12acf5dd53f4"
 dependencies = [
  "aes",
  "cbc",
