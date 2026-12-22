@@ -446,6 +446,26 @@ fn films_of_a_template_lead_nowhere() {
 }
 
 #[test]
+fn a_tiff_of_a_template_with_more_pages_than_are_gone_through_is_told_of() {
+    // Pages one behind the other, each with a note.
+    let pages = |many: u32| {
+        let mut out = b"II*\0\x08\0\0\0".to_vec();
+        for page in 1..=many {
+            out.extend(b"\x01\0\x0F\x01\x02\0\x04\0\0\0who\0");
+            let next = if page < many { out.len() as u32 + 4 } else { 0 };
+            out.extend(next.to_le_bytes());
+        }
+        out
+    };
+    let told = |many: u32| {
+        let [made, _] = with_media("image/tiff", pages(many));
+        let told = made.unwrap().warnings;
+        told.iter().any(|w| w.message.contains("TIFF"))
+    };
+    assert!(!told(3) && told(1001));
+}
+
+#[test]
 fn films_are_cleaned_in_time_and_without_much_stack() {
     let deep: Vec<u8> = (0..100_000u32)
         .flat_map(|i| [(8 * (100_000 - i)).to_be_bytes(), *b"trak"].concat())

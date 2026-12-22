@@ -14,8 +14,9 @@ goes through the threats one by one, with the test for each and what is open.
   WAV) that are handed over or come with a template: where and when they were
   taken, with what, by whom, in which directory they lay, previews, and what
   follows the picture. In a template TIFF, WebP and the photo format of
-  Windows are cleaned as well. Of a film the times and the names of programs
-  are emptied, and only the tracks with pictures, sound and closed captions
+  Windows are cleaned as well; a TIFF with more lists of entries than are
+  gone through is named in a warning. Of a film the times and the names of
+  programs are emptied, and only the tracks with pictures, sound and closed captions
   stay: the way a camera went, the time of day, titles and subtitles go.
   Of files of subtitles the comments, names and style sheets go.
   What is seen does not change; how a photo is to be turned is still said.

@@ -13,6 +13,14 @@ use crate::{clip, image, svg};
 /// kind stays as it is; for an SVG there is [`plain_svg`]. Of one that
 /// breaks off, what can be read stays.
 pub fn plain_picture(data: Vec<u8>) -> Vec<u8> {
+    plain_picture_or_less(data).0
+}
+
+/// As [`plain_picture`], and whether the file was gone through to its end.
+/// A TIFF with more lists of entries than are followed, or with notes that
+/// lie over each other again and again, may keep some of them: then it is
+/// `false`, and whoever passes the picture on has to say so.
+pub fn plain_picture_or_less(data: Vec<u8>) -> (Vec<u8>, bool) {
     let plain = if data.starts_with(&[0xFF, 0xD8]) {
         jpeg(&data)
     } else if data.starts_with(PNG) {
@@ -24,14 +32,15 @@ pub fn plain_picture(data: Vec<u8>) -> Vec<u8> {
     } else if let Some(plain) = tiff(&data) {
         return plain;
     } else {
-        return data;
+        return (data, true);
     };
     // The same file again, if there was nothing to take out.
-    if plain.len() == data.len() {
+    let plain = if plain.len() == data.len() {
         data
     } else {
         plain
-    }
+    };
+    (plain, true)
 }
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
@@ -71,9 +80,52 @@ fn webp(data: &[u8]) -> Vec<u8> {
     out
 }
 
+/// The lists of entries of a TIFF that are still to be gone through, each
+/// with whether all in it are notes.
+#[derive(Default)]
+struct Lists {
+    todo: Vec<(usize, bool)>,
+    /// Those that were found, whether their turn has come or not.
+    seen: std::collections::HashSet<(usize, bool)>,
+    /// How often a list was named.
+    named: usize,
+    /// Whether one was left out.
+    cut: bool,
+}
+
+/// The most lists of entries of a TIFF that are gone through.
+const MAX_LISTS: usize = 1000;
+/// How often a TIFF may name a list, also one that is known already.
+const MAX_LISTS_NAMED: usize = 100 * MAX_LISTS;
+
+impl Lists {
+    /// Notes a list that the file names. It is counted here and not when
+    /// its turn comes, and it waits only once: so no more wait than are
+    /// gone through, however often a file names them. Says whether more
+    /// may be named.
+    fn add(&mut self, list: usize, all: bool) -> bool {
+        if self.named >= MAX_LISTS_NAMED {
+            self.cut = true;
+            return false;
+        }
+        self.named += 1;
+        if self.seen.contains(&(list, all)) {
+            return true;
+        }
+        if self.seen.len() >= MAX_LISTS {
+            self.cut = true;
+            return true;
+        }
+        self.seen.insert((list, all));
+        self.todo.push((list, all));
+        true
+    }
+}
+
 /// A TIFF, or a picture in the format of Windows that is built like one, with
-/// its notes emptied where they stand. Nothing if it is another file.
-fn tiff(data: &[u8]) -> Option<Vec<u8>> {
+/// its notes emptied where they stand, and whether that was all of them.
+/// Nothing if it is another file.
+fn tiff(data: &[u8]) -> Option<(Vec<u8>, bool)> {
     let little = match data.get(..4)? {
         b"II*\0" | b"II\xBC\x01" | b"II\xBC\0" => true,
         b"MM\0*" => false,
@@ -96,16 +148,12 @@ fn tiff(data: &[u8]) -> Option<Vec<u8>> {
             u32::from_be_bytes(four)
         } as usize)
     };
-    // Each list of entries with whether all in it are notes. A file in which
-    // they go round in circles has an end as well, and so has the work of
-    // emptying the same place again and again.
-    let mut todo = vec![(word(data, 4)?, false)];
-    let mut seen = std::collections::HashSet::new();
+    // A file in which the lists go round in circles has an end as well, and
+    // so has the work of emptying the same place again and again.
+    let mut lists = Lists::default();
+    lists.add(word(data, 4)?, false);
     let mut room = data.len().saturating_mul(2);
-    while let Some((list, all)) = todo.pop() {
-        if seen.len() >= 1000 || !seen.insert(list) {
-            continue;
-        }
+    while let Some((list, all)) = lists.todo.pop() {
         let Some(count) = short(data, list) else {
             continue;
         };
@@ -146,13 +194,19 @@ fn tiff(data: &[u8]) -> Option<Vec<u8>> {
                     let from = if one { Some(place) } else { word(data, place) };
                     let from = from.unwrap_or(usize::MAX);
                     for i in 0..many.min(100) {
-                        todo.extend(word(data, from.saturating_add(i * 4)).map(|l| (l, false)));
+                        // Where one address lies outside, the next do too.
+                        let Some(list) = word(data, from.saturating_add(i * 4)) else {
+                            break;
+                        };
+                        if !lists.add(list, false) {
+                            break;
+                        }
                     }
                 }
                 continue;
             }
             if inner && let Some(list) = word(data, place) {
-                todo.push((list, true));
+                lists.add(list, true);
             }
             let each = match kind {
                 3 | 8 => 2,
@@ -174,6 +228,8 @@ fn tiff(data: &[u8]) -> Option<Vec<u8>> {
             if from < to && to - from <= room {
                 room -= to - from;
                 out[from..to].fill(0);
+            } else if from < to {
+                lists.cut = true;
             }
             if let Some(entry) = out.get_mut(place..place + 4)
                 && from == place
@@ -182,10 +238,10 @@ fn tiff(data: &[u8]) -> Option<Vec<u8>> {
             }
         }
         if !all && let Some(next) = word(data, at).filter(|n| *n > 0) {
-            todo.push((next, false));
+            lists.add(next, false);
         }
     }
-    Some(out)
+    Some((out, !lists.cut))
 }
 
 fn jpeg(data: &[u8]) -> Vec<u8> {
@@ -974,6 +1030,72 @@ mod tests {
         assert!(has(&noted, "where") && !has(&plain_picture(noted), "where"));
         let jpeg = [&[0xFF, 0xD8][..], &part(0xE1, b"where"), &[0xFF, 0xC0, 9]].concat();
         assert!(!has(&plain_picture(jpeg), "where"));
+    }
+
+    #[test]
+    fn lists_of_a_tiff_wait_once_however_often_they_are_named() {
+        let mut lists = Lists::default();
+        for i in 0..MAX_LISTS_NAMED {
+            assert!(lists.add(i % 7, false));
+        }
+        assert!(lists.todo.len() == 7 && !lists.cut);
+        // Named once more than a file may.
+        assert!(!lists.add(0, false) && lists.cut);
+        // No more wait than are gone through.
+        let mut lists = Lists::default();
+        for i in 0..MAX_LISTS + 9 {
+            lists.add(i / 2, i % 2 == 0);
+        }
+        assert!(lists.todo.len() == MAX_LISTS && lists.cut);
+    }
+
+    /// A TIFF of pages one behind the other, each with a note.
+    fn pages(many: usize) -> Vec<u8> {
+        let mut out = b"II*\0\x08\0\0\0".to_vec();
+        for page in 1..=many {
+            out.extend(b"\x01\0\x0F\x01\x02\0\x04\0\0\0who\0");
+            let next = if page < many { out.len() as u32 + 4 } else { 0 };
+            out.extend(next.to_le_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn a_tiff_with_more_than_is_gone_through_is_told_of() {
+        let (plain, whole) = plain_picture_or_less(pages(MAX_LISTS));
+        assert!(whole && !has(&plain, "who") && has(&pages(1), "who"));
+        // One page more: its note stays, and that is said.
+        let (plain, whole) = plain_picture_or_less(pages(MAX_LISTS + 1));
+        assert!(!whole && has(&plain, "who"));
+        // Entries that name the same further picture a hundred times each.
+        let naming = |entries: u16| {
+            let mut out = b"II*\0\x08\0\0\0".to_vec();
+            out.extend(entries.to_le_bytes());
+            let table = 14 + 12 * u32::from(entries);
+            for _ in 0..entries {
+                out.extend(b"\x4A\x01\x04\0\x64\0\0\0");
+                out.extend(table.to_le_bytes());
+            }
+            out.extend([0; 4]);
+            // The further picture lies behind the table and is empty.
+            out.extend((table + 400).to_le_bytes().repeat(100));
+            out.extend([0; 6]);
+            plain_picture_or_less(out).1
+        };
+        let most = (MAX_LISTS_NAMED / 100) as u16;
+        assert!(naming(most - 1) && !naming(most + 1));
+        // Notes that lie over each other are emptied a few times, not more.
+        let over = |entries: u16| {
+            let mut out = b"II*\0\x08\0\0\0".to_vec();
+            out.extend(entries.to_le_bytes());
+            for _ in 0..entries {
+                out.extend(b"\x0F\x01\x01\0\0\x01\0\0\x08\0\0\0");
+            }
+            out.extend([0; 4]);
+            out.resize(300, 7);
+            plain_picture_or_less(out).1
+        };
+        assert!(over(2) && !over(4));
     }
 
     #[test]

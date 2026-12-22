@@ -5,7 +5,7 @@
 //! let through, only with addresses that point into the picture itself. The
 //! rules are those of Hieratic, so both take the same pictures.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::error::{Error, Limits, Result};
 use crate::image;
@@ -341,7 +341,10 @@ fn look(data: &[u8], max_side: u32, limits: &Limits) -> std::result::Result<(f64
 
     // Walk every element without recursion. What each one stands for when
     // it is drawn is counted afterwards.
-    let mut picture = Picture::default();
+    let mut picture = Picture {
+        room: data.len(),
+        ..Picture::default()
+    };
     let mut stack = vec![(&root, usize::MAX)];
     while let Some((e, around)) = stack.pop() {
         let name = e.local();
@@ -502,7 +505,7 @@ fn attribute_is_safe(
 }
 
 /// How often a part that is referred to is drawn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Times {
     /// Once: what is used, a mask, a filter.
     Once,
@@ -528,24 +531,32 @@ struct Picture {
     /// do not agree which of them counts.
     ids: Vec<(usize, usize)>,
     /// What rules of style sheets refer to, by ".class", "#id", tag or "*".
-    rules: HashMap<String, Vec<(usize, Times)>>,
+    rules: HashMap<String, BTreeSet<(usize, Times)>>,
     /// What rules can be about, for each element: classes, id and tag.
     keys: Vec<(usize, String)>,
+    /// How many bytes of names may still be read. No honest picture has
+    /// more in its names than in all of it; names that are not closed lie
+    /// one inside the other, and would come to far more.
+    room: usize,
+    /// How many references the rules of all style sheets have noted, each
+    /// for every key its rule is about.
+    ruled: usize,
 }
 
 /// More references than this are not followed.
 const MAX_REFS: usize = 2_000_000;
 
 impl Picture {
-    fn name(&mut self, name: &str) -> usize {
+    fn name(&mut self, name: &str) -> std::result::Result<usize, String> {
+        self.room = self.room.checked_sub(name.len()).ok_or(TOO_MANY)?;
         let next = self.names.len();
-        match self.names.get(name) {
+        Ok(match self.names.get(name) {
             Some(n) => *n,
             None => {
                 self.names.insert(name.to_owned(), next);
                 next
             }
-        }
+        })
     }
 
     /// The parts a value refers to with `url(#…)`. `property` is the name
@@ -556,33 +567,23 @@ impl Picture {
         property: Option<&str>,
     ) -> std::result::Result<Vec<(usize, Times)>, String> {
         let mut out: Vec<(usize, Times)> = Vec::new();
+        let mut known = HashSet::new();
         let lower = value.to_ascii_lowercase();
-        let mut from = 0;
-        while let Some(at) = lower[from..].find("url") {
-            let start = from + at + 3;
-            from = start;
-            let Some(inner) = value[start..].trim_start().strip_prefix('(') else {
-                continue;
-            };
-            let inner = inner
-                .trim_start()
-                .trim_start_matches(['\'', '"'])
-                .trim_start();
-            let Some(name) = inner.strip_prefix('#') else {
-                continue;
-            };
-            let end = name.find(['\'', '"', ')']).unwrap_or(name.len());
-            let name = name[..end].trim();
+        // An attribute is one property. A list is read property by
+        // property, so that the name of each is looked for once, however
+        // many references follow it.
+        let parts = if property.is_some() { 1 } else { usize::MAX };
+        let mut next = 0;
+        for part in lower.splitn(parts, [';', '{']) {
+            let begin = next;
+            next += part.len() + 1;
+            // The name ends at the colon, and before the first reference
+            // where the colon is missing.
             let of = property.map_or_else(
                 || {
-                    let before = &lower[..start - 3];
-                    let before = &before[before.rfind([';', '{']).map_or(0, |i| i + 1)..];
-                    before
-                        .split(':')
-                        .next()
-                        .unwrap_or_default()
-                        .trim()
-                        .to_owned()
+                    let name = part.split(':').next().unwrap_or_default();
+                    let name = name.split("url").next().unwrap_or_default();
+                    name.trim().to_owned()
                 },
                 str::to_ascii_lowercase,
             );
@@ -591,12 +592,29 @@ impl Picture {
                 p if p.starts_with("marker") => Times::Corners,
                 _ => Times::Once,
             };
-            let pair = (self.name(plain_name(name)?), times);
-            if !out.contains(&pair) {
-                out.push(pair);
-            }
-            if out.len() > 10_000 {
-                return Err(TOO_MANY.into());
+            let mut from = 0;
+            while let Some(at) = part[from..].find("url") {
+                let start = from + at + 3;
+                from = start;
+                let Some(inner) = value[begin + start..].trim_start().strip_prefix('(') else {
+                    continue;
+                };
+                let inner = inner
+                    .trim_start()
+                    .trim_start_matches(['\'', '"'])
+                    .trim_start();
+                let Some(name) = inner.strip_prefix('#') else {
+                    continue;
+                };
+                let end = name.find(['\'', '"', ')']).unwrap_or(name.len());
+                let name = name[..end].trim();
+                let pair = (self.name(plain_name(name)?)?, times);
+                if known.insert(pair) {
+                    out.push(pair);
+                }
+                if out.len() > 10_000 {
+                    return Err(TOO_MANY.into());
+                }
             }
         }
         Ok(out)
@@ -620,7 +638,7 @@ impl Picture {
             let local = a.name.rsplit_once(':').map_or(a.name.as_str(), |(_, l)| l);
             match (a.ns.as_deref(), local) {
                 (None | Some(XML_NS), "id") => {
-                    let n = self.name(a.value.trim());
+                    let n = self.name(a.value.trim())?;
                     self.ids.push((n, own));
                     self.keys.push((own, format!("#{}", a.value.trim())));
                 }
@@ -631,7 +649,7 @@ impl Picture {
                     }
                     href = Some(to);
                     if let Some(name) = to.strip_prefix('#') {
-                        let n = self.name(plain_name(name)?);
+                        let n = self.name(plain_name(name)?)?;
                         self.refs.push((own, n, Times::Once));
                     }
                 }
@@ -676,6 +694,8 @@ impl Picture {
             if refs.is_empty() {
                 continue;
             }
+            // Each key once, however often the rule names it.
+            let mut keys = BTreeSet::new();
             for selector in selectors.split(',') {
                 // What the rule is about is the last part of its selector.
                 let last = selector
@@ -683,22 +703,28 @@ impl Picture {
                     .rsplit([' ', '\t', '\n', '\r', '>', '+', '~'])
                     .next()
                     .unwrap_or_default();
-                let key = if last.contains(['[', ']', ':', '(', ')', '|']) || last.is_empty() {
-                    "*"
-                } else if let Some(at) = last.find(['.', '#']) {
-                    let end = last[at + 1..]
-                        .find(['.', '#'])
-                        .map_or(last.len(), |i| at + 1 + i);
-                    &last[at..end]
-                } else {
-                    last
-                };
-                let known = self.rules.entry(key.to_owned()).or_default();
-                for r in &refs {
-                    if !known.contains(r) {
-                        known.push(*r);
-                    }
+                keys.insert(
+                    if last.contains(['[', ']', ':', '(', ')', '|']) || last.is_empty() {
+                        "*"
+                    } else if let Some(at) = last.find(['.', '#']) {
+                        let end = last[at + 1..]
+                            .find(['.', '#'])
+                            .map_or(last.len(), |i| at + 1 + i);
+                        &last[at..end]
+                    } else {
+                        last
+                    },
+                );
+            }
+            for key in keys {
+                // Many keys with many references each are more than is
+                // noted, also when no key alone has too many.
+                self.ruled += refs.len();
+                if self.ruled > MAX_REFS {
+                    return Err(TOO_MANY.into());
                 }
+                let known = self.rules.entry(key.to_owned()).or_default();
+                known.extend(&refs);
                 if known.len() > 10_000 {
                     return Err(TOO_MANY.into());
                 }
@@ -1142,6 +1168,67 @@ mod tests {
                 "{start}"
             );
         }
+    }
+
+    const BARE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1">"#;
+
+    #[test]
+    fn a_rule_is_noted_once_for_each_of_its_keys() {
+        // A rule that names one key over and over is about that key once:
+        // counted for every time, it would be more than is noted.
+        let refs: String = (0..2_000).map(|i| format!("x:url(#p{i});")).collect();
+        let sheet = format!("{}a{{{refs}}}", "a,".repeat(2_000));
+        let mut picture = Picture {
+            room: sheet.len(),
+            ..Picture::default()
+        };
+        picture.sheet(&sheet).unwrap();
+        assert_eq!((picture.ruled, picture.rules["a"].len()), (2_000, 2_000));
+        const { assert!(2_000 * 2_000 > MAX_REFS) };
+    }
+
+    #[test]
+    fn rules_with_many_keys_and_references_have_an_end() {
+        // No key alone has many references; all together have.
+        let sheet = |keys: usize| {
+            let keys: String = (1..keys).map(|k| format!("k{k},")).collect();
+            let refs: String = (0..100).map(|i| format!("x:url(#p{i});")).collect();
+            format!("{BARE}<style>{keys}a{{{refs}}}</style></svg>")
+        };
+        assert!(probe(sheet(MAX_REFS / 100).as_bytes()).is_ok());
+        let told = probe(sheet(MAX_REFS / 100 + 1).as_bytes()).unwrap_err();
+        assert_eq!(told, TOO_MANY);
+    }
+
+    #[test]
+    fn names_that_are_not_closed_have_an_end() {
+        // Each runs to the end of the value, one inside the other.
+        let open = format!(r#"{BARE}<g filter="{}"/></svg>"#, "url(#".repeat(300));
+        assert_eq!(probe(open.as_bytes()).unwrap_err(), TOO_MANY);
+        // Closed, they are no more than is written.
+        let closed = format!(r#"{BARE}<g filter="{}"/></svg>"#, "url(#a)".repeat(300));
+        assert!(probe(closed.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn a_property_is_named_once_for_all_its_references() {
+        let mut picture = Picture {
+            room: 1_000,
+            ..Picture::default()
+        };
+        let list = "fill:url(#a) url(#b); x:url(#a);MARKER-end : url('#c');stroke url(#d)";
+        let found = picture.refs_in(list, None).unwrap();
+        let expected = [
+            (0, Times::Below),
+            (1, Times::Below),
+            (0, Times::Once),
+            (2, Times::Corners),
+            (3, Times::Below),
+        ];
+        assert_eq!(found, expected);
+        // An attribute is one property, whatever stands in it.
+        let found = picture.refs_in("url(#a); x:url(#b)", Some("Stroke"));
+        assert_eq!(found.unwrap(), [(0, Times::Below), (1, Times::Below)]);
     }
 
     fn base64_of(data: &[u8]) -> String {

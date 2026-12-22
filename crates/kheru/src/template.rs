@@ -891,7 +891,10 @@ fn without_notes(
     } else {
         None
     };
-    (notes::plain_picture(data), left)
+    // One with more notes than are gone through may keep some of them.
+    let (data, whole) = notes::plain_picture_or_less(data);
+    let left = left.or((!whole).then_some("a TIFF with more parts than are gone through"));
+    (data, left)
 }
 
 /// Takes out the SVG of pictures that use one of `bad`; the bitmap that
