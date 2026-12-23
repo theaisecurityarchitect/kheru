@@ -1614,6 +1614,22 @@ impl Builder<'_> {
         }
         let mut style = self.chart_style(ink);
         style.text.lang.clone_from(&self.lang);
+        if round {
+            let most = plots.iter().flat_map(|p| &p.series).map(|s| s.values.len());
+            style.palette = self.design.slices(most.max().unwrap_or(1));
+            // Slices that are picked out look alike: beside the greys of the
+            // others, the palest shade would not be seen as one of them.
+            let wanted: std::collections::BTreeSet<&str> =
+                e.highlight.0.iter().map(|h| h.trim()).collect();
+            let picked = categories
+                .iter()
+                .filter(|c| wanted.contains(c.trim()))
+                .count();
+            if picked > 0 && picked < categories.len() {
+                let own = self.design.picked();
+                style.palette = vec![own; style.palette.len()];
+            }
+        }
         if !e.colors.is_empty() {
             style.palette = e.colors.iter().map(|p| p.0).collect();
         }

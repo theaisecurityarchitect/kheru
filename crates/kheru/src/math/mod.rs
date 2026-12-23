@@ -284,6 +284,25 @@ impl Formula {
         Self::new(self.body, true)
     }
 
+    /// What each of its lines says in plain characters.
+    pub fn lines(&self) -> Vec<String> {
+        let mut body = &self.body;
+        loop {
+            match body {
+                Math::Row(parts) if parts.len() == 1 => body = &parts[0],
+                Math::Group(b) => body = b,
+                Math::Table(t) if t.lines && t.open.is_none() && t.close.is_none() => {
+                    let row = |cells: &Vec<Math>| {
+                        let cells: Vec<String> = cells.iter().map(words).collect();
+                        cells.join(" ").trim().to_owned()
+                    };
+                    return t.rows.iter().map(row).filter(|l| !l.is_empty()).collect();
+                }
+                _ => return vec![self.words.clone()],
+            }
+        }
+    }
+
     /// How many parts it has.
     pub fn parts(&self) -> usize {
         let mut count = 0;

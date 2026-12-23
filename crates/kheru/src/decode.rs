@@ -89,6 +89,177 @@ pub struct Cx {
     pub icons: Vec<String>,
     /// The formulas references may lead to.
     pub labels: crate::refs::Labels,
+    /// What was read although it is spelled in another way, to be told. The
+    /// same slip is told once.
+    pub notes: Vec<Problem>,
+    /// Properties under another name: where the object is, the name given
+    /// and the name meant.
+    pub renamed: Vec<(String, String, &'static str)>,
+    /// How much the places in `renamed` take up.
+    renamed_bytes: usize,
+}
+
+/// Other names for properties that are met often: the name, what it means and
+/// the types it is read on. A name is only listed for a type where it can
+/// mean nothing else.
+const USUAL_NAMES: &[(&str, &str, &[&str])] = &[
+    ("type", "kind", &["ChartEl", "SeriesSpec", "GradientSpec"]),
+    ("chart_type", "kind", &["ChartEl", "SeriesSpec"]),
+    ("chart_kind", "kind", &["ChartEl", "SeriesSpec"]),
+    ("heading", "title", &["Slide", "Card", "TimelineItem"]),
+    ("headline", "title", &["Slide", "Card", "TimelineItem"]),
+    ("sub_title", "subtitle", &["Slide", "Change"]),
+    ("subheading", "subtitle", &["Slide"]),
+    ("bullet_points", "bullets", &["Slide"]),
+    ("points", "bullets", &["Slide"]),
+    ("speaker_notes", "notes", &["Slide", "Change"]),
+    ("label", "name", &["SeriesSpec", "SeriesData", "TreeNode"]),
+    ("data", "values", &["SeriesSpec", "SeriesData"]),
+    ("data", "rows", &["TableEl", "TableData"]),
+    ("headers", "header", &["TableEl", "TableData"]),
+    ("category", "categories", &["ChartEl", "ChartData"]),
+    ("alt_text", "alt", PICTURES),
+    ("description", "alt", PICTURES),
+    ("url", "src", PICTURES),
+    ("file", "src", PICTURES),
+    ("path", "src", PICTURES),
+    ("url", "to", &["Link"]),
+    ("href", "to", &["Link"]),
+    ("description", "text", &["Card", "TimelineItem"]),
+    (
+        "content",
+        "text",
+        &["Card", "TimelineItem", "Par", "Heading"],
+    ),
+    ("body", "text", &["Card", "TimelineItem"]),
+    ("text", "content", &["ShapeEl", "TextBox"]),
+    ("colour", "color", COLOURED),
+    (
+        "colours",
+        "colors",
+        &["ChartEl", "SeriesSpec", "ThemeParts"],
+    ),
+    ("text_color", "color", TEXTS),
+    ("font_color", "color", TEXTS),
+    ("font_size", "size", TEXTS),
+    ("font_family", "font", TEXTS),
+    ("font_name", "font", TEXTS),
+    ("alignment", "align", TEXTS),
+    ("text_align", "align", TEXTS),
+    ("background_color", "background", &["Slide"]),
+];
+const PICTURES: &[&str] = &["Picture", "PictureParts"];
+const TEXTS: &[&str] = &[
+    "TextBox", "ShapeEl", "Par", "Heading", "List", "Enum", "Styled", "Cell", "TableEl",
+];
+const COLOURED: &[&str] = &[
+    "TextBox",
+    "ShapeEl",
+    "Par",
+    "Heading",
+    "List",
+    "Enum",
+    "Styled",
+    "Cell",
+    "TableEl",
+    "SeriesSpec",
+    "TreeNode",
+    "Card",
+    "IconEl",
+];
+
+/// Types and properties that other code looks up by name in the JSON itself,
+/// so that they have to be there under that name.
+const EXACT_TYPES: &[&str] = &["Document", "EquationEl", "MathEl", "RefEl"];
+const EXACT_NAMES: &[&str] = &["label", "numbering", "equation", "tex", "icons", "data"];
+
+/// The most properties under another name that are read in one document, and
+/// how much the places of all may take up.
+const MAX_RENAMED: usize = 2000;
+const MAX_RENAMED_BYTES: usize = 1 << 20;
+
+/// Other words for those a property takes, where a list has the second.
+const USUAL_WORDS: &[(&str, &str)] = &[
+    ("donut", "doughnut"),
+    ("ring", "doughnut"),
+    ("vertical_bar", "column"),
+    ("horizontal_bar", "bar"),
+    ("spider", "radar"),
+    ("centre", "center"),
+    ("centered", "center"),
+];
+
+/// "chartType" as "chart_type".
+fn snake(name: &str) -> String {
+    let mut out = String::with_capacity(name.len() + 4);
+    let mut small = false;
+    for c in name.chars() {
+        if c.is_ascii_uppercase() && small {
+            out.push('_');
+        }
+        small = c.is_ascii_lowercase() || c.is_ascii_digit();
+        out.push(if c == '-' {
+            '_'
+        } else {
+            c.to_ascii_lowercase()
+        });
+    }
+    out
+}
+
+/// The property of a type that is meant by a name it does not have.
+fn meant(given: &str, on: &str, keys: &[&'static str]) -> Option<&'static str> {
+    if given.len() > 40 || EXACT_TYPES.contains(&on) {
+        return None;
+    }
+    let name = snake(given);
+    let same = keys.iter().copied().find(|k| *k == name);
+    same.or_else(|| {
+        let usual = USUAL_NAMES
+            .iter()
+            .find(|(n, _, types)| *n == name && types.contains(&on))?;
+        keys.iter().copied().find(|k| *k == usual.1)
+    })
+    .filter(|k| !EXACT_NAMES.contains(k))
+}
+
+/// How often each property is there, under whatever name.
+fn times_there(
+    map: &Map<String, Value>,
+    skip: &[&str],
+    on: &str,
+    keys: &[&'static str],
+) -> BTreeMap<&'static str, usize> {
+    let mut out = BTreeMap::new();
+    for (given, v) in map {
+        if !v.is_null()
+            && !skip.contains(&given.as_str())
+            && let Some(name) = meant(given, on, keys)
+        {
+            *out.entry(name).or_default() += 1;
+        }
+    }
+    out
+}
+
+/// The word of a list that is meant by one that is not in it.
+pub(crate) fn meant_word(given: &str, words: &[&'static str]) -> Option<&'static str> {
+    let bare = |s: &str| s.replace('_', "");
+    // Only among kinds of charts does the end of "pie chart" say nothing.
+    let name = given
+        .strip_suffix("_chart")
+        .or_else(|| given.strip_suffix("_plot"))
+        .filter(|_| words.contains(&"pie"))
+        .unwrap_or(given);
+    let name = USUAL_WORDS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map_or(name, |(_, w)| *w);
+    words
+        .iter()
+        .find(|w| **w == name)
+        .or_else(|| words.iter().find(|w| bare(w) == bare(given)))
+        .copied()
 }
 
 impl Cx {
@@ -124,6 +295,28 @@ impl Cx {
             message: message.into(),
             hint,
         });
+    }
+
+    /// Notes that `given` was read as `meant`.
+    pub fn read_as(&mut self, given: &str, meant: &str) {
+        let message = format!("\"{given}\" is read as \"{meant}\"");
+        if self.notes.len() < MAX_PROBLEMS && self.notes.iter().all(|n| n.message != message) {
+            self.notes
+                .push(Problem::new(self.pointer(), message).hint(format!("write \"{meant}\"")));
+        }
+    }
+
+    /// Notes that the object at hand has a property under another name.
+    /// Returns whether there is room for that.
+    fn rename(&mut self, given: &str, name: &'static str) -> bool {
+        // Not even made if it could be long and there were many.
+        if self.renamed.len() >= MAX_RENAMED || self.renamed_bytes > MAX_RENAMED_BYTES {
+            return false;
+        }
+        let at = self.pointer();
+        self.renamed_bytes += at.len();
+        self.renamed.push((at, given.to_owned(), name));
+        true
     }
 
     /// Whether as many problems were found as are shown. What follows in a
@@ -503,7 +696,15 @@ pub trait Object: Default {
 /// Reads an object from a JSON map. Keys in `skip` belong to the caller.
 pub fn decode_map<T: Object>(map: &Map<String, Value>, cx: &mut Cx, skip: &[&str]) -> T {
     let mut out = T::default();
+    let mut keys = Vec::new();
+    T::keys(&mut keys);
+    // Properties that are there under another name.
+    let mut other_names: Vec<&'static str> = Vec::new();
+    let mut there: Option<BTreeMap<&'static str, usize>> = None;
     for (given, v) in map {
+        if cx.is_full() {
+            break;
+        }
         if skip.contains(&given.as_str()) {
             continue;
         }
@@ -523,16 +724,37 @@ pub fn decode_map<T: Object>(map: &Map<String, Value>, cx: &mut Cx, skip: &[&str
         } else {
             given.clone()
         };
-        let known = if v.is_null() {
-            let mut keys = Vec::new();
-            T::keys(&mut keys);
+        let mut known = if v.is_null() {
             keys.contains(&k.as_str())
         } else {
             cx.key(given, |cx| out.set(k, v, cx))
         };
+        if !known
+            && let Some(name) = meant(given, T::NAME, &keys)
+            && (v.is_null()
+                || there
+                    .get_or_insert_with(|| times_there(map, skip, T::NAME, &keys))
+                    .get(name)
+                    == Some(&1))
+        {
+            known = v.is_null();
+            if !known {
+                known = cx.key(given, |cx| {
+                    cx.read_as(given, name);
+                    out.set(name, v, cx)
+                });
+                other_names.push(name);
+                if !cx.rename(given, name) {
+                    cx.key(given, |cx| {
+                        cx.error(
+                            "too many properties are under another name",
+                            Some(format!("write \"{name}\"")),
+                        );
+                    });
+                }
+            }
+        }
         if !known {
-            let mut keys = Vec::new();
-            T::keys(&mut keys);
             cx.key(given, |cx| {
                 cx.error(
                     format!("\"{given}\" is not a property of {}", article(T::NAME)),
@@ -546,6 +768,9 @@ pub fn decode_map<T: Object>(map: &Map<String, Value>, cx: &mut Cx, skip: &[&str
     }
     for r in T::REQUIRED {
         let dashed = r.replace('_', "-");
+        if other_names.contains(r) {
+            continue;
+        }
         if map
             .get(*r)
             .or_else(|| map.get(&dashed))
@@ -756,7 +981,12 @@ macro_rules! words {
                     return None;
                 };
                 let norm = s.trim().to_lowercase().replace(['-', ' '], "_");
-                match Self::parse(&norm) {
+                let other = || {
+                    let word = $crate::decode::meant_word(&norm, Self::WORDS)?;
+                    cx.read_as(s, word);
+                    Self::parse(word)
+                };
+                match Self::parse(&norm).or_else(other) {
                     Some(x) => Some(x),
                     None => {
                         cx.error(
@@ -821,6 +1051,43 @@ mod tests {
         );
         assert_eq!(t.way.as_str(), "left_to_right");
         assert_eq!(t.inner[0].count, 9);
+    }
+
+    #[test]
+    fn usual_spellings_are_read_and_told() {
+        let read = |v: Value| {
+            let mut cx = Cx::new(4);
+            let t = Thing::decode(&v, &mut cx);
+            let notes: Vec<String> = cx.notes.iter().map(Problem::to_string).collect();
+            let renamed = cx.renamed.clone();
+            (t.unwrap(), notes, renamed, cx.finish())
+        };
+        let (t, notes, renamed, problems) = read(
+            json!({"Name": "a", "name": null, "inner": [{"name": "b", "way": "leftToRight"}]}),
+        );
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(t.name, "a");
+        assert_eq!(t.inner[0].way, Way::LeftToRight);
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert!(notes.contains(&"/Name: \"Name\" is read as \"name\" (write \"name\")".into()));
+        assert_eq!(renamed, [(String::new(), "Name".into(), "name")]);
+        // Not if there is any doubt.
+        for v in [
+            json!({"Name": "a", "name": "b"}),
+            json!({"Name": "a", "NAME": "b"}),
+            json!({"label": "a"}),
+            json!({"name": "a", "cuont": 3}),
+        ] {
+            let (_, notes, _, problems) = read(v);
+            assert!(notes.is_empty() && !problems.is_empty(), "{notes:?}");
+        }
+        assert_eq!(
+            meant_word("donut_chart", &["pie", "doughnut"]),
+            Some("doughnut")
+        );
+        assert_eq!(meant_word("boxplot", &["box_plot"]), Some("box_plot"));
+        assert_eq!(meant_word("donut", &["pie"]), None);
+        assert_eq!(meant_word("title_chart", &["title", "chart"]), None);
     }
 
     #[test]

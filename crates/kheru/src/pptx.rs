@@ -834,7 +834,8 @@ impl Writer<'_> {
         done?;
         w.end();
         w.start("mc:Fallback");
-        self.one_shape(w, shape, id, part)?;
+        let plain = crate::equation::in_plain_signs(shape, &self.design.fonts());
+        self.one_shape(w, &plain, id, part)?;
         w.end();
         w.end();
         Ok(())
@@ -2680,6 +2681,85 @@ fn forget_old_content(
     Ok(())
 }
 
+/// The part with the title and other properties of a file.
+fn core_part(pkg: &Package) -> Option<String> {
+    pkg.targets_by_type(ROOT, ns::rel::CORE_PROPERTIES)
+        .into_iter()
+        .find(|n| pkg.get(n).is_some_and(|p| p.content_type == ns::ct::CORE))
+}
+
+/// The properties of a file that `info` can change: the word for each, its
+/// element and what it says.
+pub(crate) fn told_properties(
+    pkg: &Package,
+    limits: &kheru_ooxml::Limits,
+) -> Vec<(&'static str, String)> {
+    let Some(root) = core_part(pkg).and_then(|n| pkg.xml(&n, limits).ok()) else {
+        return Vec::new();
+    };
+    PROPERTIES
+        .iter()
+        .filter_map(|(word, space, name)| {
+            let said = root.child(space, name)?.text();
+            (!said.trim().is_empty()).then_some((*word, said))
+        })
+        .collect()
+}
+
+/// The properties `info` can change, with the namespaces and names of their
+/// elements.
+const PROPERTIES: [(&str, &str, &str); 3] = [
+    ("title", ns::DC, "title"),
+    ("subject", ns::DC, "subject"),
+    ("keywords", ns::CP, "keywords"),
+];
+
+/// Writes a new title, subject or keywords into the properties of a changed
+/// file. The others stay.
+fn change_properties(
+    info: &crate::model::Info,
+    pkg: &mut Package,
+    limits: &kheru_ooxml::Limits,
+) -> Result<(), Error> {
+    let keywords = (!info.keywords.0.is_empty()).then(|| info.keywords.0.join(", "));
+    let new = [&info.title, &info.subject, &keywords];
+    if new.iter().all(|v| v.is_none()) {
+        return Ok(());
+    }
+    let (name, mut root) = match core_part(pkg) {
+        Some(name) => {
+            let root = pkg.xml(&name, limits)?;
+            (name, root)
+        }
+        None => {
+            let empty = CoreProps::default().to_xml();
+            let name = pkg.free_name("/docProps/core", ".xml");
+            pkg.rels_mut(ROOT)
+                .retain(|r| r.rel_type != ns::rel::CORE_PROPERTIES);
+            pkg.put_xml(&name, ns::ct::CORE, empty.clone())?;
+            pkg.relate(ROOT, ns::rel::CORE_PROPERTIES, &name);
+            (name, kheru_ooxml::xml::parse(empty.as_bytes(), limits)?)
+        }
+    };
+    for ((_, space, local), value) in PROPERTIES.iter().zip(new) {
+        let Some(value) = value else { continue };
+        root.children
+            .retain(|n| !matches!(n, Node::Element(e) if e.is(space, local)));
+        if value.trim().is_empty() {
+            continue;
+        }
+        let prefix = prefix_of(&root, space);
+        let tag = format!("{}:{local}", prefix.as_deref().unwrap_or("k"));
+        let mut e = Element::new(&tag, space);
+        if prefix.is_none() {
+            e.set_attr("xmlns:k", *space);
+        }
+        e.children.push(Node::Text(value.clone()));
+        root.children.push(Node::Element(e));
+    }
+    pkg.put_xml(&name, ns::ct::CORE, root.to_document())
+}
+
 /// Takes out of the properties of a changed file what was counted and
 /// listed for its old slides: their titles and how many there were.
 fn forget_old_titles(pkg: &mut Package, limits: &kheru_ooxml::Limits) -> Result<(), Error> {
@@ -2787,6 +2867,7 @@ fn write_into(
         .retain(|r| r.rel_type != ns::rel::THUMBNAIL);
     if editing {
         forget_old_titles(&mut pkg, limits)?;
+        change_properties(scene.info, &mut pkg, limits)?;
     } else {
         forget_old_content(&mut pkg, pres_name, limits)?;
     }

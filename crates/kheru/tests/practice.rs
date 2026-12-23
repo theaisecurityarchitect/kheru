@@ -427,3 +427,342 @@ fn a_diagram_uses_the_room_there_is() {
     assert!(slide.contains("Wait"));
     assert!(letters(slide) >= 23.0, "{}", letters(slide));
 }
+
+/// What programs show that do not know formulas.
+fn older_form(pkg: &Package) -> String {
+    let slide = &slides(pkg)[0];
+    let (_, old) = slide.split_once("<mc:Fallback>").unwrap();
+    old.split_once("</mc:Fallback>").unwrap().0.to_owned()
+}
+
+#[test]
+fn a_formula_stands_in_short_signs_where_formulas_are_not_known() {
+    let spoken = "The standard error is the standard deviation divided by the square root of the number of samples";
+    let (_, pkg) = made(
+        &json!({"kheru": 1, "slides": [{"title": "Error", "content": [
+            {"type": "equation", "tex": "SE = \\frac{s}{\\sqrt{n}}", "alt": spoken},
+            "One point", "Another point"
+        ]}]}),
+    );
+    let old = older_form(&pkg);
+    assert!(old.contains("<a:t>SE = s/√n</a:t>"), "{old}");
+    // The words are still there for those who cannot see it.
+    assert!(old.contains(&format!(r#"descr="{spoken}""#)));
+    assert!(!old.contains(&format!("<a:t>{spoken}")));
+
+    // Small digits, and in a line of text too.
+    let (_, pkg) = made(&json!({"kheru": 1, "slides": [{"title": "T", "content": [
+        ["It holds ", {"type": "math", "tex": "x_1^2 + y^{n-1} = z_{ij}", "alt": "some words"}, "."]
+    ]}]}));
+    let old = older_form(&pkg);
+    assert!(old.contains("x₁² + yⁿ⁻¹ = z_(ij)"), "{old}");
+
+    // Numbers of several digits stay one number.
+    let (_, pkg) =
+        made(&json!({"slides": [{"title": "T", "equation": "2^{10} x_{12} 3 + \\log_{10} y"}]}));
+    let old = older_form(&pkg);
+    assert!(old.contains("2¹⁰ x₁₂ 3 + log₁₀ y"), "{old}");
+
+    // Lines stay lines, and what stands below a large sign stays with it.
+    let (_, pkg) = made(&json!({"slides": [{"title": "T",
+        "equation": "a &= b^2 \\\\ c &= \\sum_{i=1}^{n} e^{-x^2}"}]}));
+    let old = older_form(&pkg);
+    assert!(
+        old.contains("<a:t>a = b²</a:t>") && old.contains("<a:br"),
+        "{old}"
+    );
+    assert!(old.contains("∑_(i = 1)^n e^(−x²)"), "{old}");
+
+    // A long one gets smaller until it fits, and a short one does not.
+    let size = |tex: &str| -> u32 {
+        let (_, pkg) = made(&json!({"kheru": 1, "slides": [{"title": "T", "elements": [
+            {"type": "equation", "tex": tex, "x": 60, "y": 200, "width": 400, "height": 60, "size": 28}
+        ]}]}));
+        let old = older_form(&pkg);
+        let (_, rest) = old.split_once(r#" sz=""#).unwrap();
+        rest.split_once('"').unwrap().0.parse().unwrap()
+    };
+    assert_eq!(size("a = b"), 2800);
+    let long = size(
+        r"\frac{\frac{a+b+c+d}{e+f+g+h}}{\frac{i+j+k+l}{m+n+o+p}} = \frac{\frac{a+b+c+d}{e+f+g+h}}{\frac{i+j+k+l}{m+n+o+p}}",
+    );
+    assert!((1000..2800).contains(&long), "{long}");
+}
+
+/// The properties of a file as XML.
+fn core(pkg: &Package) -> String {
+    text(pkg, "/docProps/core.xml")
+}
+
+#[test]
+fn the_title_in_the_properties_can_be_changed() {
+    let deck = json!({"kheru": 1, "info": {"title": "Report 2025", "author": "Ada", "subject": "Sales 2025"},
+        "slides": [{"title": "Report 2025"}, {"title": "Two"}]});
+    let (out, _) = made(&deck);
+    let edit = |info: Value, changes: Value| {
+        let mut assets = Assets::new();
+        assets.insert("a.pptx".into(), out.pptx.clone());
+        let doc = json!({"kheru": 1, "edit": "a.pptx", "info": info, "changes": changes});
+        made_with(&doc, &assets)
+    };
+    // It is told what still holds the old text, and how to change it.
+    let year = json!([{"replace": {"2025": "2026"}}]);
+    let (told, pkg) = edit(json!({}), year.clone());
+    assert!(core(&pkg).contains("<dc:title>Report 2025</dc:title>"));
+    let said: Vec<String> = told.warnings.iter().map(ToString::to_string).collect();
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(
+        said[0].contains("the title in the properties of the file still says \"Report 2025\"")
+            && said[0].contains(r#"{"info":{"title":"Report 2026"}}"#),
+        "{said:?}"
+    );
+    // The advice works, and the rest stays.
+    let (told, pkg) = edit(
+        json!({"title": "Report 2026", "subject": "Sales 2026"}),
+        year,
+    );
+    assert_eq!(told.warnings, Vec::new());
+    let xml = core(&pkg);
+    assert!(
+        xml.contains("<dc:title>Report 2026</dc:title>")
+            && xml.contains("<dc:subject>Sales 2026</dc:subject>")
+            && xml.contains("<dc:creator>Ada</dc:creator>")
+            && !xml.contains("2025"),
+        "{xml}"
+    );
+    // Letters within a word are no reason to say so.
+    let (told, _) = edit(json!({}), json!([{"slide": 2, "replace": {"o": "0"}}]));
+    assert_eq!(told.warnings, Vec::new());
+    let (told, _) = edit(
+        json!({"author": "Eve"}),
+        json!([{"slide": 2, "title": "2"}]),
+    );
+    assert_eq!(told.warnings.len(), 1, "{:?}", told.warnings);
+    // An empty one is taken out; the author is not changed, which is told.
+    let (told, pkg) = edit(
+        json!({"title": "", "author": "Eve"}),
+        json!([{"slide": 2, "title": "2"}]),
+    );
+    assert!(!core(&pkg).contains("dc:title") && core(&pkg).contains("Ada"));
+    assert_eq!(told.warnings.len(), 1, "{:?}", told.warnings);
+    assert_eq!(told.warnings[0].path, "/info");
+    // Who asks what a file holds learns of it.
+    let held = kheru::inspect(&out.pptx, &Limits::default()).unwrap();
+    assert_eq!(held["info"]["title"], "Report 2025");
+
+    // A file without such properties gets them, one with odd prefixes keeps them.
+    let mut bare = sound(&out.pptx);
+    bare.remove("/docProps/core.xml");
+    bare.rels_mut("/")
+        .retain(|r| !r.target.contains("core.xml"));
+    let mut odd = sound(&out.pptx);
+    odd.put_xml(
+        "/docProps/core.xml",
+        "application/vnd.openxmlformats-package.core-properties+xml",
+        r#"<coreProperties xmlns="http://schemas.openxmlformats.org/package/2006/metadata/core-properties"><title xmlns="http://purl.org/dc/elements/1.1/">Old</title><revision>3</revision></coreProperties>"#.into(),
+    )
+    .unwrap();
+    for (file, kept) in [(bare, ""), (odd, "<revision>3</revision>")] {
+        let mut assets = Assets::new();
+        assets.insert("a.pptx".into(), file.write().unwrap());
+        let doc = json!({"kheru": 1, "edit": "a.pptx", "info": {"title": "A & B", "keywords": ["x", "y"]},
+            "changes": [{"slide": 2, "title": "2"}]});
+        let (out, pkg) = made_with(&doc, &assets);
+        let held = kheru::inspect(&out.pptx, &Limits::default()).unwrap();
+        assert_eq!(held["info"], json!({"title": "A & B", "keywords": "x, y"}));
+        let name = pkg.targets_by_type("/", ns::rel::CORE_PROPERTIES);
+        let xml = text(&pkg, &name[0]);
+        assert!(xml.contains(kept) && !xml.contains("Old"), "{xml}");
+    }
+}
+
+#[test]
+fn a_pie_keeps_to_shades_of_one_colour() {
+    let pie = |kind: &str, theme: &str, count: usize, colors: Value| {
+        let names: Vec<String> = (0..count).map(|i| format!("Part {i}")).collect();
+        let values: Vec<usize> = (1..=count).rev().collect();
+        let mut chart = json!({"kind": kind, "categories": names, "series": [{"values": values}]});
+        if !colors.is_null() {
+            chart["colors"] = colors;
+        }
+        let (_, pkg) =
+            made(&json!({"kheru": 1, "theme": theme, "slides": [{"title": "T", "chart": chart}]}));
+        let xml = text(&pkg, "/ppt/charts/chart1.xml");
+        let points = xml.split("<c:dPt>").skip(1);
+        points
+            .map(|p| p.split_once("<a:solidFill>").unwrap().1)
+            .map(|p| p.split_once("</a:solidFill>").unwrap().0.to_owned())
+            .collect::<Vec<String>>()
+    };
+    for theme in ["kheru", "midnight", "paper", "slate", "forest", "ember"] {
+        for kind in ["pie", "doughnut"] {
+            for count in [1, 2, 3, 4, 6] {
+                let fills = pie(kind, theme, count, Value::Null);
+                assert_eq!(fills.len(), count);
+                assert!(
+                    fills.iter().all(|f| f.contains(r#"val="accent1""#)),
+                    "{fills:?}"
+                );
+                let mut each = fills.clone();
+                each.dedup();
+                assert_eq!(each.len(), count, "{theme} {fills:?}");
+            }
+        }
+    }
+    let many = pie("pie", "kheru", 8, Value::Null);
+    let first = many
+        .iter()
+        .filter(|f| f.contains(r#"val="accent1""#))
+        .count();
+    assert_eq!((many.len(), first), (8, 4));
+    // Odd themes: slices that touch never look the same.
+    for accent in [
+        "#FFD400", "#FFFFFF", "#E8F0FF", "#FFC000", "#000000", "#101840", "#808080", "#7F0000",
+    ] {
+        for base in ["kheru", "midnight", "slate"] {
+            for count in [2, 3, 4, 6, 7, 8, 12, 13, 19, 25] {
+                let theme = json!({"base": base, "colors": {"accent1": accent}});
+                let parts: Vec<String> = (0..count).map(|i| i.to_string()).collect();
+                let laid = kheru::lay_out(
+                    json!({"kheru": 1, "theme": theme, "slides": [{"title": "T", "chart": {"kind": "pie", "categories": parts,
+                        "series": [{"values": vec![1; count]}]}}]}).to_string().as_bytes(),
+                    &Assets::new(),
+                    &Limits::default(),
+                )
+                .unwrap_or_else(|f| panic!("{f}"));
+                let colors = laid.design.slices(count);
+                let at = |i: usize| laid.design.rgb(&colors[i % colors.len()]);
+                for i in 0..count {
+                    let (a, b) = (at(i), at((i + 1) % count));
+                    let far: u32 = (0..3).map(|k| u32::from(a[k].abs_diff(b[k]))).sum();
+                    assert!(far >= 18, "{accent} on {base}, {i} of {count}: {a:?} {b:?}");
+                }
+            }
+        }
+    }
+    // What is picked out has the accent colour, unless that is everything.
+    // It stands at the series and at each slice that has it.
+    let picked = |accent: &str, names: Value| {
+        let (_, pkg) = made(
+            &json!({"theme": {"base": "kheru", "colors": {"accent1": accent}}, "slides": [{"title": "T",
+            "chart": {"kind": "pie", "categories": ["a", "b", "c"], "highlight": names, "series": [{"values": [3, 2, 1]}]}}]}),
+        );
+        let xml = text(&pkg, "/ppt/charts/chart1.xml");
+        ["accent1\"/>", "accent2\"/>"].map(|c| xml.matches(c).count())
+    };
+    assert_eq!(picked("#2563EB", json!("c")), [2, 0]);
+    assert_eq!(picked("#FFFFFF", json!("c")), [0, 2]);
+    assert_eq!(picked("#2563EB", json!(["a", "b", "c"])), [2, 0]);
+    // Who names colours gets them.
+    let own = pie("pie", "kheru", 2, json!(["#AA0000", "accent2"]));
+    assert!(
+        own[0].contains("AA0000") && own[1].contains("accent2"),
+        "{own:?}"
+    );
+}
+
+#[test]
+fn usual_spellings_are_taken_and_told() {
+    let doc = json!({"slides": [
+        {"heading": "One", "chart": {"type": "donut", "categories": ["a", "b"], "series": [{"label": "S", "data": [1, 2]}]}},
+        {"title": "Two", "bulletPoints": ["x"]},
+    ]});
+    let (out, pkg) = made(&doc);
+    assert!(text(&pkg, "/ppt/charts/chart1.xml").contains("<c:doughnutChart>"));
+    let told: Vec<(String, String)> = out
+        .warnings
+        .iter()
+        .map(|w| (w.path.clone(), w.message.clone()))
+        .collect();
+    for (path, message) in [
+        ("/slides/0/heading", r#""heading" is read as "title""#),
+        ("/slides/0/chart/type", r#""type" is read as "kind""#),
+        ("/slides/0/chart/type", r#""donut" is read as "doughnut""#),
+        (
+            "/slides/0/chart/series/0/label",
+            r#""label" is read as "name""#,
+        ),
+        (
+            "/slides/0/chart/series/0/data",
+            r#""data" is read as "values""#,
+        ),
+        (
+            "/slides/1/bulletPoints",
+            r#""bulletPoints" is read as "bullets""#,
+        ),
+    ] {
+        assert!(told.contains(&(path.into(), message.into())), "{told:?}");
+    }
+    assert_eq!(told.len(), 6, "{told:?}");
+
+    // Files are looked up by the name that is meant.
+    let doc = json!({"kheru": 1, "slides": [{"title": "T", "content": {"type": "picture", "path": "a.png", "file": null, "alt": "A"}}, {"title": "U", "content": {"type": "picture", "src": "a.png", "url": null, "alt": "A"}}]});
+    let look = |value: &Value| {
+        let mut assets = Assets::new();
+        assert_eq!(value["slides"][0]["content"]["src"], "a.png");
+        assert_eq!(value["slides"][1]["content"]["src"], "a.png");
+        assets.insert("a.png".into(), solid_png(800, 600, [1, 2, 3, 255]));
+        assets
+    };
+    let out = kheru::render_looking_up(doc.to_string().as_bytes(), None, &look, &Limits::default())
+        .unwrap_or_else(|f| panic!("{f}"));
+    assert_eq!(out.warnings.len(), 1, "{:?}", out.warnings);
+
+    // A chart among other content has a type and a kind.
+    let (out, pkg) = made(
+        &json!({"slides": [{"title": "T", "content": {"type": "chart", "chartType": "pie chart",
+        "categories": ["a"], "series": [{"values": [1]}]}}]}),
+    );
+    assert!(text(&pkg, "/ppt/charts/chart1.xml").contains("<c:pieChart>"));
+    assert_eq!(out.warnings.len(), 2, "{:?}", out.warnings);
+
+    // What could mean something else is not taken, nor what would be lost.
+    for (slide, word) in [
+        (
+            json!({"title": "T", "content": {"type": "equation", "Tex": "a"}}),
+            "Tex",
+        ),
+        (
+            json!({"title": "T", "content": {"type": "shape", "shape": "rect", "label": "a"}}),
+            "label",
+        ),
+        (
+            json!({"title": "T", "layout": "title chart"}),
+            "title chart",
+        ),
+        (
+            json!({"title": "T", "chart": {"kind": "bar", "categories": ["a"], "series": [{"text_color": "#FFFFFF", "values": [1]}]}}),
+            "text_color",
+        ),
+    ] {
+        let doc = json!({"kheru": 1, "slides": [slide]});
+        let e = kheru::check(
+            doc.to_string().as_bytes(),
+            &Assets::new(),
+            &Limits::default(),
+        )
+        .unwrap_err();
+        assert!(e.to_string().contains(word), "{e}");
+    }
+    for doc in [
+        json!({"kheru": 1, "Slides": []}),
+        json!({"kheru": 1, "edit": "a.pptx", "changes": [{"slide": 1, "note": "I fixed the year", "label": "Year"}]}),
+    ] {
+        kheru::check(
+            doc.to_string().as_bytes(),
+            &Assets::new(),
+            &Limits::default(),
+        )
+        .unwrap_err();
+    }
+
+    // Nothing is guessed where both are there.
+    let doc = json!({"kheru": 1, "slides": [{"title": "T", "chart": {"kind": "bar", "type": "pie", "categories": ["a"], "series": [{"values": [1]}]}}]});
+    let e = kheru::check(
+        doc.to_string().as_bytes(),
+        &Assets::new(),
+        &Limits::default(),
+    )
+    .unwrap_err();
+    assert!(e.to_string().contains("\"type\" is not a property"), "{e}");
+}

@@ -1581,12 +1581,15 @@ impl Builder<'_> {
             // carry text.
             let color = if strong == (i < 6) { base } else { pale(base) };
             let names = [
-                format!("pie{}", i + 1),
                 format!("cScale{i}"),
                 format!("git{i}"),
                 format!("fillType{i}"),
             ];
             set(&names.each_ref().map(String::as_str), color);
+        }
+        // The slices of a pie as in a chart: shades of one colour.
+        for (i, color) in design.slices(12).into_iter().take(12).enumerate() {
+            set(&[&format!("pie{}", i + 1)], color);
         }
         // Series of charts have strong colours of their own in Iteru.
         for dark in [false, true] {

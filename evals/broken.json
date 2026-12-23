@@ -2,7 +2,7 @@
   "kheru": 1,
   "theme": "papper",
   "slides": [
-    {"titel": "Costs stay below the plan", "chart": {"chart": "bar", "categories": ["Q1", "Q2"], "series": [{"name": "Plan", "values": [40, 45]}, {"name": "Spent", "data": [38, 44]}]}},
+    {"titel": "Costs stay below the plan", "chart": {"chart": "bar", "categories": ["Q1", "Q2"], "series": [{"name": "Plan", "values": [40, 45]}, {"name": "Spent", "figures": [38, 44]}]}},
     {"title": "Two steps are left", "content": {"type": "bullets", "items": ["Sign", "Build"]}}
   ]
 }

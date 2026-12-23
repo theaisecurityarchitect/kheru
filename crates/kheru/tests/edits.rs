@@ -132,9 +132,12 @@ fn text_is_replaced_on_one_slide_or_on_all() {
     assert!(table.contains("<a:t>Target</a:t>") && !table.contains("2025"));
     // The footer of every slide was text of the slide too.
     assert!(text(&after, "/ppt/slides/slide3.xml").contains("Acme 2026"));
-    assert_eq!(warnings.len(), 1, "{warnings:?}");
-    assert_eq!(warnings[0].path, "/changes/1/replace/nowhere");
-    assert!(warnings[0].message.contains("on slide 5"));
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(warnings[0].message.contains("properties of the file"));
+    let hint = warnings[0].hint.as_deref().unwrap_or_default();
+    assert!(hint.contains("Annual report 2026"), "{hint}");
+    assert_eq!(warnings[1].path, "/changes/1/replace/nowhere");
+    assert!(warnings[1].message.contains("on slide 5"));
 }
 
 #[test]
@@ -171,8 +174,9 @@ fn new_text_is_in_the_language_the_request_names() {
                     {"slide": 4, "texts": {"Title 2": "Notre logo"}}]}"#;
     let out =
         render(json.as_bytes(), &assets(), &Limits::default()).unwrap_or_else(|f| panic!("{f}"));
-    // The author and the date sign comments; naming them is no mistake.
-    assert_eq!(out.warnings, Vec::new());
+    // The author signs comments, and there is none: the file keeps its own.
+    assert_eq!(out.warnings.len(), 1, "{:?}", out.warnings);
+    assert_eq!(out.warnings[0].path, "/info");
     let after = sound(&out.pptx);
     for (slide, words) in [
         (1, "Nouveau titre"),
@@ -404,10 +408,7 @@ fn design_words_that_do_nothing_are_pointed_out() {
         "changes": [{"slide": 1}, {"after": 1, "add": {"title": "x", "section": "New"}}]}"#;
     let out = render(json.as_bytes(), &assets(), &Limits::default()).unwrap();
     let paths: Vec<&str> = out.warnings.iter().map(|w| w.path.as_str()).collect();
-    assert_eq!(
-        paths,
-        ["/theme", "/info", "/changes/0", "/changes/1/add/section"]
-    );
+    assert_eq!(paths, ["/theme", "/changes/0", "/changes/1/add/section"]);
 }
 
 #[test]

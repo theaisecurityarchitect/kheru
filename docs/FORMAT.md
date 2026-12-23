@@ -34,7 +34,7 @@ documents, are spelled the same: `type`, `text`, `content`, `items`, `size`,
 | `lang` | The language of the text, such as `en-US` or `de-DE`. PowerPoint checks the spelling by it. |
 | `theme` | A built-in theme: `kheru`, `midnight`, `paper`, `slate`, `forest`, `ember`; or an object with `base`, `colors`, `fonts` and `effects` to change one. |
 | `size` | `16:9` (the default, 960 by 540 points), `4:3`, `16:10`, `a4`, `letter`, or an object with `width` and `height`. |
-| `info` | `title`, `subject`, `author`, `keywords`, `date`: stored in the file. Without `date` no date is stored, so that the same input gives the same file. |
+| `info` | `title`, `subject`, `author`, `keywords`, `date`: stored in the file. Without `date` no date is stored, so that the same input gives the same file. With `edit`, `title`, `subject` and `keywords` change these properties of the file, and an empty text takes one out; its author and its date stay. |
 | `footer` | `text`, `date` (shown as given) and `number` (slide numbers) at the bottom of the slides. |
 | `fit` | What happens to text that does not fit its box: `shrink` makes it smaller down to a readable size, `report` leaves it and warns, `grow` lets the box grow. |
 | `transition` | How every slide appears that does not say it for itself, see [Movement](#movement). |
@@ -43,6 +43,13 @@ documents, are spelled the same: `type`, `text`, `content`, `items`, `size`,
 | `variant` | The number of the variant, where the template is a design (.thmx). |
 | `master` | Which slide master of the template slides use that name none. |
 | `edit`, `changes` | A .pptx that is changed, see [Changing a file](#changing-a-file). |
+
+Some spellings that are met often are taken for the word that is meant, such
+as `type` for `kind` in a chart, `heading` for `title`, `chartType` or
+`donut`, where such a name can mean only one property and that is not there as
+well. A warning says so once; the words of this page are the ones
+to write. Where a spelling could be a slip, such as `titel`, nothing is
+guessed: the error names what is close.
 
 A theme changed in places:
 
@@ -921,6 +928,11 @@ workbook, so "Edit data" in PowerPoint works.
 | `tree` | In a sunburst or a treemap, in place of `categories` and `series`: the parts and what they are made of. |
 | `bins`, `bin_width` | In a histogram: how many ranges there are, 1 to 100, or how wide each is. Not both. |
 
+A pie or a doughnut without `colors` is in shades of the first accent colour,
+from dark to light, or from light to dark on a dark background; with more than six slices the second half is in shades of
+`text2` or of another accent colour. A theme whose first accent has no such
+shades gives its accent colours.
+
 Where the bars of a single series say their values, the axis of values and
 its lines are left out, unless something other than its `format` is said about
 that axis; `"hidden": false` is enough.
@@ -1090,6 +1102,9 @@ a formula becomes four. A backslash that is missing is noticed, as in
 `"\neq"`, which JSON reads as a line end and "eq". A line end that is meant
 stands after `\\` or has a space behind it. `&` aligns several lines at a sign.
 
+- Programs that do not know formulas on slides, such as LibreOffice, show a
+  formula in short plain characters, `SE = s/√n`, and in a box of text
+  smaller if it needs more room so. `alt` is for those who cannot see the slide, and is not shown.
 - An `equation` takes `tex`, `alt`, its place and the properties of text, such
   as `size`, `color` and `align`. Without a size it is as large as its room
   allows: up to 40 points where it has much room to itself, as the `equation`
@@ -1359,7 +1374,7 @@ A template is not trusted:
 ## Changing a file
 
 ```json
-{"kheru": 1, "edit": "report.pptx", "changes": [
+{"kheru": 1, "edit": "report.pptx", "info": {"title": "Annual report 2026"}, "changes": [
   {"replace": {"2025": "2026"}},
   {"slide": 1, "title": "Annual report", "notes": "Greet the board."},
   {"slide": 3, "body": ["Revenue grew by 12 %", {"text": "mostly in Europe", "level": 1}]},
@@ -1399,6 +1414,8 @@ changes can name:
   new source, which puts a diagram in the place of nearly any shape. `role` says
   that `title`, `subtitle` or `body` of a change fills it.
 - What is in a group follows it and names it as `group`.
+- `info` holds the `title`, `subject` and `keywords` in the properties of the
+  file, as far as it has them.
 - `text` is the beginning of the text of a shape, a table or SmartArt boxes,
   or the title of a chart; `alt` the description of what has no text. A
   table has its `rows` and `columns`, a chart the names of its `series`, in
@@ -1419,7 +1436,7 @@ changes can name:
 | Field | Meaning |
 |---|---|
 | `slide` | The slide the change is for. |
-| `replace` | Texts to exchange, old to new, wherever they stand on the slide, also in tables. The format stays. Without `slide`, on every slide. Texts are found within one paragraph, with the same upper and lower case; one that is not found is reported. All texts of one change are exchanged side by side: `{"A": "B", "B": "C"}` swaps them through, it does not turn A into C. Where two start at the same place, the longer one is taken. The new text holds no line end. Speaker notes, formulas, the data of charts and the master are not searched; a text that stays in the notes is reported. |
+| `replace` | Texts to exchange, old to new, wherever they stand on the slide, also in tables. The format stays. Without `slide`, on every slide. Texts are found within one paragraph, with the same upper and lower case; one that is not found is reported. All texts of one change are exchanged side by side: `{"A": "B", "B": "C"}` swaps them through, it does not turn A into C. Where two start at the same place, the longer one is taken. The new text holds no line end. Speaker notes, formulas, the data of charts and the master are not searched; a text that stays in the notes, or in the title, the subject or the keywords in the properties of the file, is reported. |
 | `title`, `subtitle`, `body` | New text for the placeholders of the slide: a string, or a list of paragraphs. A paragraph is a string or `{"text": ..., "level": 1}`. The new text takes the format of what was there. |
 | `texts` | New text for any shape, by the name PowerPoint shows in its selection pane. A line end in a text starts a new line in the same paragraph. If several shapes have the name, all get the text, and that is reported. |
 | `pictures` | Another picture for a picture shape, by the name of the shape: a file name, or `{"src": ..., "alt": ...}` with a description for people who cannot see it. The description of the old picture does not stay. Place, size and frame of the shape stay; the picture is cut at the sides rather than distorted. |

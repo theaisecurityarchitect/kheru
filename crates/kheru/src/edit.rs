@@ -1162,6 +1162,73 @@ fn tell_of_notes(
     }
 }
 
+/// A text with a part of it exchanged where that stands as whole words; "e"
+/// within "Report" is not what somebody means who replaces it on a slide.
+/// `None` if it stands nowhere so.
+fn with_words_replaced(text: &str, old: &str, new: &str) -> Option<String> {
+    // Scripts from there on, such as Chinese, put no space between words.
+    let letter = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() && c < '\u{2E80}');
+    let (first, last) = (letter(old.chars().next()), letter(old.chars().last()));
+    let mut out = String::new();
+    let mut done = 0;
+    for (at, _) in text.match_indices(old) {
+        let end = at + old.len();
+        if first && letter(text[..at].chars().last()) || last && letter(text[end..].chars().next())
+        {
+            continue;
+        }
+        out.push_str(&text[done..at]);
+        out.push_str(new);
+        done = end;
+    }
+    (done > 0).then(|| out + &text[done..])
+}
+
+/// Says which texts to replace also stand in the title or in another of the
+/// properties of the file, which nobody sees on a slide.
+fn tell_of_properties(
+    b: &mut Builder<'_>,
+    package: &Package,
+    info: &crate::model::Info,
+    replacing: &[Option<Replacing<'_>>],
+) {
+    for (word, said) in crate::pptx::told_properties(package, &b.limits.package) {
+        let given = match word {
+            "title" => info.title.is_some(),
+            "subject" => info.subject.is_some(),
+            _ => !info.keywords.0.is_empty(),
+        };
+        // Nobody writes a longer one, and each text to replace looks through it.
+        if given || said.len() > 1000 {
+            continue;
+        }
+        let found = replacing.iter().flatten().flat_map(|r| {
+            let pairs = r.pairs.iter().zip(&r.paths);
+            pairs.filter_map(|((old, new), path)| {
+                Some((old, path, with_words_replaced(&said, old, new)?))
+            })
+        });
+        // The longest says best what is meant.
+        let Some((_, path, better)) = found.max_by_key(|(old, ..)| old.len()) else {
+            continue;
+        };
+        let short = |s: &str| s.chars().take(60).collect::<String>();
+        let better = if better.chars().count() <= 200 {
+            serde_json::json!({"info": {word: better}}).to_string()
+        } else {
+            format!("\"info\": {{\"{word}\": ...}}")
+        };
+        b.warn(
+            path,
+            format!(
+                "the {word} in the properties of the file still says \"{}\"",
+                short(&said)
+            ),
+            Some(&format!("change it as well with {better}")),
+        );
+    }
+}
+
 /// The text of every paragraph.
 pub(crate) fn paragraphs(e: &Element, out: &mut Vec<String>, depth: usize) {
     if e.is(ns::A, "p") {
@@ -3494,6 +3561,7 @@ pub fn apply(file: &mut Template, doc: &Document, b: &mut Builder) -> (Plan, Vec
         tell_of_notes(b, file, &parts, &origin, &replacing, &target, &|i| {
             removed.contains(&i) || plan.notes.iter().any(|(part, _)| *part == parts[i])
         });
+        tell_of_properties(b, &file.package, &doc.info, &replacing);
         for (k, change) in changes.iter().enumerate() {
             let gone = target[k].is_some_and(|i| removed.contains(&i));
             if change.fill
@@ -3565,6 +3633,19 @@ mod tests {
         let mut found = vec![0; pairs.len()];
         replace_in_paragraph(p, pairs, &mut found, &mut budget());
         found
+    }
+
+    #[test]
+    fn only_whole_words_count_in_a_title() {
+        let to = |text, old, new| with_words_replaced(text, old, new);
+        assert_eq!(to("Report 2025", "e", "i"), None);
+        let both = to("FY2025 and 2025", "2025", "2026");
+        assert_eq!(both.as_deref(), Some("FY2025 and 2026"));
+        assert_eq!(
+            to("年報2025年", "年報", "計画").as_deref(),
+            Some("計画2025年")
+        );
+        assert_eq!(to("A (x)", "(x)", "").as_deref(), Some("A "));
     }
 
     #[test]

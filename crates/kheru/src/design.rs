@@ -641,11 +641,6 @@ impl Design {
     /// How charts look in this design, on a background of the given colour.
     pub fn chart_style(&self, ink: Color) -> ChartStyle {
         let size = |pt: f64| Some((pt * self.tokens.scale * 100.0).round() as i32);
-        let mut palette: Vec<Color> = (1..=6)
-            .map(|n| Color::scheme(SchemeColor::Accent(n)))
-            .collect();
-        palette.extend((1..=6).map(|n| Color::scheme(SchemeColor::Accent(n)).lighter(0.35)));
-        palette.extend((1..=6).map(|n| Color::scheme(SchemeColor::Accent(n)).darker(0.3)));
         ChartStyle {
             text: RunProps {
                 size: size(12.0),
@@ -661,10 +656,132 @@ impl Design {
             },
             grid: Line::solid(ink.with_alpha(0.12), Emu(9525)),
             axis: Line::solid(ink.with_alpha(0.35), Emu(9525)),
-            palette,
+            palette: Self::accents(),
             line_width: Emu::from_pt(2.5),
             separator: Color::scheme(SchemeColor::Bg1),
         }
+    }
+
+    /// The accent colours, then lighter and darker ones.
+    fn accents() -> Vec<Color> {
+        let accent = |n| Color::scheme(SchemeColor::Accent(n));
+        let mut out: Vec<Color> = (1..=6).map(accent).collect();
+        out.extend((1..=6).map(|n| accent(n).lighter(0.35)));
+        out.extend((1..=6).map(|n| accent(n).darker(0.3)));
+        out
+    }
+
+    /// Shades of a colour from dark to light, or the other way round on a
+    /// dark background, that can be told apart and from the background.
+    /// `None` if the colour has not that many.
+    fn shades(&self, slot: SchemeColor, count: usize) -> Option<Vec<Color>> {
+        let base = Color::scheme(slot);
+        let back = self.rgb(&Color::scheme(SchemeColor::Bg1));
+        // How light a colour looks, from 0 to 100.
+        let light = |c: &Color| {
+            let y = kheru_ooxml::color::luminance(self.rgb(c));
+            if y > 0.008_856 {
+                116.0 * y.cbrt() - 16.0
+            } else {
+                903.3 * y
+            }
+        };
+        let stands = |c: &Color| kheru_ooxml::color::contrast(self.rgb(c), back) >= 1.5;
+        if count == 1 && stands(&base) {
+            return Some(vec![base]);
+        }
+        let by = |i: u32| 0.04 * f64::from(i);
+        let mut all: Vec<(f64, Color)> = (1..=15)
+            .map(|i| base.darker(by(i)))
+            .chain([base])
+            .chain((1..=20).map(|i| base.lighter(by(i))))
+            .filter(&stands)
+            .map(|c| (light(&c), c))
+            .filter(|(l, _)| (20.0..=86.0).contains(l))
+            .collect();
+        all.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (low, high) = (all.first()?.0, all.last()?.0);
+        let gaps = count.saturating_sub(1).max(1) as f64;
+        // Two or three need no more than a part of the range: it starts at
+        // the colour itself, or has it in the middle on a dark background.
+        let step = ((high - low) / gaps).min(if count <= 3 { 18.0 } else { 100.0 });
+        if step < 7.0 && count > 1 {
+            return None;
+        }
+        let wide = step * gaps;
+        let start = light(&base) - if self.dark { wide / 2.0 } else { 0.0 };
+        let start = start.min(high - wide).max(low);
+        let mut out: Vec<Color> = (0..count)
+            .map(|i| start + step * i as f64)
+            .filter_map(|want| {
+                let far = |l: f64| (l - want).abs();
+                let near = all.iter().min_by(|a, b| far(a.0).total_cmp(&far(b.0)));
+                near.map(|(_, c)| *c)
+            })
+            .collect();
+        // Steps of a colour can be coarse.
+        let apart = |pair: &[Color]| light(&pair[1]) - light(&pair[0]) >= 4.0;
+        if !out.windows(2).all(apart) {
+            return None;
+        }
+        if self.dark {
+            out.reverse();
+        }
+        Some(out)
+    }
+
+    /// The colour of slices that are picked out beside grey ones: the first
+    /// accent colour that is no grey itself and can be seen.
+    pub fn picked(&self) -> Color {
+        let back = self.rgb(&Color::scheme(SchemeColor::Bg1));
+        (1..=6)
+            .map(|n| Color::scheme(SchemeColor::Accent(n)))
+            .find(|c| {
+                let rgb = self.rgb(c);
+                let (low, high) = (rgb.iter().min(), rgb.iter().max());
+                let strong = high.zip(low).is_some_and(|(h, l)| h - l >= 24);
+                strong && kheru_ooxml::color::contrast(rgb, back) >= 1.5
+            })
+            .unwrap_or(Color::scheme(SchemeColor::Tx1))
+    }
+
+    /// The colours of the slices of a pie or a ring: shades of the first
+    /// accent colour, so that the slices keep to one colour and still stand
+    /// apart. With more than six, the second half is in shades of the colour
+    /// for quiet text, or of an accent colour that differs more. A theme that
+    /// has no such shades gives its accent colours.
+    pub fn slices(&self, count: usize) -> Vec<Color> {
+        let some = count.clamp(1, 12);
+        let first = if some > 6 { some.div_ceil(2) } else { some };
+        let made = || {
+            let mut out = self.shades(SchemeColor::Accent(1), first)?;
+            if some == first {
+                return Some(out);
+            }
+            let differ = |more: &Vec<Color>| {
+                more.iter().all(|a| {
+                    out.iter().all(|b| {
+                        let (a, b) = (self.rgb(a), self.rgb(b));
+                        let far = (0..3).map(|i| u32::from(a[i].abs_diff(b[i])));
+                        far.sum::<u32>() >= 48
+                    })
+                })
+            };
+            let more = std::iter::once(SchemeColor::Tx2)
+                .chain((2..=6).map(SchemeColor::Accent))
+                .filter_map(|slot| self.shades(slot, some - first))
+                .find(differ)?;
+            out.extend(more);
+            Some(out)
+        };
+        let mut out = made().unwrap_or_else(Self::accents);
+        // The colours come round again; the last slice touches the first.
+        let own = out.len();
+        if count > own && count % own == 1 {
+            out = (0..count).map(|i| out[i % own]).collect();
+            out[count - 1] = out[own / 2];
+        }
+        out
     }
 
     /// Makes a built-in design. Problems with the theme go to `problems`.

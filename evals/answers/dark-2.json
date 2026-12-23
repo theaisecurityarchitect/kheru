@@ -7,6 +7,6 @@
     {"title": "More customers every year", "content": [
       "31 factories run on our heat pumps today.",
       {"type": "chart", "kind": "line", "alt": "Plants from 2024 to 2026", "categories": ["End of 2024", "End of 2025", "End of 2026"], "series": [{"name": "Running", "values": [12, 20, 31]}]}]},
-    {"title": "Thank you!", "content": "Contact: Ana Example, sales"}
+    {"title": "Thank you!", "content": ["[Name]", "[E-mail]"]}
   ]
 }

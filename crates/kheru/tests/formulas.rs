@@ -70,7 +70,7 @@ fn a_formula_is_written_for_programs_that_know_them_and_for_others() {
     let choice = slide.find(r#"Requires="a14""#).unwrap();
     let fallback = slide.find("<mc:Fallback>").unwrap();
     assert!((choice..fallback).contains(&slide.find("<m:oMathPara").unwrap()));
-    assert!(slide[fallback..].contains("<a:t>a^2 + b^2 = c^2</a:t>"));
+    assert!(slide[fallback..].contains("<a:t>a² + b² = c²</a:t>"));
     assert!(!slide[fallback..].contains("<m:oMath"));
     assert!(slide.contains(r#"descr="a^2 + b^2 = c^2""#));
 }
@@ -148,7 +148,7 @@ fn formulas_stand_in_lines_tables_and_notes() {
     // The title, the bullets and the table, each once for either reader.
     assert_eq!(slide.matches("<mc:AlternateContent").count(), 3);
     assert_eq!(slide.matches("<a14:m>").count(), 4);
-    assert_eq!(slide.matches("x squared").count(), 4);
+    assert_eq!(slide.matches("<a:t>x²</a:t>").count(), 4);
     // One that has the paragraph to itself says where it stands.
     assert_eq!(slide.matches(r#"<m:jc m:val="left"/>"#).count(), 2);
     let notes = text(&sound(&out.pptx), "/ppt/notesSlides/notesSlide1.xml");
@@ -371,9 +371,11 @@ fn a_changed_slide_says_the_same_in_both_forms() {
     let (slide, warnings) = edit(json!({"replace": {"now": "then", "a^2": "ZZ", "Why x": "How"}}));
     assert_eq!(slide.matches(" then").count(), 2);
     assert!(!slide.contains("ZZ") && !slide.contains("How"));
-    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    // The title of the file came from the slide, and still says "Why x".
+    assert_eq!(warnings.len(), 3, "{warnings:?}");
+    assert!(warnings[0].message.contains("properties of the file"));
     assert!(
-        warnings[0]
+        warnings[1]
             .to_string()
             .contains("formulas are not searched")
     );

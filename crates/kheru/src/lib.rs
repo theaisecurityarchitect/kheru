@@ -261,6 +261,31 @@ struct Read {
     value: serde_json::Value,
     /// The values that were filled in, if the document asked for data.
     values: Option<medu_template::Filler>,
+    /// What was read although it is spelled in another way.
+    notes: Vec<Problem>,
+    /// Properties under another name, see [`Cx::renamed`].
+    renamed: Vec<(String, String, &'static str)>,
+}
+
+/// The JSON with every property under the name it is known by, for those who
+/// look in it for the names of files.
+fn with_known_names(
+    value: &serde_json::Value,
+    renamed: &[(String, String, &'static str)],
+) -> serde_json::Value {
+    let mut out = value.clone();
+    // What lies deeper comes first: its place holds the names as given.
+    let mut renamed: Vec<_> = renamed.iter().collect();
+    renamed.sort_by_key(|(at, ..)| std::cmp::Reverse(at.matches('/').count()));
+    for (at, given, name) in renamed {
+        if let Some(serde_json::Value::Object(map)) = out.pointer_mut(at)
+            && let Some(v) = map.remove(given)
+            && map.get(*name).is_none_or(serde_json::Value::is_null)
+        {
+            map.insert((*name).to_owned(), v);
+        }
+    }
+    out
 }
 
 /// The JSON of a document with its data filled in: repetitions, conditions
@@ -370,12 +395,16 @@ fn read(json: &[u8], data: Option<&serde_json::Value>, limits: &Limits) -> Resul
     cx.icons = model::OwnIcons::names(map);
     refs::count(&mut value, &mut cx);
     let document = Document::decode(&value, &mut cx);
+    let notes = std::mem::take(&mut cx.notes);
+    let renamed = std::mem::take(&mut cx.renamed);
     let problems = cx.finish();
     match document {
         Some(document) if problems.is_empty() => Ok(Read {
             document,
             value,
             values,
+            notes,
+            renamed,
         }),
         _ if problems.is_empty() => Err(Failure::one("the input could not be read")),
         _ => Err(Failure { problems }),
@@ -519,12 +548,18 @@ fn lay_out_raw(
         mut document,
         value,
         values,
+        notes,
+        renamed,
     } = read(json, data, limits)?;
     let found;
     let assets: &Assets = match files {
         Files::Given(assets) => assets,
         Files::Found(look_up) => {
-            found = look_up(&value);
+            found = if renamed.is_empty() {
+                look_up(&value)
+            } else {
+                look_up(&with_known_names(&value, &renamed))
+            };
             &found
         }
     };
@@ -573,7 +608,7 @@ fn lay_out_raw(
             ));
         }
     }
-    let mut early = Vec::new();
+    let mut early = notes;
     if document.variant.is_some() && document.template.is_none() {
         early.push(
             Problem::new(
@@ -652,11 +687,14 @@ fn lay_out_raw(
             let mut kept = model::Info::default();
             kept.author.clone_from(&document.info.author);
             kept.date.clone_from(&document.info.date);
-            if editing && document.info != kept {
+            let signs = document.changes.iter().any(|c| {
+                !c.comments.is_empty() || c.add.as_ref().is_some_and(|s| !s.comments.is_empty())
+            });
+            if editing && !signs && kept != model::Info::default() {
                 early.push(Problem::new(
                     "/info",
-                    "\"info\" does not change the file: it keeps its title, author and other properties",
-                ).hint("\"author\" and \"date\" are used to sign comments that name nobody"));
+                    "the file keeps its author and its date",
+                ).hint("\"title\", \"subject\" and \"keywords\" change the properties of the file; \"author\" and \"date\" only sign new comments that name nobody"));
             }
             if editing
                 && document.transition.is_some()

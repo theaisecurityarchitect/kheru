@@ -111,6 +111,157 @@ impl Read<EquationEl> {
     }
 }
 
+/// A formula in plain characters as short as it can be: small digits stand
+/// for "^2" and "_1".
+fn short_words(words: &str) -> String {
+    const RAISED: &[(char, char)] = &[
+        ('0', '⁰'),
+        ('1', '¹'),
+        ('2', '²'),
+        ('3', '³'),
+        ('4', '⁴'),
+        ('5', '⁵'),
+        ('6', '⁶'),
+        ('7', '⁷'),
+        ('8', '⁸'),
+        ('9', '⁹'),
+        ('+', '⁺'),
+        ('-', '⁻'),
+        ('−', '⁻'),
+        ('n', 'ⁿ'),
+    ];
+    const LOWERED: &[(char, char)] = &[
+        ('0', '₀'),
+        ('1', '₁'),
+        ('2', '₂'),
+        ('3', '₃'),
+        ('4', '₄'),
+        ('5', '₅'),
+        ('6', '₆'),
+        ('7', '₇'),
+        ('8', '₈'),
+        ('9', '₉'),
+        ('+', '₊'),
+        ('-', '₋'),
+        ('−', '₋'),
+    ];
+    // The sign of a number belongs to it.
+    let words = words.replace("(− ", "(−");
+    let mut out = String::with_capacity(words.len());
+    let mut rest = words.as_str();
+    // Where something ends that stands below in signs of full size: a small
+    // sign above right behind it would look odd.
+    let mut large = usize::MAX;
+    while let Some(c) = rest.chars().next() {
+        let here = rest.len();
+        rest = &rest[c.len_utf8()..];
+        let signs = match c {
+            '^' => RAISED,
+            '_' => LOWERED,
+            _ => {
+                out.push(c);
+                continue;
+            }
+        };
+        // One sign or number, or what stands in brackets.
+        let (inner, after) = match rest.strip_prefix('(') {
+            Some(open) => open.split_once(')').unwrap_or(("", rest)),
+            None => {
+                let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+                let one = rest.chars().next().map_or(0, char::len_utf8);
+                rest.split_at(digits.max(one))
+            }
+        };
+        let small: Option<String> = inner
+            .chars()
+            .filter(|c| *c != ' ')
+            .map(|c| signs.iter().find(|(from, _)| *from == c).map(|s| s.1))
+            .collect();
+        match small.filter(|s| !s.is_empty() && here != large) {
+            Some(small) => {
+                out.push_str(&small);
+                rest = after;
+            }
+            None => {
+                out.push(c);
+                large = after.len();
+            }
+        }
+    }
+    // A root is one thing by itself: "s/(√n)" is "s/√n".
+    let mut short = String::with_capacity(out.len());
+    let mut rest = out.as_str();
+    while let Some((before, after)) = rest.split_once("/(√") {
+        short.push_str(before);
+        let end = after
+            .find(|c: char| !c.is_alphanumeric())
+            .filter(|end| *end > 0 && after[*end..].starts_with(')'));
+        let goes_on = |end: usize| after[end + 1..].starts_with(|c: char| !c.is_whitespace());
+        match end.filter(|end| !goes_on(*end)) {
+            Some(end) => {
+                short.push_str("/√");
+                short.push_str(&after[..end]);
+                rest = &after[end + 1..];
+            }
+            None => {
+                short.push_str("/(√");
+                rest = after;
+            }
+        }
+    }
+    short.push_str(rest);
+    short
+}
+
+/// The shape as programs show it that do not know formulas: the formulas in
+/// short plain characters, not in the words for those who cannot see them,
+/// and the text smaller if it would not fit its box otherwise.
+pub(crate) fn in_plain_signs(shape: &Shape, fonts: &crate::text::Fonts) -> Shape {
+    fn plain(text: &mut Text) {
+        for run in text.paras.iter_mut().flat_map(|p| &mut p.runs) {
+            if let RunKind::Math(f) = &run.kind {
+                let lines: Vec<String> = f.lines().iter().map(|l| short_words(l)).collect();
+                run.text = lines.join("\n");
+                run.kind = RunKind::Text;
+            }
+        }
+    }
+    let mut out = shape.clone();
+    match &mut out.kind {
+        ShapeKind::Text(t) => {
+            // How high it is with its formulas: text that was too long
+            // before is not this function's to mend.
+            let [left, top, right, bottom] = t.text.insets;
+            let (w, h) = (shape.frame.w - left - right, shape.frame.h - top - bottom);
+            let room = h.max(measure(&t.text, w, fonts).height);
+            plain(&mut t.text);
+            let sizes: Vec<f64> = (t.text.paras.iter().flat_map(|p| &p.runs))
+                .map(|r| r.style.size)
+                .collect();
+            for step in 1..=14 {
+                if measure(&t.text, w, fonts).height <= room {
+                    break;
+                }
+                let part = 1.0 - 0.05 * f64::from(step);
+                let runs = t.text.paras.iter_mut().flat_map(|p| &mut p.runs);
+                for (run, size) in runs.zip(&sizes) {
+                    // Nobody reads less than this.
+                    run.style.size = ((size * part * 2.0).floor() / 2.0).max(size.min(10.0));
+                }
+            }
+        }
+        ShapeKind::Table(t) => {
+            for (_, cells) in &mut t.rows {
+                for cell in cells {
+                    plain(&mut cell.text);
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
 fn said<'a>(alt: Option<&'a str>, f: &'a Formula) -> &'a str {
     alt.filter(|a| !a.trim().is_empty()).unwrap_or(&f.words)
 }

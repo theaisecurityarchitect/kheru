@@ -502,6 +502,14 @@ pub fn inspect(pptx: &[u8], limits: &Limits) -> Result<Value, Failure> {
     if more > 0 {
         out["more_slides"] = more.into();
     }
+    // What the properties of the file say, which "info" can change.
+    let mut info = Map::new();
+    for (word, said) in crate::pptx::told_properties(&file.package, &limits.package) {
+        put(&mut info, word, start(&said));
+    }
+    if !info.is_empty() {
+        out["info"] = info.into();
+    }
     Ok(out)
 }
 

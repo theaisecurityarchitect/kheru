@@ -492,7 +492,8 @@ def dark(deck, _):
     last = " ".join(deck.slides[-1].said())
     if "thank" not in last:
         yield "the last slide does not say Thank you"
-    if not re.search(r"@|\bcontact|\bwww\.|https?:|\+?\d[\d /-]{5,}", last):
+    # The task names nobody: a gap that is marked as one, such as "[Name]", is right.
+    if not re.search(r"@|\bcontact|\bwww\.|https?:|\+?\d[\d /-]{5,}|\[[^\W\d][^\[\]]*\]", last):
         yield "the last slide has no contact"
 
 

@@ -1,6 +1,7 @@
 {
   "kheru": 1,
   "edit": "report.pptx",
+  "info": {"title": "Annual report 2026"},
   "changes": [
     {"replace": {"2025": "2026"}},
     {"slide": 1, "title": "Annual report"},
