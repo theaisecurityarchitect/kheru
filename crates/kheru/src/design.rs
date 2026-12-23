@@ -1052,8 +1052,21 @@ impl Design {
             mapped: None,
         });
 
-        // Section: the whole slide in the accent colour.
-        let on_soft = on_panel.with_alpha(0.8);
+        // Section: the whole slide in the accent colour. In a dark theme that
+        // would be a bright slide in a dark presentation, so there it stays
+        // dark, with the accent colour at its side and under the title.
+        let ground = theme.colors.lt1;
+        let stays_dark = dark && contrast(theme.colors.dk1, ground) >= 3.0;
+        let (own_ink, own_soft) = if stays_dark {
+            (ink(), muted())
+        } else {
+            (on_panel, on_panel.with_alpha(0.8))
+        };
+        let side = |w: f64| {
+            let mut side = bar(0.0, 0.0, w, 540.0, accent);
+            side.name = "Side".into();
+            side
+        };
         layouts.push(LayoutDef {
             kind: Layout::Section,
             name: "Section".into(),
@@ -1064,22 +1077,32 @@ impl Design {
                     0,
                     "Title",
                     r(54.0, 150.0, 780.0, 150.0),
-                    single(FontRef::Heading, pt(38.0), true, on_panel, Align::Left),
+                    single(FontRef::Heading, pt(38.0), true, own_ink, Align::Left),
                     VAlign::Bottom,
                 ),
                 ph(
                     PhKind::Body,
                     1,
                     "Subtitle",
-                    r(54.0, 314.0, 780.0, 80.0),
-                    no_markers(single(FontRef::Body, pt(18.0), false, on_soft, Align::Left)),
+                    r(54.0, if stays_dark { 332.0 } else { 314.0 }, 780.0, 80.0),
+                    no_markers(single(
+                        FontRef::Body,
+                        pt(18.0),
+                        false,
+                        own_soft,
+                        Align::Left,
+                    )),
                     VAlign::Top,
                 ),
             ],
-            background: Some(accent),
-            decor: Vec::new(),
+            background: (!stays_dark).then_some(accent),
+            decor: if stays_dark {
+                vec![side(28.0), bar(54.0, 312.0, 96.0, 4.0, accent)]
+            } else {
+                Vec::new()
+            },
             footer: false,
-            ink: on_panel,
+            ink: own_ink,
             part: None,
             mapped: None,
         });
@@ -1271,16 +1294,7 @@ impl Design {
             Vec::new(),
         ));
 
-        // Closing: like a section, on the accent colour. In a dark theme that
-        // is the one bright slide at the end of a dark presentation, so there
-        // it stays dark, with the accent colour at its side.
-        let ground = theme.colors.lt1;
-        let stays_dark = dark && contrast(theme.colors.dk1, ground) >= 3.0;
-        let (closing_ink, closing_soft) = if stays_dark {
-            (ink(), muted())
-        } else {
-            (on_panel, on_soft)
-        };
+        // Closing: like a section.
         layouts.push(LayoutDef {
             kind: Layout::Closing,
             name: "Closing".into(),
@@ -1291,7 +1305,7 @@ impl Design {
                     0,
                     "Title",
                     r(54.0, 150.0, 780.0, 150.0),
-                    single(FontRef::Heading, pt(40.0), true, closing_ink, Align::Left),
+                    single(FontRef::Heading, pt(40.0), true, own_ink, Align::Left),
                     VAlign::Bottom,
                 ),
                 ph(
@@ -1303,7 +1317,7 @@ impl Design {
                         FontRef::Body,
                         pt(18.0),
                         false,
-                        closing_soft,
+                        own_soft,
                         Align::Left,
                     )),
                     VAlign::Top,
@@ -1311,14 +1325,12 @@ impl Design {
             ],
             background: (!stays_dark).then_some(accent),
             decor: if stays_dark {
-                let mut side = bar(0.0, 0.0, 14.0, 540.0, accent);
-                side.name = "Side".into();
-                vec![side]
+                vec![side(14.0)]
             } else {
                 Vec::new()
             },
             footer: false,
-            ink: closing_ink,
+            ink: own_ink,
             part: None,
             mapped: None,
         });

@@ -800,9 +800,9 @@ fn laid(doc: &Value) -> kheru::Laid {
 }
 
 #[test]
-fn the_last_slide_of_a_dark_presentation_is_dark() {
-    let dark = |theme: Value, more: Value| {
-        let mut slide = json!({"layout": "closing", "title": "Thanks", "subtitle": "Questions?"});
+fn sections_and_the_last_slide_are_dark_in_a_dark_presentation() {
+    let dark_as = |layout: &str, theme: Value, more: Value| {
+        let mut slide = json!({"layout": layout, "title": "Thanks", "subtitle": "Questions?"});
         let own = slide.as_object_mut().unwrap();
         own.extend(more.as_object().unwrap().clone());
         let laid = laid(&json!({"theme": theme, "slides": [slide]}));
@@ -814,6 +814,11 @@ fn the_last_slide_of_a_dark_presentation_is_dark() {
             _ => design.background(slide.layout),
         };
         kheru_ooxml::color::luminance(design.rgb(&ground)) < 0.05
+    };
+    let dark = |theme: Value, more: Value| {
+        let both = ["section", "closing"].map(|l| dark_as(l, theme.clone(), more.clone()));
+        assert_eq!(both[0], both[1]);
+        both[0]
     };
     let nothing = json!({});
     assert!(dark(json!("midnight"), nothing.clone()));
@@ -836,7 +841,9 @@ fn the_last_slide_of_a_dark_presentation_is_dark() {
         "midnight",
         json!({"background": "#FFFFFF", "text": "#111111", "background2": "#EEEEEE"}),
     );
-    let day = laid(&json!({"theme": day, "slides": [{"layout": "closing", "title": "Thanks"}]}));
+    let day = laid(
+        &json!({"theme": day, "slides": [{"layout": "closing", "title": "Thanks"}, {"layout": "section", "title": "Part"}]}),
+    );
     assert!(!day.design.dark);
     // Light words on a grey make a dark theme, dark ones a light one.
     for (text, dark) in [("#FFFFFF", true), ("#000000", false)] {
@@ -845,10 +852,16 @@ fn the_last_slide_of_a_dark_presentation_is_dark() {
         assert_eq!(grey.design.dark, dark, "{text}");
     }
     let accent = kheru_ooxml::color::Color::scheme(kheru_ooxml::color::SchemeColor::Accent(1));
-    assert_eq!(day.design.background(day.slides[0].layout), accent);
+    for slide in &day.slides {
+        assert_eq!(day.design.background(slide.layout), accent);
+    }
     // In a light theme it has the accent colour, as before.
-    let light = laid(&json!({"slides": [{"layout": "closing", "title": "Thanks"}]}));
-    assert_eq!(light.design.background(light.slides[0].layout), accent);
+    let light = laid(
+        &json!({"slides": [{"layout": "closing", "title": "Thanks"}, {"layout": "section", "title": "Part"}]}),
+    );
+    for slide in &light.slides {
+        assert_eq!(light.design.background(slide.layout), accent);
+    }
 }
 
 /// The cards of the key figures: their frames, the room their words have

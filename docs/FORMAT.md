@@ -145,10 +145,10 @@ PowerPoint does it: the colours stay colours of the theme. If the first accent
 colour is hard to see on the new background, another one of the theme takes
 its place. Without a `tone`, a `background` on which the usual text cannot be
 read but the other can turns the slide as well. Photographs mostly look better
-behind a dark slide. Layouts with a colour of their own, such as sections,
-stay as they are. The `closing` slide has the accent colour in a light theme;
-in a dark one it is dark like the others, unless its `tone` or `background`
-says otherwise.
+behind a dark slide. In a light theme, `section` and `closing` slides have the accent
+colour and stay as they are. In a dark theme they are dark like the others,
+unless their `tone` or `background` says otherwise; the accent colour is then
+a bar at the side, and a line under the title of a section.
 
 Where a `tone`, a `background` or a `background_picture` would still leave
 words of the layout unreadable, they get the colour of text or background if
