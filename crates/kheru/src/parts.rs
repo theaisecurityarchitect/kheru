@@ -12,9 +12,9 @@ use kheru_ooxml::units::Emu;
 use crate::layout::{Builder, MIN_SCALE, fill_of, line_of, rounded};
 use crate::media::Play;
 use crate::model::{
-    Align, AxisChoice, AxisSpec, Block, Cards, ChartEl, ChartKind, Inline, LabelPos, LabelSpec,
-    LegendPos, Mask, Member, NumberItem, Picture, PictureFit, Quote, Span, Stacking, State, Status,
-    TableEl, TableStyle, TextStyle, TimelineItem, Trend, Trending, VAlign,
+    Align, AxisChoice, AxisSpec, Block, Cards, ChartEl, ChartKind, Fit, Inline, LabelPos,
+    LabelSpec, LegendPos, Mask, Member, NumberItem, Picture, PictureFit, Quote, Span, Stacking,
+    State, Status, TableEl, TableStyle, TextStyle, TimelineItem, Trend, Trending, VAlign,
 };
 use crate::scene::{
     Media, Ph, PictureShape, Rect, Shape, ShapeKind, TableCell, TableShape, TextShape,
@@ -687,6 +687,16 @@ impl Builder<'_> {
                 path,
                 "the table has no header row",
                 Some("name the columns with \"header\": a screen reader says them with every cell"),
+            );
+        }
+        if t.header.len() > 1 && t.rows.is_empty() && !path.is_empty() {
+            self.warn(
+                &format!("{path}/header"),
+                format!(
+                    "all {} rows are in \"header\" and none in \"rows\", so the whole table looks like a header",
+                    t.header.len()
+                ),
+                Some("leave only the first row in \"header\" and put the others in \"rows\""),
             );
         }
         let all: Vec<(&Vec<crate::model::CellSpec>, u8, String)> = t
@@ -2240,12 +2250,17 @@ impl Builder<'_> {
         &mut self,
         name: &str,
         frame: Rect,
-        fill: Color,
+        (fill, radius): (Color, f64),
         paras: Vec<Para>,
         insets: [f64; 4],
         path: &str,
     ) -> Shape {
-        let anchor = VAlign::Middle;
+        let anchor = VAlign::Top;
+        let geometry = if radius > 0.0 {
+            rounded(frame, radius)
+        } else {
+            Geometry::rect()
+        };
         let mut text = Text {
             paras,
             insets,
@@ -2253,7 +2268,12 @@ impl Builder<'_> {
             fit: self.fit,
             ..Text::empty()
         };
-        self.fit_text(&mut text, frame.w, frame.h, path);
+        // The words of all cards have been made smaller together.
+        if text.fit == Fit::Shrink {
+            text.fit = Fit::Report;
+        }
+        self.fit_within(&mut text, &geometry, frame, path);
+        text.fit = self.fit;
         let mut shape = Shape::new(
             name,
             frame,
@@ -2261,7 +2281,7 @@ impl Builder<'_> {
                 text,
                 ph: None,
                 inherit_frame: false,
-                geometry: rounded(frame, self.design.tokens.radius),
+                geometry,
                 fill: Some(Fill::Solid(fill)),
                 line: Some(Line::none()),
                 effects: self.card_effects(),
@@ -2297,6 +2317,42 @@ impl Builder<'_> {
         widest
     }
 
+    /// The least and the usual height of key figures, and the height their
+    /// words need without being made smaller.
+    pub(crate) fn numbers_heights(
+        &mut self,
+        n: &crate::model::Numbers,
+        width: f64,
+    ) -> (f64, f64, f64) {
+        let s = self.scale();
+        let (min, usual) = if n.items.len() == 1 {
+            (110.0 * s, 220.0 * s)
+        } else {
+            let rows = n
+                .items
+                .len()
+                .div_ceil(self.figures_in_a_row(n.items.len(), width));
+            let gaps = (rows as f64 - 1.0) * self.design.tokens.gap;
+            (90.0 * s * rows as f64, 150.0 * s * rows as f64 + gaps)
+        };
+        let squeezed = self.squeezed;
+        let ink = Color::scheme(SchemeColor::Tx1);
+        let frame = Rect::new(0.0, 0.0, width, usual);
+        let need = self.trial(|b| b.numbers(&n.items, n.cards, frame, ink, "", &mut Vec::new()));
+        self.squeezed = squeezed;
+        (min, usual, need)
+    }
+
+    /// Four figures stand in one row only where the row is wide enough.
+    fn figures_in_a_row(&self, count: usize, width: f64) -> usize {
+        match count {
+            n if n > 4 => n.div_ceil(2),
+            4 if width < 600.0 * self.plain_scale() => 2,
+            n => n.max(1),
+        }
+    }
+
+    /// Key figures. Tells the height their words need.
     pub(crate) fn numbers(
         &mut self,
         items: &[NumberItem],
@@ -2305,14 +2361,14 @@ impl Builder<'_> {
         ink: Color,
         path: &str,
         out: &mut Vec<Shape>,
-    ) {
+    ) -> f64 {
         if items.is_empty() || items.len() > 6 {
             self.error(
                 path,
                 "there are 1 to 6 key figures",
                 Some("show further figures on another slide or in a table"),
             );
-            return;
+            return 0.0;
         }
         for (i, item) in items.iter().enumerate() {
             let idle = [
@@ -2330,12 +2386,7 @@ impl Builder<'_> {
             }
         }
         let s = self.scale();
-        // Four figures stand in one row only where the row is wide enough.
-        let per_row = match items.len() {
-            n if n > 4 => n.div_ceil(2),
-            4 if frame.w < 600.0 * self.plain_scale() => 2,
-            n => n,
-        };
+        let per_row = self.figures_in_a_row(items.len(), frame.w);
         let rows = items.len().div_ceil(per_row);
         let gap = self.design.tokens.gap;
         let dark = self.design.dark;
@@ -2347,11 +2398,11 @@ impl Builder<'_> {
         };
         let cards = cards && items.len() > 1;
         let max_h = (150.0 + largest) * s * rows as f64 + gap * (rows as f64 - 1.0);
-        let area = if frame.h > max_h {
-            Rect::new(frame.x, frame.y + (frame.h - max_h) / 2.0, frame.w, max_h)
-        } else {
-            frame
+        let middle = |high: f64| {
+            let high = high.min(frame.h);
+            Rect::new(frame.x, frame.y + (frame.h - high) / 2.0, frame.w, high)
         };
+        let mut area = middle(max_h);
         let fill = if cards {
             self.card_fill(ink)
         } else {
@@ -2434,7 +2485,7 @@ impl Builder<'_> {
 
         // The words of every figure first: all figures stand at one height,
         // that of the cell with the most to say in the middle of its card.
-        let mut texts: Vec<Vec<Para>> = Vec::new();
+        let mut texts: Vec<Text> = Vec::new();
         for (i, item) in items.iter().enumerate() {
             let p = format!("{path}/{i}");
             let color = item.color.map_or_else(|| self.accent_on_card(ink), |c| c.0);
@@ -2472,17 +2523,54 @@ impl Builder<'_> {
                 detail.style.before = 6.0 * s;
                 paras.push(detail);
             }
-            texts.push(paras);
-        }
-        let mut tallest = 0.0_f64;
-        for paras in &texts {
-            let probe = Text {
-                paras: paras.clone(),
+            texts.push(Text {
+                paras,
                 insets: [0.0; 4],
                 ..Text::empty()
-            };
-            tallest = tallest.max(measure(&probe, avail, &self.fonts).height);
+            });
         }
+        let highest = |texts: &[Text], fonts: &crate::text::Fonts| {
+            let high = texts.iter().map(|t| measure(t, avail, fonts).height);
+            high.fold(0.0, f64::max)
+        };
+        let mut tallest = highest(&texts, &self.fonts);
+        let around = 2.0 * inset + on_top;
+        let gaps = gap * (rows as f64 - 1.0);
+        // A little more than that: some programs squeeze the lines of text
+        // that just fits.
+        let need = (tallest + around + 4.0 * s) * rows as f64 + gaps;
+        // Cards with much to say grow while there is room, but not to be set
+        // larger on top of it.
+        let usual = if items.len() == 1 { 220.0 } else { 150.0 };
+        if self.zoom > 1.0 && need > usual * s * rows as f64 + gaps + 0.5 {
+            self.squeezed += 1;
+        }
+        if need > area.h {
+            area = middle(need);
+            if self.fit == Fit::Grow {
+                area.h = need;
+            }
+        }
+        // Else the words of all are made smaller alike.
+        let room = area.rows(rows, gap)[0].h - around;
+        if tallest > room + 0.5 {
+            self.squeezed += 1;
+            let steps = [0.95, 0.9, 0.85, 0.8, 0.75, 0.7, 0.65, MIN_SCALE];
+            let usual = texts.clone();
+            for step in steps.iter().filter(|_| self.fit == Fit::Shrink) {
+                texts.clone_from(&usual);
+                texts.iter_mut().for_each(|t| t.scale(*step));
+                tallest = highest(&texts, &self.fonts);
+                if tallest <= room + 0.5 {
+                    break;
+                }
+            }
+        }
+        let radius = if cards {
+            self.design.tokens.radius
+        } else {
+            0.0
+        };
         let mut texts = texts.into_iter();
 
         for (r, row) in area.rows(rows, gap).into_iter().enumerate() {
@@ -2490,7 +2578,7 @@ impl Builder<'_> {
             for (i, (item, cell)) in in_row.iter().zip(row.columns(per_row, gap)).enumerate() {
                 let p = format!("{path}/{}", r * per_row + i);
                 let color = item.color.map_or_else(|| self.accent_on_card(ink), |c| c.0);
-                let paras = texts.next().unwrap_or_default();
+                let paras = texts.next().map(|t| t.paras).unwrap_or_default();
                 let free = cell.h - 2.0 * inset - on_top - tallest;
                 let insets = [
                     inset + beside,
@@ -2498,10 +2586,8 @@ impl Builder<'_> {
                     inset,
                     inset,
                 ];
-                let mut shapes = vec![self.card("Key figure", cell, fill, paras, insets, &p)];
-                if let Some(ShapeKind::Text(t)) = shapes.first_mut().map(|s| &mut s.kind) {
-                    t.text.anchor = VAlign::Top;
-                }
+                let look = (fill, radius);
+                let mut shapes = vec![self.card("Key figure", cell, look, paras, insets, &p)];
                 if let Some(icon) = item.icon {
                     let d = badge.min(cell.h * 0.8);
                     let y = if above {
@@ -2524,6 +2610,7 @@ impl Builder<'_> {
                 out.append(&mut shapes);
             }
         }
+        need
     }
 
     /// How tall a timeline has to be for its longest step.
@@ -2805,7 +2892,8 @@ impl Builder<'_> {
                 fit: self.fit,
                 ..Text::empty()
             };
-            self.fit_text(&mut text, pill.w, pill.h, &p);
+            let geometry = Geometry::Preset("roundRect", vec![("adj", 50_000)]);
+            self.fit_within(&mut text, &geometry, pill, &p);
             let mut badge = Shape::new(
                 "Status",
                 pill,
@@ -2813,7 +2901,7 @@ impl Builder<'_> {
                     text,
                     ph: None,
                     inherit_frame: false,
-                    geometry: Geometry::Preset("roundRect", vec![("adj", 50_000)]),
+                    geometry,
                     fill: Some(Fill::Solid(state_color(item.state, false, false))),
                     line: Some(Line::none()),
                     effects: None,

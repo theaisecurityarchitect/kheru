@@ -351,7 +351,6 @@ impl Builder<'_> {
         let inset = self.code_inset(e);
         let size = self.code_size(e, &lines, (frame.w, Some(frame.h)));
         let mut text = self.code_text(e, &lines, ink, size);
-        text.insets = [inset; 4];
 
         // The box is as high as its code, unless its height is given.
         let inner = (frame.w - inset * 2.0).max(1.0);
@@ -468,8 +467,21 @@ impl Builder<'_> {
             );
         }
 
+        // As round as the code stays clear of the corners.
+        let roundest = inset / 0.293;
+        if e.radius
+            .is_some_and(|r| r.0.min(frame.w.min(frame.h) / 2.0) > roundest + 0.5)
+        {
+            self.warn(
+                &format!("{path}/radius"),
+                format!(
+                    "corners this round would cut into the code; they have a radius of {roundest:.0} points"
+                ),
+                Some("give a larger \"inset\", or a smaller radius"),
+            );
+        }
         let geometry = match e.radius {
-            Some(r) if r.0 > 0.0 => rounded(frame, r.0),
+            Some(r) if r.0 > 0.0 && inset > 0.0 => rounded(frame, r.0.min(roundest)),
             Some(_) => Geometry::rect(),
             None if inset > 0.0 => rounded(frame, self.design.tokens.radius * 0.6),
             None => Geometry::rect(),
@@ -498,6 +510,8 @@ impl Builder<'_> {
         };
         let name = "Code";
         if !marked.contains(&true) {
+            let edges = crate::draw::text_edges(&geometry, frame);
+            text.insets = crate::draw::beyond([inset; 4], edges);
             out.push(shape(name, frame, geometry, fill, line, effects, text));
             return;
         }
@@ -543,6 +557,7 @@ impl Builder<'_> {
                 None,
             );
         }
+        text.insets = [inset; 4];
         parts.push(shape(
             name,
             frame,

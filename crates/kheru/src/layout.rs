@@ -407,6 +407,14 @@ pub(crate) fn rounded(frame: Rect, radius: f64) -> Geometry {
     Geometry::Preset("roundRect", vec![("adj", adj)])
 }
 
+/// The outline of a box, with round corners if it has a radius.
+fn box_outline(radius: Option<f64>, frame: Rect) -> Geometry {
+    match radius {
+        Some(r) if r > 0.0 => rounded(frame, r),
+        _ => Geometry::rect(),
+    }
+}
+
 pub(crate) fn fill_of(spec: &FillSpec) -> Fill {
     match spec {
         FillSpec::None => Fill::None,
@@ -1586,6 +1594,25 @@ impl<'a> Builder<'a> {
         need + pad
     }
 
+    /// Fits text into a shape that has corners or other parts the text keeps
+    /// clear of. The insets of the text are meant from the sides of the
+    /// shape; those it has afterwards are the ones to write.
+    pub(crate) fn fit_within(
+        &mut self,
+        text: &mut Text,
+        geometry: &Geometry,
+        frame: Rect,
+        path: &str,
+    ) -> f64 {
+        let edges = crate::draw::text_edges(geometry, frame);
+        for (inset, edge) in text.insets.iter_mut().zip(edges) {
+            *inset = inset.max(edge);
+        }
+        let need = self.fit_text(text, frame.w, frame.h, path);
+        text.insets = crate::draw::beyond(text.insets, edges);
+        need
+    }
+
     fn text_shape(&self, name: &str, frame: Rect, text: Text, path: &str) -> Shape {
         let mut s = Shape::new(
             name,
@@ -1722,16 +1749,32 @@ impl<'a> Builder<'a> {
     fn text_box_height(&mut self, e: &TextBox, width: f64) -> f64 {
         let fonts_width = width.max(1.0);
         self.trial(|b| {
-            let tall = Rect::new(0.0, 0.0, fonts_width, 1.0e6);
-            let shape = b.text_box(e, tall, Color::scheme(SchemeColor::Tx1), "");
-            shape.text().map_or(0.0, |t| {
-                let inner = (fonts_width - t.insets[0] - t.insets[2]).max(1.0);
-                measure(t, inner, &b.fonts).height + t.insets[1] + t.insets[3]
-            })
+            let text = b.box_text(e, Color::scheme(SchemeColor::Tx1), "");
+            b.box_height(&text, e.radius.map(|r| r.0), fonts_width)
         })
     }
 
-    fn text_box(&mut self, e: &TextBox, frame: Rect, ink: Color, path: &str) -> Shape {
+    /// The height of a box with its text at a width. The corners take room
+    /// from the text, and how round they can be depends on the height.
+    fn box_height(&self, text: &Text, radius: Option<f64>, width: f64) -> f64 {
+        let mut high = 0.0;
+        // Every round adds less than a third of the one before.
+        for _ in 0..16 {
+            let frame = Rect::new(0.0, 0.0, width, high);
+            let edges = crate::draw::text_edges(&box_outline(radius, frame), frame);
+            let [left, top, right, bottom] = [0, 1, 2, 3].map(|i| text.insets[i].max(edges[i]));
+            let inner = (width - left - right).max(1.0);
+            let next = measure(text, inner, &self.fonts).height + top + bottom;
+            if next <= high + 0.05 {
+                break;
+            }
+            high = next;
+        }
+        high
+    }
+
+    /// The words of a text box, with its insets.
+    fn box_text(&mut self, e: &TextBox, ink: Color, path: &str) -> Text {
         let inset = e.inset.map_or(
             if e.fill.is_some() || e.stroke.is_some() {
                 12.0 * self.scale()
@@ -1754,15 +1797,18 @@ impl<'a> Builder<'a> {
                 p.style.before = p.base.chars.size.max(size) * 0.45;
             }
         }
+        text
+    }
+
+    fn text_box(&mut self, e: &TextBox, frame: Rect, ink: Color, path: &str) -> Shape {
+        let mut text = self.box_text(e, ink, path);
+        let radius = e.radius.map(|r| r.0);
         let mut frame = frame;
-        let need = self.fit_text(&mut text, frame.w, frame.h, path);
         if text.fit == Fit::Grow {
-            frame.h = frame.h.max(need);
+            frame.h = frame.h.max(self.box_height(&text, radius, frame.w));
         }
-        let geometry = match e.radius {
-            Some(r) if r.0 > 0.0 => rounded(frame, r.0),
-            _ => Geometry::rect(),
-        };
+        let geometry = box_outline(radius, frame);
+        self.fit_within(&mut text, &geometry, frame, path);
         let effects = self.finish(&e.finish, frame, path);
         let mut shape = Shape::new(
             "Text",
@@ -2117,22 +2163,12 @@ impl<'a> Builder<'a> {
                     grows: false,
                 }
             }
-            Block::Numbers(n) if n.items.len() == 1 => Want {
-                min: 110.0 * s,
-                pref: 220.0 * s,
-                grows: false,
-            },
             Block::Numbers(n) => {
-                let rows = if n.items.len() > 4
-                    || n.items.len() == 4 && width < 600.0 * self.plain_scale()
-                {
-                    2.0
-                } else {
-                    1.0
-                };
+                let (min, usual, need) = self.numbers_heights(n, width);
                 Want {
-                    min: 90.0 * s * rows,
-                    pref: 150.0 * s * rows + (rows - 1.0) * self.design.tokens.gap,
+                    min,
+                    // Cards with long labels are taller than usual.
+                    pref: usual.max(need),
                     grows: false,
                 }
             }
@@ -2389,7 +2425,7 @@ impl<'a> Builder<'a> {
             Block::Code(e) => self.code(e, frame, ink, path, out),
             Block::Equation(e) => self.equation(e, frame, ink, path, out),
             Block::Numbers(e) => {
-                self.numbers(&e.items, e.cards, frame, ink, &format!("{path}/items"), out)
+                self.numbers(&e.items, e.cards, frame, ink, &format!("{path}/items"), out);
             }
             Block::Timeline(e) => {
                 self.timeline(&e.items, frame, ink, &format!("{path}/items"), out)

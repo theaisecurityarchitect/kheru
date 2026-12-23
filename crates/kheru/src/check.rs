@@ -572,7 +572,7 @@ fn covered(view: &View, shape: &Shape) -> Option<String> {
             if t.text.is_blank() {
                 return None;
             }
-            words(&t.text, f, view.design)
+            words(&t.text, crate::draw::text_room(&t.geometry, f), view.design)
         }
         _ => f,
     };
@@ -1031,7 +1031,11 @@ pub fn slide(
             ShapeKind::Text(t)
                 if back.is_some() && t.inherit_frame && t.fill.is_none() && s.rotate == 0.0 =>
             {
-                words(&t.text, s.frame, design)
+                words(
+                    &t.text,
+                    crate::draw::text_room(&t.geometry, s.frame),
+                    design,
+                )
             }
             // Of one that lies on its side it is known well enough.
             _ if (s.rotate.rem_euclid(180.0) - 90.0).abs() < 1.0 => around(s.frame, s),

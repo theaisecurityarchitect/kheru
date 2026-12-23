@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use kheru_ooxml::chart::ChartStyle;
-use kheru_ooxml::color::{Color, Rgb, SchemeColor, contrast};
+use kheru_ooxml::color::{Color, Rgb, SchemeColor, contrast, luminance};
 use kheru_ooxml::drawing::{Fill, Geometry, Line, Shadow};
 use kheru_ooxml::text::RunProps;
 use kheru_ooxml::theme::{ColorScheme, FontScheme, FontSet, Theme};
@@ -911,7 +911,15 @@ impl Design {
 
         // Large coloured areas carry white or dark text, whichever reads better.
         let accent_rgb = theme.colors.accents[0];
-        let dark_text = if b.dark {
+        // Colours of its own can make a light theme dark, and the other way
+        // round. The first "light" slot is the background in both.
+        let (ground, words) = (theme.colors.lt1, theme.colors.dk1);
+        let dark = if contrast(ground, words) >= 3.0 {
+            luminance(ground) < luminance(words)
+        } else {
+            luminance(ground) < 0.2
+        };
+        let dark_text = if dark {
             theme.colors.lt1
         } else {
             theme.colors.dk1
@@ -1263,7 +1271,16 @@ impl Design {
             Vec::new(),
         ));
 
-        // Closing: like a section, on the accent colour.
+        // Closing: like a section, on the accent colour. In a dark theme that
+        // is the one bright slide at the end of a dark presentation, so there
+        // it stays dark, with the accent colour at its side.
+        let ground = theme.colors.lt1;
+        let stays_dark = dark && contrast(theme.colors.dk1, ground) >= 3.0;
+        let (closing_ink, closing_soft) = if stays_dark {
+            (ink(), muted())
+        } else {
+            (on_panel, on_soft)
+        };
         layouts.push(LayoutDef {
             kind: Layout::Closing,
             name: "Closing".into(),
@@ -1274,7 +1291,7 @@ impl Design {
                     0,
                     "Title",
                     r(54.0, 150.0, 780.0, 150.0),
-                    single(FontRef::Heading, pt(40.0), true, on_panel, Align::Left),
+                    single(FontRef::Heading, pt(40.0), true, closing_ink, Align::Left),
                     VAlign::Bottom,
                 ),
                 ph(
@@ -1282,14 +1299,26 @@ impl Design {
                     1,
                     "Text",
                     r(54.0, 314.0, 780.0, 150.0),
-                    no_markers(single(FontRef::Body, pt(18.0), false, on_soft, Align::Left)),
+                    no_markers(single(
+                        FontRef::Body,
+                        pt(18.0),
+                        false,
+                        closing_soft,
+                        Align::Left,
+                    )),
                     VAlign::Top,
                 ),
             ],
-            background: Some(accent),
-            decor: Vec::new(),
+            background: (!stays_dark).then_some(accent),
+            decor: if stays_dark {
+                let mut side = bar(0.0, 0.0, 14.0, 540.0, accent);
+                side.name = "Side".into();
+                vec![side]
+            } else {
+                Vec::new()
+            },
             footer: false,
-            ink: on_panel,
+            ink: closing_ink,
             part: None,
             mapped: None,
         });
@@ -1312,7 +1341,7 @@ impl Design {
             size,
             shadow: theme.shadow,
             theme,
-            dark: b.dark,
+            dark,
             title,
             body: body_ph,
             other: other_level(scale),

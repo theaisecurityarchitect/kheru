@@ -605,6 +605,25 @@ pub(crate) fn text_room(geometry: &Geometry, frame: Rect) -> Rect {
     )
 }
 
+/// How far the outline of a shape keeps its text from each side by itself, on
+/// top of the insets: rounded corners do so.
+pub(crate) fn text_edges(geometry: &Geometry, frame: Rect) -> [f64; 4] {
+    let room = text_room(geometry, frame);
+    [
+        room.x - frame.x,
+        room.y - frame.y,
+        frame.right() - room.right(),
+        frame.bottom() - room.bottom(),
+    ]
+    .map(|v| v.max(0.0))
+}
+
+/// The insets to write so that text stands `insets` from the sides of a
+/// shape, whose outline holds it off by `edges` already.
+pub(crate) fn beyond(insets: [f64; 4], edges: [f64; 4]) -> [f64; 4] {
+    [0, 1, 2, 3].map(|i| (insets[i] - edges[i]).max(0.0))
+}
+
 /// An outline in a square, made smaller about the middle if `edge` around it
 /// would not fit in: a picture ends at its sides.
 fn within(items: &[PathItem], side: f64, edge: f64) -> Vec<PathItem> {

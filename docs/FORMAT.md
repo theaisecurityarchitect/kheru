@@ -108,7 +108,9 @@ fills the coloured panel at its side.
 
 Figures, cards, timelines, people, tables, diagrams and status lines become
 larger while there is room on the slide, up to one and a half times. One or two
-figures are shown very large.
+figures are shown very large. The cards of figures with long labels are taller;
+where the slide has no room for that, the words of all cards become smaller,
+and a warning says when even that is not enough.
 
 ## Pictures behind a slide
 
@@ -144,7 +146,9 @@ colour is hard to see on the new background, another one of the theme takes
 its place. Without a `tone`, a `background` on which the usual text cannot be
 read but the other can turns the slide as well. Photographs mostly look better
 behind a dark slide. Layouts with a colour of their own, such as sections,
-stay as they are.
+stay as they are. The `closing` slide has the accent colour in a light theme;
+in a dark one it is dark like the others, unless its `tone` or `background`
+says otherwise.
 
 Where a `tone`, a `background` or a `background_picture` would still leave
 words of the layout unreadable, they get the colour of text or background if
@@ -896,7 +900,9 @@ the number of columns or the relative width of each. `look` is `lines`,
 `striped`, `grid` or `plain`. The last entry of `column_align` applies to
 all further columns. Tables stay tables in PowerPoint. A row that fills fewer
 columns than the table has stays empty at its end, and a warning names it:
-write `""` for a cell that is meant to be empty.
+write `""` for a cell that is meant to be empty. Only the rows that name the
+columns belong in `header`, mostly one; if all rows stand there and `rows` is
+empty, a warning says so.
 
 ## Charts
 
@@ -1179,7 +1185,7 @@ CSS, Ruby, shell scripts, YAML, TOML, SQL, XML and HTML.
 | `line_numbers`, `first_line` | Numbers before the lines, and that of the first. They are not part of the text: who copies the code does not copy them. |
 | `marked_lines`, `marked_fill` | Numbers of lines that get a background, and its colour. |
 | `tab` | The columns a tab reaches to, 2 by default. |
-| `fill`, `stroke`, `radius`, `inset`, `shadow` | The box. `"fill": "none"` for code without one. |
+| `fill`, `stroke`, `radius`, `inset`, `shadow` | The box. `"fill": "none"` for code without one. The corners are no rounder than `inset` keeps the code clear of. |
 
 The code is as large as its room allows, up to 16 points; a long line is
 broken before the code gets smaller than 12, and below 10 a warning says that

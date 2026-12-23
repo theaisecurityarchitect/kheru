@@ -766,3 +766,246 @@ fn usual_spellings_are_taken_and_told() {
     .unwrap_err();
     assert!(e.to_string().contains("\"type\" is not a property"), "{e}");
 }
+
+#[test]
+fn a_table_that_is_all_header_is_told() {
+    let told = |table: Value| {
+        let (out, _) = made(&json!({"slides": [{"title": "Two offers", "table": table}]}));
+        let all = out.warnings.into_iter();
+        all.filter(|w| w.path.ends_with("/header"))
+            .map(|w| format!("{} {}", w.message, w.hint.unwrap_or_default()))
+            .collect::<Vec<String>>()
+    };
+    let rows = json!([["", "Basic"], ["Price", "10"], ["Users", "5"]]);
+    for table in [json!({"header": rows}), json!({"header": rows, "rows": []})] {
+        let found = told(table);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("all 3 rows"), "{found:?}");
+        assert!(found[0].contains("only the first row"), "{found:?}");
+    }
+    // Two rows of names over a body are a header.
+    assert!(told(json!({"header": [["a", "b"], ["c", "d"]], "rows": [["1", "2"]]})).is_empty());
+    assert!(told(json!({"header": [["a", "b"]], "rows": [["1", "2"]]})).is_empty());
+}
+
+fn laid(doc: &Value) -> kheru::Laid {
+    let mut doc = doc.clone();
+    doc["kheru"] = json!(1);
+    kheru::lay_out(
+        doc.to_string().as_bytes(),
+        &Assets::new(),
+        &Limits::default(),
+    )
+    .unwrap_or_else(|f| panic!("{f}"))
+}
+
+#[test]
+fn the_last_slide_of_a_dark_presentation_is_dark() {
+    let dark = |theme: Value, more: Value| {
+        let mut slide = json!({"layout": "closing", "title": "Thanks", "subtitle": "Questions?"});
+        let own = slide.as_object_mut().unwrap();
+        own.extend(more.as_object().unwrap().clone());
+        let laid = laid(&json!({"theme": theme, "slides": [slide]}));
+        assert_eq!(laid.warnings, Vec::new());
+        let slide = &laid.slides[0];
+        let design = laid.design.of_slide(slide.layout, slide.turned);
+        let ground = match &slide.background {
+            Some(kheru_ooxml::drawing::Fill::Solid(c)) => *c,
+            _ => design.background(slide.layout),
+        };
+        kheru_ooxml::color::luminance(design.rgb(&ground)) < 0.05
+    };
+    let nothing = json!({});
+    assert!(dark(json!("midnight"), nothing.clone()));
+    // A light theme that is given dark colours is a dark one.
+    let own = json!({"base": "kheru", "colors": {"background": "#0B1220", "text": "#F8FAFC", "accent1": "#60A5FA"}});
+    assert!(dark(own, nothing.clone()));
+    // Whoever wants it otherwise says so.
+    assert!(!dark(json!("midnight"), json!({"tone": "light"})));
+    assert!(!dark(json!("midnight"), json!({"background": "accent1"})));
+    let given = |base: &str, colors: Value| json!({"base": base, "colors": colors});
+    let night = given(
+        "kheru",
+        json!({"background": "#0B0F1A", "text": "#FFFFFF", "background2": "#1A2030"}),
+    );
+    assert!(dark(night.clone(), json!({"tone": "dark"})));
+    assert!(!dark(night, json!({"tone": "light"})));
+    // A dark theme that is given light colours is a light one, with the
+    // accent colour at its end.
+    let day = given(
+        "midnight",
+        json!({"background": "#FFFFFF", "text": "#111111", "background2": "#EEEEEE"}),
+    );
+    let day = laid(&json!({"theme": day, "slides": [{"layout": "closing", "title": "Thanks"}]}));
+    assert!(!day.design.dark);
+    // Light words on a grey make a dark theme, dark ones a light one.
+    for (text, dark) in [("#FFFFFF", true), ("#000000", false)] {
+        let grey = given("midnight", json!({"background": "#808080", "text": text}));
+        let grey = laid(&json!({"theme": grey, "slides": [{"title": "T"}]}));
+        assert_eq!(grey.design.dark, dark, "{text}");
+    }
+    let accent = kheru_ooxml::color::Color::scheme(kheru_ooxml::color::SchemeColor::Accent(1));
+    assert_eq!(day.design.background(day.slides[0].layout), accent);
+    // In a light theme it has the accent colour, as before.
+    let light = laid(&json!({"slides": [{"layout": "closing", "title": "Thanks"}]}));
+    assert_eq!(light.design.background(light.slides[0].layout), accent);
+}
+
+/// The cards of the key figures: their frames, the room their words have
+/// (left, top, width, height), and how high the words are.
+fn figure_cards(laid: &kheru::Laid) -> Vec<(kheru::scene::Rect, [f64; 4], f64)> {
+    let cards = laid.slides[0].shapes.iter();
+    cards
+        .filter(|s| s.name == "Key figure")
+        .map(|s| {
+            let kheru::scene::ShapeKind::Text(t) = &s.kind else {
+                panic!("a card holds text");
+            };
+            // Rounded corners keep the text off the sides by themselves.
+            let corner = match &t.geometry {
+                kheru_ooxml::drawing::Geometry::Preset("roundRect", handles) => {
+                    let short = s.frame.w.min(s.frame.h);
+                    0.292_89 * handles[0].1 as f64 / 100_000.0 * short
+                }
+                _ => 0.0,
+            };
+            let [l, t2, r, b] = t.text.insets.map(|v| v + corner);
+            let room = [l, t2, s.frame.w - l - r, s.frame.h - t2 - b];
+            let high = kheru::text::measure(&t.text, room[2], &laid.design.fonts()).height;
+            (s.frame, room, high)
+        })
+        .collect()
+}
+
+#[test]
+fn cards_of_figures_have_room_for_long_labels() {
+    let items = json!([
+        {"value": "60 %+", "label": "of industrial energy bills go to heat"},
+        {"value": "Rising", "label": "carbon cost on every ton of CO2"},
+        {"value": "At risk", "label": "orders already demand lower-footprint products"}]);
+    let deck = |right: Value| json!({"theme": "midnight", "slides": [{"layout": "two_columns", "title": "Cards", "left": ["One"], "right": right}]});
+    // The cards grow, all alike, and the words keep their distance.
+    let one = laid(&deck(json!([{"type": "numbers", "items": items}])));
+    assert_eq!(one.warnings, Vec::new());
+    let cards = figure_cards(&one);
+    assert_eq!(cards.len(), 3);
+    for (frame, [left, top, _, h], high) in &cards {
+        assert!((frame.h - cards[0].0.h).abs() < 0.01 && frame.h > 150.0);
+        assert!((left - 18.0).abs() < 0.1 && *top > 17.9, "{left} {top}");
+        assert!(high <= &(h + 0.6), "{high} in {h}");
+    }
+    // Where there is no room for that, the words of all become smaller.
+    let words = json!("Many words come first here and take room.");
+    let mut right = vec![words; 9];
+    right.push(json!({"type": "numbers", "items": items}));
+    let full = laid(&deck(json!(right)));
+    assert_eq!(full.warnings, Vec::new());
+    let sizes = |at: usize| -> Vec<f64> {
+        let mut shapes = full.slides[0].shapes.iter();
+        let mut cards = shapes.by_ref().filter(|s| s.name == "Key figure");
+        let kheru::scene::ShapeKind::Text(t) = &cards.nth(at).unwrap().kind else {
+            panic!("a card holds text");
+        };
+        let runs = t.text.paras.iter().flat_map(|p| &p.runs);
+        runs.map(|r| r.style.size).collect()
+    };
+    assert!(sizes(0)[1] < 14.0, "{:?}", sizes(0));
+    assert_eq!(sizes(0), sizes(1));
+    assert_eq!(sizes(0), sizes(2));
+    for (_, [_, _, _, h], high) in figure_cards(&full) {
+        assert!(high <= h + 0.6, "{high} in {h}");
+    }
+    // Too much for any size is told.
+    let long = "far too many words for a card ".repeat(30);
+    let much = json!([{"type": "numbers", "items": [{"value": "1", "label": long}, {"value": "2"}, {"value": "3"}]}]);
+    let much = laid(&deck(much));
+    let told = |w: &kheru::Problem| w.message.contains("points of height");
+    assert!(much.warnings.iter().any(told), "{:?}", much.warnings);
+    let first = |s: &kheru::scene::Shape| match &s.kind {
+        kheru::scene::ShapeKind::Text(t) => t.text.paras[0].runs[0].style.size,
+        _ => 0.0,
+    };
+    let shapes = much.slides[0].shapes.iter();
+    let sizes: Vec<f64> = shapes
+        .filter(|s| s.name == "Key figure")
+        .map(first)
+        .collect();
+    assert!(sizes.iter().all(|s| *s == sizes[0]), "{sizes:?}");
+    // Boxes that may grow do so downwards, and no row runs over the next.
+    let item = json!({"value": "1", "label": "some words of a label ".repeat(6), "detail": "and more of them ".repeat(5)});
+    let grown = laid(
+        &json!({"fit": "grow", "slides": [{"title": "T", "layout": "title_only", "elements": [
+        {"type": "numbers", "x": 60, "y": 130, "width": 500, "height": 200, "items": [item, item, item, item]}]}]}),
+    );
+    let cards = figure_cards(&grown);
+    assert_eq!(cards.len(), 4);
+    for (_, [_, _, _, h], high) in &cards {
+        assert!(high <= &(h + 0.6), "{high} in {h}");
+    }
+    assert!(cards[2].0.y >= cards[0].0.y + cards[0].0.h);
+}
+
+#[test]
+fn round_boxes_hold_their_words() {
+    use kheru::scene::{Shape, ShapeKind};
+    // How high the words are and how much room the shape has for them.
+    let words = |laid: &kheru::Laid, s: &Shape| {
+        let ShapeKind::Text(t) = &s.kind else {
+            panic!("a box holds text");
+        };
+        let corner = match &t.geometry {
+            kheru_ooxml::drawing::Geometry::Preset("roundRect", handles) => {
+                0.292_89 * handles[0].1 as f64 / 100_000.0 * s.frame.w.min(s.frame.h)
+            }
+            _ => 0.0,
+        };
+        let [l, t2, r, b] = t.text.insets.map(|v| v + corner);
+        let high = kheru::text::measure(&t.text, s.frame.w - l - r, &laid.design.fonts()).height;
+        (high, s.frame.h - t2 - b)
+    };
+    let of = |slide: Value| laid(&json!({"slides": [slide]}));
+    let find = |laid: &kheru::Laid, name: &str| -> Shape {
+        let mut all = laid.slides[0].shapes.iter();
+        all.find(|s| s.name == name).unwrap().clone()
+    };
+    // One word in a pill makes a flat pill, however round it is.
+    for radius in [5, 30, 100, 999] {
+        let pill = of(json!({"title": "T", "content": ["Intro",
+            {"type": "text", "content": "New", "fill": "accent1", "color": "#ffffff", "radius": radius}, "After"]}));
+        let shape = find(&pill, "Text");
+        assert!(shape.frame.h < 50.0, "{radius}: {:?}", shape.frame);
+        let (high, room) = words(&pill, &shape);
+        assert!(high <= room + 0.6, "{radius}: {high} in {room}");
+    }
+    let long = "Alpha beta gamma delta epsilon zeta eta theta iota kappa ".repeat(3);
+    let grown = of(json!({"title": "T", "layout": "title_only", "elements": [
+        {"type": "text", "content": long, "fill": "background2", "radius": 100, "fit": "grow",
+         "x": 60, "y": 120, "width": 260, "height": 30}]}));
+    let (high, room) = words(&grown, &find(&grown, "Text"));
+    assert!(high <= room + 0.6, "{high} in {room}");
+    // A radius that the code has no room for is told.
+    for (radius, inset, told) in [(20, 0, 1), (50, 2, 1), (20, 14, 0), (0, 0, 0)] {
+        let code = of(
+            json!({"title": "T", "code": {"text": "a\nb\nc", "radius": radius, "inset": inset}}),
+        );
+        let about = |w: &&kheru::Problem| w.path.ends_with("/radius");
+        assert_eq!(code.warnings.iter().filter(about).count(), told);
+    }
+    // Code stays inside round corners, and on its marks.
+    let lines: Vec<String> = (0..16).map(|i| format!("line_{i} = 0")).collect();
+    let code = of(json!({"title": "T", "code": {"text": lines.join("\n"), "radius": 300}}));
+    let (high, room) = words(&code, &find(&code, "Code"));
+    assert!(high <= room + 0.6, "{high} in {room}");
+    for radius in [0, 5, 80] {
+        let code = of(
+            json!({"title": "T", "code": {"text": "a\nb\nc", "marked_lines": [2], "radius": radius}}),
+        );
+        let ShapeKind::Group(parts) = find(&code, "Code").kind else {
+            panic!("marks make a group");
+        };
+        let ShapeKind::Text(t) = &parts.last().unwrap().kind else {
+            panic!("the code is on top");
+        };
+        assert_eq!(t.text.insets, [14.0; 4]);
+    }
+}

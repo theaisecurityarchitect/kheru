@@ -232,7 +232,8 @@ pub(crate) fn in_plain_signs(shape: &Shape, fonts: &crate::text::Fonts) -> Shape
             // How high it is with its formulas: text that was too long
             // before is not this function's to mend.
             let [left, top, right, bottom] = t.text.insets;
-            let (w, h) = (shape.frame.w - left - right, shape.frame.h - top - bottom);
+            let inside = crate::draw::text_room(&t.geometry, shape.frame);
+            let (w, h) = (inside.w - left - right, inside.h - top - bottom);
             let room = h.max(measure(&t.text, w, fonts).height);
             plain(&mut t.text);
             let sizes: Vec<f64> = (t.text.paras.iter().flat_map(|p| &p.runs))
